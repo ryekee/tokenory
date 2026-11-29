@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the bilingual Tokenory site from static copy and published release metadata."""
+"""Generate the Tokenory site, privacy policy and published release pages."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -280,6 +280,8 @@ def build():
             "faqs/": (copy["faq"], faqs(copy)),
             "changelog/": (copy["changelog"], changelog(copy, language, releases)),
         }
+        if language == "en":
+            pages["privacy/"] = ("Privacy Policy", (SITE / "privacy.html").read_text(encoding="utf-8"))
         for page, (title, content) in pages.items():
             route = base + page
             path = dist / route.lstrip("/") / "index.html"
@@ -293,7 +295,8 @@ def build():
                 footer_faq=nav_link(base + "faqs/", copy["faq"], "faq", footer=True),
                 footer_changelog=nav_link(base + "changelog/", copy["changelog"], "changelog", footer=True),
                 footer_github=nav_link(REPO, "GitHub", "github", footer=True),
-                alternate_link=LOCALES[alternate] + page, alternate_language=alternate,
+                footer_privacy=nav_link("/privacy/", copy["privacy_policy"], "privacy", footer=True),
+                alternate_link=LOCALES[alternate] + ("" if page == "privacy/" else page), alternate_language=alternate,
                 alternate_label=escape(copy["switch"]), content=content,
                 language_icon=ICONS["language"], download_icon=ICONS["download"],
                 download_url=download(latest), download_label=escape(copy["nav_download"]),

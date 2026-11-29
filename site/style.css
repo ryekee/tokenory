@@ -338,7 +338,8 @@ button { font: inherit; cursor: pointer; }
 .local-ledger .ui-icon { width: 38px; height: 38px; color: #a0542e; }
 .reading { width: min(100%, 740px); margin-inline: auto; padding-block: clamp(42px, 7vw, 90px); }
 .reading > h1 { margin-bottom: clamp(28px, 4vw, 60px); }
-details, .release { border-top: 1px solid var(--rule); padding-block: 22px; }
+details, .release, .policy-section { border-top: 1px solid var(--rule); padding-block: 22px; }
+.policy-section p { margin-top: .72rem; color: var(--muted); }
 summary { font-size: 1.23rem; font-weight: 650; cursor: pointer; }
 details p { margin-top: .72rem; color: var(--muted); }
 details a { display: inline-block; margin-top: .65rem; }

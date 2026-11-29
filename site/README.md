@@ -2,6 +2,8 @@
 
 英文位于 `/`，简体中文位于 `/zh-hans/`。两种语言都有首页、常见问题和更新记录。HUD 试玩在首页，切换语言时保留当前页面。
 
+`/privacy/` 是 Tokenory iPhone、iPad 和小组件的公开隐私政策，正文由 `privacy.html` 维护。官网页脚和移动端设置都使用这条固定链接。
+
 ```sh
 python3 site/build.py
 python3 -m http.server 8772 --bind 127.0.0.1 --directory site/dist
