@@ -14,6 +14,7 @@ struct DeviceUsageSnapshot: Codable, Sendable {
     let buckets: [Bucket]
     let subagentStarts: [StartCount]
     var antigravitySubagentStarts: [StartCount]? = nil
+    var claudeSubagentStarts: [StartCount]? = nil
 
     struct Bucket: Codable, Sendable {
         let date: String
@@ -25,6 +26,7 @@ struct DeviceUsageSnapshot: Codable, Sendable {
         let isSubagent: Bool
         let summary: UsageSummary
         var isAntigravitySubagent: Bool? = nil
+        var isClaudeSubagent: Bool? = nil
 
         fileprivate func matches(_ filter: UsageFilter) -> Bool {
             filter.conversation == nil && filter.includesDay(date)
@@ -54,6 +56,7 @@ struct DeviceUsageSnapshot: Codable, Sendable {
     static func overview(devices: [String: Self], filter: UsageFilter) -> UsageReport {
         var result = DeviceOverviewAccumulator()
         var codex = DeviceSubagentTotals()
+        var claude = DeviceSubagentTotals()
         var antigravity = DeviceSubagentTotals()
         var antigravityByClient: [String: DeviceSubagentTotals] = [:]
         let includeSubagents = filter.conversation == nil && filter.timestampFromMs == nil && filter.timestampToMs == nil
@@ -64,6 +67,7 @@ struct DeviceUsageSnapshot: Codable, Sendable {
                 result.add(bucket)
                 guard includeSubagents, bucket.source == "local" else { continue }
                 if bucket.client == "codex", bucket.isSubagent { codex.add(bucket.summary) }
+                if bucket.client == "claude", bucket.isClaudeSubagent == true { claude.add(bucket.summary) }
                 if Self.isAntigravity(bucket.client), bucket.isAntigravitySubagent == true {
                     antigravity.add(bucket.summary)
                     antigravityByClient[bucket.client, default: .init()].add(bucket.summary)
@@ -72,6 +76,9 @@ struct DeviceUsageSnapshot: Codable, Sendable {
             guard includeSubagents else { continue }
             if filter.client == nil || filter.client == "codex" {
                 for start in snapshot.subagentStarts where start.matches(filter) { codex.starts += start.count }
+            }
+            if filter.client == nil || filter.client == "claude" {
+                for start in snapshot.claudeSubagentStarts ?? [] where start.matches(filter) { claude.starts += start.count }
             }
             for start in snapshot.antigravitySubagentStarts ?? [] where start.matches(filter) {
                 guard let client = start.client, Self.isAntigravity(client),
@@ -86,7 +93,8 @@ struct DeviceUsageSnapshot: Codable, Sendable {
             details: [], hourly: filter.from != nil && filter.from == filter.to ? result.hourly : nil,
             clientModels: result.clientModels.mapValues(ranked),
             codexSubagents: codex.report, antigravitySubagents: antigravity.report,
-            antigravitySubagentsByClient: antigravityByClient.compactMapValues(\.report)
+            antigravitySubagentsByClient: antigravityByClient.compactMapValues(\.report),
+            claudeSubagents: claude.report
         )
     }
 
@@ -144,6 +152,7 @@ extension DeviceUsageSnapshot {
         buckets = try fields.decode([Bucket].self, forKey: .buckets)
         subagentStarts = try fields.decode([StartCount].self, forKey: .subagentStarts)
         antigravitySubagentStarts = try fields.decodeIfPresent([StartCount].self, forKey: .antigravitySubagentStarts)
+        claudeSubagentStarts = try fields.decodeIfPresent([StartCount].self, forKey: .claudeSubagentStarts)
     }
 }
 

@@ -453,6 +453,7 @@ struct OverviewView: View {
                             }
                             let localSubagents = localSubagentReport
                             let localAntigravitySubagents = multiDevice ? localSubagents?.sharedAntigravitySubagents : localSubagents?.antigravitySubagents
+                            let localClaudeSubagents = multiDevice ? localSubagents?.sharedClaudeSubagents : localSubagents?.claudeSubagents
                             let awaitingLocalSubagents = multiDevice && localSubagents == nil
                             let layout = geometry.size.width >= 720
                                 ? AnyLayout(HStackLayout(alignment: .top, spacing: 18))
@@ -480,7 +481,8 @@ struct OverviewView: View {
                                                          childModels: overview.clientModels ?? [:], toolReport: overview)
                                         UsageRankingView(groups: overview.models, remoteGroups: Dictionary(grouping: remoteReports.values.flatMap(\.models), by: \.key), kind: .model, metric: rankingMetric, range: range,
                                                          codexSubagents: localSubagents?.codexSubagents,
-                                                         antigravitySubagents: localAntigravitySubagents)
+                                                         antigravitySubagents: localAntigravitySubagents,
+                                                         claudeSubagents: localClaudeSubagents)
                                     }
                                 }
                             }
@@ -506,6 +508,17 @@ struct OverviewView: View {
                                         awaitingLocalDetails: awaitingLocalSubagents && localAtSync.antigravitySubagents?.hasActivity == true,
                                         remote: remoteReports.values.compactMap(\.antigravitySubagents),
                                         toolTokens: antigravityToolTokens
+                                    ))
+                                }
+                                if let claude = overview.claudeSubagents, claude.hasActivity {
+                                    list.append(.init(
+                                        id: "claude",
+                                        name: clientName("claude"),
+                                        report: claude,
+                                        local: localClaudeSubagents,
+                                        awaitingLocalDetails: awaitingLocalSubagents && localAtSync.claudeSubagents?.hasActivity == true,
+                                        remote: remoteReports.values.compactMap(\.claudeSubagents),
+                                        toolTokens: overview.clients.first { $0.key == "claude" }?.summary.tokens ?? 0
                                     ))
                                 }
                                 return list
@@ -847,6 +860,7 @@ private struct UsageRankingView: View {
     var toolReport: UsageReport? = nil
     var codexSubagents: CodexSubagentReport? = nil
     var antigravitySubagents: CodexSubagentReport? = nil
+    var claudeSubagents: CodexSubagentReport? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
     @State private var expandedTools: Set<String> = []
@@ -866,7 +880,7 @@ private struct UsageRankingView: View {
 
     private var modelSubagentSummaries: [String: SubagentBadgeSummary] {
         guard kind == .model else { return [:] }
-        let conversations = [codexSubagents, antigravitySubagents]
+        let conversations = [codexSubagents, antigravitySubagents, claudeSubagents]
             .compactMap { $0 }
             .flatMap(\.conversations)
         guard !conversations.isEmpty else { return [:] }
@@ -903,10 +917,12 @@ private struct UsageRankingView: View {
     }
 
     private func subagentTitle(for group: UsageGroup) -> String {
-        if kind == .tool && (group.key == "antigravity" || group.key == "antigravity-cli") {
-            return L("subagents.antigravity_title")
+        guard kind == .tool else { return L("subagents.card_title") }
+        switch group.key {
+        case "claude": return L("subagents.claude_title")
+        case "antigravity", "antigravity-cli": return L("subagents.antigravity_title")
+        default: return L("subagents.title")
         }
-        return L("subagents.title")
     }
 
     private func subagentSummary(for group: UsageGroup, modelMap: [String: SubagentBadgeSummary]) -> SubagentBadgeSummary? {

@@ -252,8 +252,11 @@ pub fn export(
 }
 fn execute(db: &mut Database, config: &mut Config, op: &str, v: Value) -> Result<Value> {
     match op {
-        "overview" => Ok(serde_json::to_value(queries::overview(
-            db, &payload(v)?, &config.home_dir,
+        "overview" => Ok(serde_json::to_value(queries::overview_with_claude_paths(
+            db,
+            &payload(v)?,
+            &config.home_dir,
+            config.extra_scan_paths.get("claude").map_or(&[], Vec::as_slice),
         )?)?),
         "conversations" => Ok(serde_json::to_value(queries::conversations(
             db,

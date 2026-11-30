@@ -433,7 +433,9 @@ final class UsageStore {
             return
         }
         let local = cloud.local(for: filter)
-        guard local?.codexSubagents?.hasActivity == true || local?.antigravitySubagents?.hasActivity == true else { return }
+        guard local?.codexSubagents?.hasActivity == true
+                || local?.antigravitySubagents?.hasActivity == true
+                || local?.claudeSubagents?.hasActivity == true else { return }
         let catchUp = ProjectionCatchUp(filter: filter, revision: revision)
         Task { [weak self] in
             guard let self, self.requestedProjectionCatchUp != catchUp, self.requestedReportFilter == nil,

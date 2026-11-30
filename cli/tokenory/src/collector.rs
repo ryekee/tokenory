@@ -1,5 +1,5 @@
 // [INPUT]: 读取各客户端日志和当前价格快照。
-// [OUTPUT]: 全量或变更 Codex/Antigravity 文件增量采集，生成规范化用量、完成回合、Codex 代理活动与诊断。
+// [OUTPUT]: 全量或变更 Codex/Antigravity 文件增量采集，生成规范化用量、完成回合、Codex 代理活动、Claude 子代理归因与诊断。
 // [POS]: 采集与账本边界；更新 Antigravity、Devin、Hermes 和 Pi 历史记录时保留已有计价依据。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -570,6 +570,11 @@ async fn collect(
                     metadata: json!({"granularity":if is_event { "event" } else { "sourceRecord" },"parserVersion":"c2f3857c","cacheWrite1h":m.cache_write_1h,"inferenceSpeed":m.inference_speed,"modelAttributionConflicted":m.model_attribution_conflicted}),
                 };
                 let mut r = r;
+                if m.client == "claude" {
+                    if let Some(id) = &m.claude_agent_id {
+                        r.metadata["claudeSubagent"] = json!({"id": id, "name": m.agent});
+                    }
+                }
                 if snapshot {
                     r.metadata["collectionMode"] = "sessionSnapshot".into();
                 }
@@ -826,7 +831,8 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
         obsolete
     };
     let mut read_prior = tx.prepare_cached(
-        "SELECT body FROM usage_records WHERE source='local' AND batch_id='' AND item_key=?1",
+        "SELECT body,estimated_cost FROM usage_records
+         WHERE source='local' AND batch_id='' AND item_key=?1",
     )?;
     for mut record in batch.records {
         if record.client == "copilot"
@@ -837,9 +843,10 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
             batch.result.unchanged += 1;
             continue;
         }
-        let mut prior: Option<String> = read_prior
-            .query_row([&record.key], |row| row.get(0))
-            .optional()?;
+        let read_prior_row = |row: &rusqlite::Row<'_>| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<f64>>(1)?))
+        };
+        let mut prior = read_prior.query_row([&record.key], read_prior_row).optional()?;
         let is_new = prior.is_none();
         if !is_new
             && record.client == "copilot"
@@ -855,7 +862,7 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
         }
         if is_new {
             if let Some(key) = batch.prior_keys.get(&record.key) {
-                prior = read_prior.query_row([key], |row| row.get(0)).optional()?;
+                prior = read_prior.query_row([key], read_prior_row).optional()?;
             }
         }
         let has_hermes_allocation = record.metadata["hermesUsageGroup"].is_string();
@@ -865,8 +872,23 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
                 crate::pricing::assign("local", &mut record, id, p);
             }
         }
-        if let Some(prior) = prior {
+        if let Some((prior, prior_estimate)) = prior {
             let mut old: UsageRecord = serde_json::from_str(&prior)?;
+            if record.client == "claude" {
+                // Copy existing prices without a float round trip through JSON.
+                old.estimated_cost_usd = prior_estimate;
+                // Attribution is independent of billing. Keep known identity
+                // if only an unclassified copy of the request remains.
+                if record.metadata["claudeSubagent"].is_null() {
+                    if let Some(attribution) = old.metadata.get("claudeSubagent") {
+                        record.metadata["claudeSubagent"] = attribution.clone();
+                        record.session_id.clone_from(&old.session_id);
+                    }
+                }
+                if let Some(attribution) = record.metadata.get("claudeSubagent") {
+                    old.metadata["claudeSubagent"] = attribution.clone();
+                }
+            }
             if old.metadata["antigravitySqlite"] == true
                 && record.metadata["antigravitySqlite"] != true
             {

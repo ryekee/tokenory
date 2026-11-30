@@ -44,7 +44,10 @@ use std::time::UNIX_EPOCH;
 // shards migrate with unknown speed, preserving cache_write_1h and compacted
 // Claude history. Claude takes one retention-provenance rebuild to discover
 // live speed evidence; Codex's changed incremental state is versioned locally.
-const CACHE_FORMAT_VERSION: u32 = 9;
+// 10: Claude messages carry stable sidechain identity. Migrate version 9 and
+// re-read live Claude sources without throwing away cache-only usage history.
+const CACHE_FORMAT_VERSION: u32 = 10;
+const LEGACY_CACHE_FORMAT_VERSION_V9: u32 = 9;
 const LEGACY_CACHE_FORMAT_VERSION_V4: u32 = 4;
 const LEGACY_CACHE_FORMAT_VERSION_V5: u32 = 5;
 const LEGACY_CACHE_FORMAT_VERSION_V6: u32 = 6;
@@ -1733,6 +1736,7 @@ impl From<ForkUnifiedMessageV5> for UnifiedMessage {
             model_attribution_conflicted: false,
             cache_write_1h: 0,
             inference_speed: None,
+            claude_agent_id: None,
             antigravity_sqlite_time: None,
         }
     }
@@ -1786,6 +1790,7 @@ impl From<LegacyUnifiedMessageV7> for UnifiedMessage {
             // These layouts never recorded the 1-hour split.
             cache_write_1h: 0,
             inference_speed: None,
+            claude_agent_id: None,
             antigravity_sqlite_time: None,
         }
     }
@@ -1868,8 +1873,25 @@ impl From<LegacyUnifiedMessageV8> for UnifiedMessage {
             model_attribution_conflicted: message.model_attribution_conflicted,
             cache_write_1h: message.cache_write_1h,
             inference_speed: None,
+            claude_agent_id: None,
             antigravity_sqlite_time: None,
         }
+    }
+}
+
+// bincode writes struct fields in order without a struct header. V9
+// appends inference speed to the exact V8 message layout.
+#[derive(Debug, Serialize, Deserialize)]
+struct LegacyUnifiedMessageV9 {
+    base: LegacyUnifiedMessageV8,
+    inference_speed: Option<crate::speed::InferenceSpeed>,
+}
+
+impl From<LegacyUnifiedMessageV9> for UnifiedMessage {
+    fn from(message: LegacyUnifiedMessageV9) -> Self {
+        let mut unified = Self::from(message.base);
+        unified.inference_speed = message.inference_speed;
+        unified
     }
 }
 
@@ -2072,23 +2094,23 @@ impl From<LegacyCachedSourceEntryV7> for CachedSourceEntry {
     }
 }
 
-/// Version-8 entries for unchanged parser identities. Codex's old state is
+/// Version 8 and 9 entries for unchanged parser identities. Codex's old state is
 /// never decoded: its parser-version bump is checked before this migration.
 #[derive(Debug, Serialize, Deserialize)]
-struct LegacyCachedSourceEntryV8 {
+struct LegacyCachedSourceEntry<M> {
     parser_namespace: String,
     parser_version: u32,
     path: CachedPath,
     fingerprint: SourceFingerprint,
-    messages: Vec<LegacyUnifiedMessageV8>,
+    messages: Vec<M>,
     fallback_timestamp_indices: Vec<usize>,
     codex_incremental: Option<CodexIncrementalCache>,
     prime_accounting: Option<crate::sessions::prime_agent::PrimeFileAccounting>,
     opencode_incremental: Option<crate::sessions::opencode_schema::OpenCodeIncrementalState>,
 }
 
-impl From<LegacyCachedSourceEntryV8> for CachedSourceEntry {
-    fn from(entry: LegacyCachedSourceEntryV8) -> Self {
+impl<M: Into<UnifiedMessage>> From<LegacyCachedSourceEntry<M>> for CachedSourceEntry {
+    fn from(entry: LegacyCachedSourceEntry<M>) -> Self {
         Self {
             parser_namespace: entry.parser_namespace,
             parser_version: entry.parser_version,
@@ -2097,7 +2119,7 @@ impl From<LegacyCachedSourceEntryV8> for CachedSourceEntry {
             messages: entry
                 .messages
                 .into_iter()
-                .map(UnifiedMessage::from)
+                .map(Into::into)
                 .collect(),
             fallback_timestamp_indices: entry.fallback_timestamp_indices,
             codex_incremental: entry.codex_incremental,
@@ -2107,16 +2129,16 @@ impl From<LegacyCachedSourceEntryV8> for CachedSourceEntry {
     }
 }
 
-/// Finish migrating entries whose messages predate inference speed (and, for
-/// formats before 8, `cache_write_1h`).
+/// Finish migrating entries whose messages predate current Claude attribution
+/// evidence. Older layouts also predate inference speed or the 1-hour split.
 ///
-/// A Claude entry's rows were parsed without speed evidence, so its
+/// A Claude entry's rows lack at least one kind of evidence, so its
 /// live transcript has to be read again, but bumping Claude's parser version
 /// would discard the compacted history only this cache holds. Dropping the
 /// retention provenance marker instead routes the entry through the existing
 /// one-time provenance rebuild: the live file is re-parsed (and wins for every
 /// row it still contains) while rows it no longer contains retain their token
-/// counts and 1-hour cache split, with unknown speed.
+/// counts and any existing speed and 1-hour cache-split evidence.
 fn finish_message_layout_migration(mut entries: Vec<CachedSourceEntry>) -> Vec<CachedSourceEntry> {
     for entry in &mut entries {
         if entry.is_claude_namespace() {
@@ -2214,9 +2236,8 @@ impl CachedSourceEntry {
     ///
     /// The distinction has to survive on disk, and it cannot be a new struct
     /// field: `CachedSourceEntry` is bincode-encoded without field names, so
-    /// adding one needs a `CACHE_FORMAT_VERSION` bump, and that discards every
-    /// Claude entry — including the compacted assistant turns only the cache
-    /// still holds. The marker rides inside the existing index vector instead.
+    /// adding one needs a `CACHE_FORMAT_VERSION` bump and a wire migration to
+    /// retain compacted assistant turns. The marker uses the existing vector.
     pub(crate) fn needs_retention_provenance_migration(&self) -> bool {
         self.is_claude_namespace()
             && !self
@@ -3044,15 +3065,10 @@ fn read_shard_with_limit(
         };
     }
     if envelope.format_version == LEGACY_CACHE_FORMAT_VERSION_V8 {
-        return match bincode::options()
-            .with_limit(max_shard_bytes)
-            .deserialize::<Vec<LegacyCachedSourceEntryV8>>(&envelope.payload)
-        {
-            Ok(entries) => ShardReadStatus::Migrated(finish_message_layout_migration(
-                entries.into_iter().map(CachedSourceEntry::from).collect(),
-            )),
-            Err(error) => ShardReadStatus::Invalid(error.to_string()),
-        };
+        return migrate_message_shard::<LegacyUnifiedMessageV8>(&envelope.payload, max_shard_bytes);
+    }
+    if envelope.format_version == LEGACY_CACHE_FORMAT_VERSION_V9 {
+        return migrate_message_shard::<LegacyUnifiedMessageV9>(&envelope.payload, max_shard_bytes);
     }
     if envelope.format_version != CACHE_FORMAT_VERSION {
         return ShardReadStatus::Stale;
@@ -3063,6 +3079,21 @@ fn read_shard_with_limit(
         .deserialize(&envelope.payload)
     {
         Ok(entries) => ShardReadStatus::Loaded(entries),
+        Err(error) => ShardReadStatus::Invalid(error.to_string()),
+    }
+}
+
+fn migrate_message_shard<M: serde::de::DeserializeOwned + Into<UnifiedMessage>>(
+    payload: &[u8],
+    limit: u64,
+) -> ShardReadStatus {
+    match bincode::options()
+        .with_limit(limit)
+        .deserialize::<Vec<LegacyCachedSourceEntry<M>>>(payload)
+    {
+        Ok(entries) => ShardReadStatus::Migrated(finish_message_layout_migration(
+            entries.into_iter().map(CachedSourceEntry::from).collect(),
+        )),
         Err(error) => ShardReadStatus::Invalid(error.to_string()),
     }
 }
@@ -6432,7 +6463,7 @@ mod tests {
             &CacheKey::from_entry(&entry).shard(),
         );
         ensure_cache_dir(path.parent().unwrap()).unwrap();
-        let legacy = LegacyCachedSourceEntryV8 {
+        let legacy: LegacyCachedSourceEntry<LegacyUnifiedMessageV8> = LegacyCachedSourceEntry {
             parser_namespace: entry.parser_namespace,
             parser_version: entry.parser_version,
             path: entry.path,

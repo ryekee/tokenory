@@ -503,6 +503,7 @@ pub fn parse_claude_file_with_cache_and_home(
     let mut suppress_unattributed_tool_results = false;
     // Sidechain detection state (resolved lazily on first parseable entry)
     let mut sidechain_agent: Option<String> = None;
+    let mut sidechain_agent_id = None;
     let mut sidechain_detected = false;
 
     for line in reader.lines() {
@@ -529,6 +530,16 @@ pub fn parse_claude_file_with_cache_and_home(
                     if let Some(ref parent_id) = entry.session_id {
                         session_id = parent_id.clone();
                     }
+                    sidechain_agent_id = entry
+                        .agent_id
+                        .as_deref()
+                        .filter(|id| !id.trim().is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            path.file_stem()
+                                .and_then(|stem| stem.to_str())
+                                .and_then(sidechain_agent_id_from_stem)
+                        });
                     sidechain_agent = Some(resolve_subagent_name(
                         path,
                         entry.session_id.as_deref(),
@@ -552,6 +563,7 @@ pub fn parse_claude_file_with_cache_and_home(
                         workspace_key: workspace_key.clone(),
                         workspace_label: workspace_label.clone(),
                         sidechain_agent: sidechain_agent.clone(),
+                        sidechain_agent_id: sidechain_agent_id.clone(),
                         suppress_unattributed: suppress_unattributed_tool_results,
                         allow_char_estimate: false,
                     },
@@ -716,6 +728,7 @@ pub fn parse_claude_file_with_cache_and_home(
                 unified.inference_speed =
                     InferenceSpeed::claude(usage.speed.as_ref().and_then(Value::as_str));
                 unified.agent = sidechain_agent.clone();
+                unified.claude_agent_id = sidechain_agent_id.clone();
                 unified.set_workspace(workspace_key.clone(), workspace_label.clone());
                 // Mark the first assistant response after a user message as a turn start
                 if pending_turn_start {
@@ -966,6 +979,11 @@ pub(crate) fn merge_message_completeness(
     if existing.agent.is_none() {
         existing.agent.clone_from(&candidate.agent);
     }
+    if existing.claude_agent_id.is_none() && candidate.claude_agent_id.is_some() {
+        existing.claude_agent_id.clone_from(&candidate.claude_agent_id);
+        existing.agent.clone_from(&candidate.agent);
+        existing.session_id.clone_from(&candidate.session_id);
+    }
     if candidate.has_authoritative_cost() && !existing.has_authoritative_cost() {
         existing.cost = candidate.cost;
         existing.mark_provider_reported_cost();
@@ -1028,6 +1046,7 @@ struct ClaudeToolResultContext<'a> {
     workspace_key: Option<String>,
     workspace_label: Option<String>,
     sidechain_agent: Option<String>,
+    sidechain_agent_id: Option<String>,
     /// A preceding local Claude Code notice used `<synthetic>` instead of an API
     /// model. A following tool result with no model cannot be attributed safely.
     suppress_unattributed: bool,
@@ -1123,6 +1142,7 @@ fn extract_claude_tool_result_message(
     );
     message.message_count = 0;
     message.agent = context.sidechain_agent;
+    message.claude_agent_id = context.sidechain_agent_id;
     message.set_workspace(context.workspace_key, context.workspace_label);
     Some(message)
 }
@@ -2458,6 +2478,7 @@ mod tests {
             workspace_key: None,
             workspace_label: None,
             sidechain_agent: None,
+            sidechain_agent_id: None,
             suppress_unattributed: false,
             allow_char_estimate: true,
         };

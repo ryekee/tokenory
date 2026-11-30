@@ -120,6 +120,9 @@ pub struct UnifiedMessage {
     /// Explicit evidence only; None means unknown, not Standard.
     #[serde(default)]
     pub inference_speed: Option<crate::speed::InferenceSpeed>,
+    /// Stable Claude Code sidechain identity, distinct from the display role.
+    #[serde(default)]
+    pub claude_agent_id: Option<String>,
     /// Antigravity SQLite is parsed directly on every scan. Keep its local timestamp
     /// evidence out of the shared on-disk message-cache format.
     #[serde(skip)]
@@ -404,6 +407,7 @@ impl UnifiedMessage {
             model_attribution_conflicted: false,
             cache_write_1h: 0,
             inference_speed: None,
+            claude_agent_id: None,
             antigravity_sqlite_time: None,
         }
     }

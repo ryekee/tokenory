@@ -420,6 +420,38 @@ final class DeviceCloudSyncTests: XCTestCase {
         XCTAssertEqual(reopenedStore.message, DeviceCloudError.revoked.localizedDescription)
     }
 
+    func testClaudeSnapshotPreservesUsageWhenAnAgentResumesOnAnotherDay() throws {
+        let legacy = snapshot(tokens: 20)
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        XCTAssertNil(try decoder.decode(DeviceUsageSnapshot.self, from: encoder.encode(legacy)).claudeSubagentStarts)
+
+        let bucket = DeviceUsageSnapshot.Bucket(
+            date: "2026-11-24", hour: 9, client: "claude", provider: "anthropic", model: "sonnet",
+            source: "local", isSubagent: false, summary: legacy.buckets[0].summary, isClaudeSubagent: true
+        )
+        let start = DeviceUsageSnapshot.StartCount(
+            date: "2026-11-23", provider: "anthropic", model: "sonnet",
+            nearestBefore: nil, nearestAfter: "2026-11-24", count: 1
+        )
+        let current = DeviceUsageSnapshot(
+            schemaVersion: 1, revision: 21, timezone: "Asia/Shanghai", buckets: [bucket],
+            subagentStarts: [], claudeSubagentStarts: [start]
+        )
+        let roundTrip = try decoder.decode(DeviceUsageSnapshot.self, from: encoder.encode(current))
+        var filter = UsageFilter(from: "2026-11-23", to: "2026-11-24", client: "claude",
+                                 provider: "anthropic", model: "sonnet")
+        let reports = ["a": roundTrip, "b": legacy]
+        let range = DeviceUsageSnapshot.overview(devices: reports, filter: filter)
+        XCTAssertEqual(range.subagents(forTool: "claude")?.starts, 1)
+        XCTAssertEqual(range.claudeSubagents?.tokens, 20)
+
+        filter.from = "2026-11-24"
+        let resumed = DeviceUsageSnapshot.overview(devices: reports, filter: filter)
+        XCTAssertEqual(resumed.claudeSubagents?.starts, 0)
+        XCTAssertEqual(resumed.claudeSubagents?.tokens, 20)
+    }
+
     func testSubagentDetailsMatchTheLocalSnapshotRevisionAndSharedCalendar() async throws {
         let cloud = FakeDeviceCloud(), (local, peer) = devices(cloud)
         try await local.enable()

@@ -30,4 +30,6 @@ codex_live.rs: 时区切换仅影响新归档、真实 worker 文件监听、打
 local_day.rs: 跨账本日期的本地午夜范围、包含起点/排除终点、日汇总回退与历史不变。
 pi.rs: 验证重复响应 ID 的独立请求、派生会话去重、旧键迁移时保留的原费用与时区，以及来源损坏或缺失后的历史保留。
 
+claude_subagents.rs: 验证同名 Claude 子代理分开统计、跨日续跑、重扫和设备快照。
+
 [PROTOCOL]: Update this header on change, then check AGENTS.md

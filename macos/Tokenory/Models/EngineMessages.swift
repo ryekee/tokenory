@@ -123,9 +123,15 @@ struct UsageReport: Decodable, Sendable {
     var antigravitySubagents: CodexSubagentReport? = nil
     var antigravitySubagentsByClient: [String: CodexSubagentReport]? = nil
     var sharedAntigravitySubagents: CodexSubagentReport? = nil
+    var claudeSubagents: CodexSubagentReport? = nil
+    var sharedClaudeSubagents: CodexSubagentReport? = nil
 
     func subagents(forTool client: String) -> CodexSubagentReport? {
-        let report = client == "codex" ? codexSubagents : antigravitySubagentsByClient?[client]
+        let report = switch client {
+        case "codex": codexSubagents
+        case "claude": claudeSubagents
+        default: antigravitySubagentsByClient?[client]
+        }
         return report?.hasActivity == true ? report : nil
     }
 }

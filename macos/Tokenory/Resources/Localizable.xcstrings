@@ -7100,8 +7100,8 @@
     "subagents.supported_only_help": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Currently tracks subagents from Codex and Antigravity only." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "目前仅支持统计 Codex 和 Antigravity 的子代理。" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Tracks subagents from Claude Code, Codex, and Antigravity. Claude Code counts each subagent on the day of its first recorded request." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "统计 Claude Code、Codex 和 Antigravity 的子代理。Claude Code 按每个子代理首笔请求的日期计数。" } }
       }
     },
     "subagents.title": {
@@ -7109,6 +7109,13 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Codex subagents" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "Codex 子代理" } }
+      }
+    },
+    "subagents.claude_title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Claude Code subagents" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Claude Code 子代理" } }
       }
     },
     "subagents.antigravity_title": {

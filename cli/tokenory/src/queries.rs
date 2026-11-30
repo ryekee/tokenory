@@ -16,7 +16,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs::File,
     io::{BufRead, BufReader},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use tokens_core::sessions::codex::thread_id_from_rollout_path;
 
@@ -321,6 +321,10 @@ pub struct Report {
     pub antigravity_subagents_by_client: Option<BTreeMap<String, crate::codex_subagents::Report>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_antigravity_subagents: Option<crate::codex_subagents::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_subagents: Option<crate::codex_subagents::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_claude_subagents: Option<crate::codex_subagents::Report>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -525,10 +529,24 @@ pub fn report(db: &mut Database, f: &Filter) -> Result<Report> {
 }
 
 pub fn overview(db: &mut Database, f: &Filter, home: &Path) -> Result<Report> {
+    overview_with_claude_paths(db, f, home, &[])
+}
+
+pub(crate) fn overview_with_claude_paths(
+    db: &mut Database,
+    f: &Filter,
+    home: &Path,
+    claude_paths: &[PathBuf],
+) -> Result<Report> {
     let mut report = usage_report(db, f, Some(home))?;
     if let Some(subagents) = &mut report.codex_subagents {
         crate::codex_subagents::add_titles(subagents, home);
     }
+    crate::claude_subagents::add_titles(
+        [&mut report.claude_subagents, &mut report.shared_claude_subagents],
+        home,
+        claude_paths,
+    );
     Ok(report)
 }
 
@@ -600,6 +618,16 @@ fn usage_report(db: &mut Database, f: &Filter, overview_home: Option<&Path>) -> 
         antigravity_subagents_by_client: (!antigravity_subagents.by_client.is_empty())
             .then_some(antigravity_subagents.by_client),
         shared_antigravity_subagents,
+        claude_subagents: if include_overview_fields {
+            crate::claude_subagents::query(&tx, f, false)?
+        } else {
+            None
+        },
+        shared_claude_subagents: if include_overview_fields {
+            crate::claude_subagents::query(&tx, f, true)?
+        } else {
+            None
+        },
     };
     tx.commit()?;
     Ok(result)

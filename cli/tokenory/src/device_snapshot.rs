@@ -1,8 +1,9 @@
-// [INPUT]: A consistent read of the effective ledger and local Codex and Antigravity subagent evidence.
+// [INPUT]: A consistent read of the effective ledger and local Codex, Antigravity and Claude subagent evidence.
 // [OUTPUT]: Versioned Beijing-time usage aggregates for one Mac, with no row, thread or file identifiers.
 // [POS]: The worker's export boundary for Apple-device usage sync.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
+    claude_subagents::{first_requests_sql, AGENT_ID_SQL},
     codex_subagents::UNIQUE_ALIASES_SQL,
     db::{revision, Database},
     queries::{read_summary, reporting_hour_sql, Summary, SUMMARY_SQL},
@@ -23,6 +24,8 @@ pub struct DeviceUsageSnapshot {
     pub subagent_starts: Vec<StartCount>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub antigravity_subagent_starts: Vec<AntigravityStartCount>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub claude_subagent_starts: Vec<StartCount>,
 }
 
 #[derive(Serialize)]
@@ -37,6 +40,8 @@ pub struct Bucket {
     pub is_subagent: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_antigravity_subagent: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_claude_subagent: Option<bool>,
     pub summary: Summary,
 }
 
@@ -86,13 +91,14 @@ fn buckets(db: &Connection, timezone: &str) -> Result<Vec<Bucket>> {
         "WITH aliases AS ({UNIQUE_ALIASES_SQL}), selected AS (
            SELECT {reporting_date} AS date, r.body, r.client, r.provider, r.model, r.source,
                   r.tokens, r.input, r.output, r.cache_read, r.cache_write, r.reasoning,
-                  r.estimated_cost, r.requests, t.id IS NOT NULL AS agent, agy.child_id IS NOT NULL AS agy_agent
+                  r.estimated_cost, r.requests, t.id IS NOT NULL AS agent, agy.child_id IS NOT NULL AS agy_agent,
+                  r.client='claude' AND r.source='local' AND {AGENT_ID_SQL} IS NOT NULL AS claude_agent
            FROM effective_usage r {AGENT_JOIN} {ANTIGRAVITY_JOIN}
          )
          SELECT date, CASE WHEN {timed} THEN CAST({hour} AS INTEGER) END AS h,
-                client, provider, model, source, agent, agy_agent, {SUMMARY_SQL}
-         FROM selected GROUP BY date,h,client,provider,model,source,agent,agy_agent
-         ORDER BY date,h,client,provider,model,source,agent,agy_agent"
+                client, provider, model, source, agent, agy_agent, claude_agent, {SUMMARY_SQL}
+         FROM selected GROUP BY date,h,client,provider,model,source,agent,agy_agent,claude_agent
+         ORDER BY date,h,client,provider,model,source,agent,agy_agent,claude_agent"
     ))?;
     let rows = stmt.query_map([timezone], |row| {
         Ok(Bucket {
@@ -104,10 +110,18 @@ fn buckets(db: &Connection, timezone: &str) -> Result<Vec<Bucket>> {
             source: row.get(5)?,
             is_subagent: row.get(6)?,
             is_antigravity_subagent: row.get::<_, bool>(7)?.then_some(true),
-            summary: read_summary(row, 8)?,
+            is_claude_subagent: row.get::<_, bool>(8)?.then_some(true),
+            summary: read_summary(row, 9)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[derive(Default)]
+struct SubagentStarts {
+    codex: Vec<StartCount>,
+    antigravity: Vec<AntigravityStartCount>,
+    claude: Vec<StartCount>,
 }
 
 // The Overview counts an agent once on its start day. A model filter can
@@ -118,10 +132,11 @@ fn buckets(db: &Connection, timezone: &str) -> Result<Vec<Bucket>> {
 fn starts(
     db: &Connection,
     timezone: &str,
-) -> Result<(Vec<StartCount>, Vec<AntigravityStartCount>)> {
+) -> Result<SubagentStarts> {
     const ANTIGRAVITY_START_DATE: &str =
         "strftime('%Y-%m-%d', agy.started_ms / 1000.0, 'unixepoch', '+8 hours')";
     let reporting_date = reporting_date_sql("?1");
+    let claude_first = first_requests_sql(&reporting_date);
     let mut stmt = db.prepare(&format!(
         "WITH aliases AS ({UNIQUE_ALIASES_SQL}),
          codex_starts AS (
@@ -141,6 +156,14 @@ fn starts(
            FROM effective_usage r {ANTIGRAVITY_JOIN}
            WHERE r.client IN ('antigravity','antigravity-cli') AND r.source='local' AND agy.started_ms IS NOT NULL
          ),
+         claude_first AS MATERIALIZED ({claude_first}),
+         claude_seen AS (
+           SELECT DISTINCT json_array(first.session,first.agent) AS id,first.day AS start,
+                  {reporting_date} AS evidence,r.provider,r.model
+           FROM effective_usage r JOIN claude_first first
+             ON json_extract(r.body,'$.sessionId')=first.session AND {AGENT_ID_SQL}=first.agent
+           WHERE r.client='claude' AND r.source='local'
+         ),
          scopes(client,id,start,evidence,provider,model) AS (
            SELECT 'codex',id,date,date,NULL,NULL FROM codex_starts
            UNION ALL SELECT 'codex',id,date,date,provider,NULL FROM codex_starts WHERE provider IS NOT NULL
@@ -151,6 +174,10 @@ fn starts(
            UNION ALL SELECT client,id,start,evidence,provider,NULL FROM agy_seen WHERE start IS NOT NULL
            UNION ALL SELECT client,id,start,evidence,NULL,model FROM agy_seen WHERE start IS NOT NULL
            UNION ALL SELECT client,id,start,evidence,provider,model FROM agy_seen WHERE start IS NOT NULL
+           UNION ALL SELECT 'claude',id,start,evidence,NULL,NULL FROM claude_seen
+           UNION ALL SELECT 'claude',id,start,evidence,provider,NULL FROM claude_seen
+           UNION ALL SELECT 'claude',id,start,evidence,NULL,model FROM claude_seen
+           UNION ALL SELECT 'claude',id,start,evidence,provider,model FROM claude_seen
          ),
          per_agent AS (
            SELECT client,start,provider,model,
@@ -162,8 +189,7 @@ fn starts(
          GROUP BY client,start,provider,model,earlier,later ORDER BY client,start,provider,model,earlier,later"
     ))?;
     let mut rows = stmt.query([timezone])?;
-    let mut codex = Vec::new();
-    let mut antigravity = Vec::new();
+    let mut result = SubagentStarts::default();
     while let Some(row) = rows.next()? {
         let client: String = row.get(0)?;
         let start = StartCount {
@@ -174,25 +200,26 @@ fn starts(
             nearest_after: row.get(5)?,
             count: row.get(6)?,
         };
-        if client == "codex" {
-            codex.push(start);
-        } else {
-            antigravity.push(AntigravityStartCount { client, start });
+        match client.as_str() {
+            "codex" => result.codex.push(start),
+            "claude" => result.claude.push(start),
+            _ => result.antigravity.push(AntigravityStartCount { client, start }),
         }
     }
-    Ok((codex, antigravity))
+    Ok(result)
 }
 
 pub fn export(db: &mut Database, timezone: &str) -> Result<DeviceUsageSnapshot> {
     let tx = db.connection.transaction()?;
-    let (subagent_starts, antigravity_subagent_starts) = starts(&tx, timezone)?;
+    let starts = starts(&tx, timezone)?;
     let snapshot = DeviceUsageSnapshot {
         schema_version: 1,
         revision: revision(&tx)?,
         timezone: REPORTING_TIMEZONE.to_owned(),
         buckets: buckets(&tx, timezone)?,
-        subagent_starts,
-        antigravity_subagent_starts,
+        subagent_starts: starts.codex,
+        antigravity_subagent_starts: starts.antigravity,
+        claude_subagent_starts: starts.claude,
     };
     tx.commit()?;
     Ok(snapshot)
