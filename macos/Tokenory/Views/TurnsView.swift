@@ -1,5 +1,5 @@
 // [INPUT]: Lazy multi-agent turn report, shared date range and local client/model selection.
-// [OUTPUT]: Turn analytics with search-preserving chart selection, delayed agent labels and retryable errors.
+// [OUTPUT]: Turn analytics with search-preserving chart selection, grouped agent labels and retryable errors.
 // [POS]: Native speed analysis. The chart and list share turn selection across filters and pages.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -110,9 +110,16 @@ struct TurnsView: View {
 
 private struct AgentCoveragePopover: View {
     let capabilities: [TurnCapability]
-    @State private var hover = HoverDwell<String>()
+    @State private var supportedHover = HoverDwell<String>.groupedLabels
+    @State private var unsupportedHover = HoverDwell<String>.groupedLabels
+    @State private var activeGroup: Bool?
     @State private var sample: (client: String, pointer: CGPoint, icon: CGRect)?
+    @State private var iconFrames: [String: CGRect] = [:]
     @State private var measuredSizes: [String: CGSize] = [:]
+
+    private func labelHover(for supported: Bool) -> HoverDwell<String> {
+        supported ? supportedHover : unsupportedHover
+    }
 
     private func tooltipSize(for client: String) -> CGSize {
         if let measured = measuredSizes[client] { return measured }
@@ -132,7 +139,8 @@ private struct AgentCoveragePopover: View {
         .coordinateSpace(name: "agentCoverage")
         .overlay(alignment: .topLeading) {
             GeometryReader { geometry in
-                if let hovered = sample, hovered.client == hover.readoutTarget {
+                if let activeGroup, let hovered = sample,
+                   hovered.client == labelHover(for: activeGroup).readoutTarget {
                     let size = tooltipSize(for: hovered.client)
                     let above = min(hovered.pointer.y - 10, hovered.icon.minY - 4) - size.height
                     let below = max(hovered.pointer.y + 12, hovered.icon.maxY + 4)
@@ -150,7 +158,12 @@ private struct AgentCoveragePopover: View {
                 }
             }.allowsHitTesting(false)
         }
-        .onDisappear { hover.update(nil) }
+        .onDisappear {
+            activeGroup = nil
+            sample = nil
+            supportedHover.reset()
+            unsupportedHover.reset()
+        }
     }
 
     private func capabilityGroup(_ group: [TurnCapability], supported: Bool) -> some View {
@@ -159,28 +172,45 @@ private struct AgentCoveragePopover: View {
                 .font(.headline)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(32)), count: 7), alignment: .leading, spacing: 12) {
                 ForEach(group, id: \.client) { capability in
-                    GeometryReader { icon in
-                        BrandIcon(name: capability.client, kind: .tool, size: 24)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .contentShape(Rectangle())
-                            .onContinuousHover { phase in
-                                switch phase {
-                                case .active(let location):
-                                    let frame = icon.frame(in: .named("agentCoverage"))
-                                    sample = (capability.client, CGPoint(x: frame.minX + location.x, y: frame.minY + location.y), frame)
-                                    hover.update(capability.client)
-                                case .ended:
-                                    if sample?.client == capability.client {
-                                        sample = nil
-                                        hover.update(nil)
-                                    }
-                                }
-                            }
-                    }
-                    .frame(width: 32, height: 32)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(clientName(capability.client))
+                    BrandIcon(name: capability.client, kind: .tool, size: 24)
+                        .frame(width: 32, height: 32)
+                        .onGeometryChange(for: CGRect.self) { icon in
+                            icon.frame(in: .named("agentCoverage"))
+                        } action: { frame in
+                            iconFrames[capability.client] = frame
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(clientName(capability.client))
                 }
+            }
+            .contentShape(Rectangle())
+            .onContinuousHover(coordinateSpace: .named("agentCoverage")) { phase in
+                updateLabel(phase, tools: group, supported: supported)
+            }
+        }
+    }
+
+    private func updateLabel(_ phase: HoverPhase, tools: [TurnCapability], supported: Bool) {
+        let hover = labelHover(for: supported)
+        switch phase {
+        case .active(let point):
+            if activeGroup != supported {
+                if let activeGroup { labelHover(for: activeGroup).update(nil) }
+                activeGroup = supported
+                sample = nil
+            }
+            guard let tool = tools.first(where: { iconFrames[$0.client]?.contains(point) == true }),
+                  let icon = iconFrames[tool.client] else {
+                hover.update(nil, withinGroup: true)
+                return
+            }
+            sample = (tool.client, point, icon)
+            hover.update(tool.client)
+        case .ended:
+            hover.update(nil)
+            if activeGroup == supported {
+                activeGroup = nil
+                sample = nil
             }
         }
     }

@@ -35,6 +35,52 @@ final class CursorTooltipTests: XCTestCase {
         XCTAssertGreaterThan(HoverDwell<Int>.calendarDelay, HoverDwell<Int>.standardDelay)
     }
 
+    func testGroupedLabelsKeepTheReadoutAcrossGapsAndReenterImmediately() async throws {
+        let hover = HoverDwell<Int>(delay: .milliseconds(30), groupReentry: .milliseconds(400))
+        hover.update(1)
+        hover.update(2)
+        hover.update(nil, withinGroup: true)
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertNil(hover.readoutTarget)
+
+        hover.update(2)
+        let deadline = ContinuousClock.now + .seconds(1)
+        while hover.readoutTarget == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(hover.readoutTarget, 2)
+        hover.update(nil, withinGroup: true)
+        XCTAssertNil(hover.target)
+        XCTAssertEqual(hover.readoutTarget, 2)
+        hover.update(3)
+        XCTAssertEqual(hover.readoutTarget, 3)
+
+        hover.update(nil, withinGroup: true)
+        hover.update(nil)
+        XCTAssertNil(hover.readoutTarget)
+        hover.update(4)
+        XCTAssertEqual(hover.readoutTarget, 4)
+
+        hover.reset()
+        hover.update(4)
+        XCTAssertNil(hover.readoutTarget)
+    }
+
+    func testGroupedLabelRequiresDwellAfterReentryWindowExpires() async throws {
+        let hover = HoverDwell<Int>(delay: .milliseconds(20), groupReentry: .milliseconds(30))
+        hover.update(1)
+        let deadline = ContinuousClock.now + .seconds(1)
+        while hover.readoutTarget == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(hover.readoutTarget, 1)
+
+        hover.update(nil)
+        try await Task.sleep(for: .milliseconds(60))
+        hover.update(2)
+        XCTAssertNil(hover.readoutTarget)
+    }
+
     func testFollowsPointerAndFlipsBesideTheSelectedMark() {
         let size = CGSize(width: 213, height: 84)
         let window = CGRect(x: 0, y: 0, width: 660, height: 440)

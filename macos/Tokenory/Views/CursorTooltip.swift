@@ -1,5 +1,5 @@
 // [INPUT]: A hovered SwiftUI value or selected chart bucket, and its compact readout.
-// [OUTPUT]: Immediate hover targets and delayed mouse-transparent readouts in the dashboard foreground.
+// [OUTPUT]: Immediate chart focus, delayed readouts, and optional fast switching between grouped labels.
 // [POS]: Dashboard tooltips share one placement rule across scroll views and charts.
 import AppKit
 import Observation
@@ -81,28 +81,50 @@ final class TooltipPointer {
     }
 }
 
-/// The target drives immediate focus. The readout waits for the pointer to settle on that target.
+/// The target drives immediate focus. Grouped labels can stay visible while crossing a gap.
 @MainActor @Observable
 final class HoverDwell<Target: Equatable & Sendable> {
     static var standardDelay: Duration { .milliseconds(150) }
     static var calendarDelay: Duration { .milliseconds(240) }
+    static var labelDelay: Duration { .milliseconds(500) }
+    static var groupedLabels: HoverDwell { .init(delay: labelDelay, groupReentry: .milliseconds(400)) }
 
     private(set) var target: Target?
     private(set) var readoutTarget: Target?
     private let delay: Duration
+    private let groupReentry: Duration?
     @ObservationIgnored private var pending: Task<Void, Never>?
+    @ObservationIgnored private var reentryDeadline: ContinuousClock.Instant?
 
-    init(delay: Duration = HoverDwell.standardDelay) { self.delay = delay }
+    init(delay: Duration = HoverDwell.standardDelay, groupReentry: Duration? = nil) {
+        self.delay = delay
+        self.groupReentry = groupReentry
+    }
 
-    func update(_ next: Target?) {
-        guard target != next else { return }
+    func update(_ next: Target?, withinGroup: Bool = false) {
+        guard target != next || (next == nil && !withinGroup && readoutTarget != nil) else { return }
         pending?.cancel()
         pending = nil
-        if readoutTarget != nil { readoutTarget = nil }
         target = next
+
+        let now = ContinuousClock.now
+        if let groupReentry, readoutTarget != nil {
+            if next != nil || withinGroup {
+                if let next { readoutTarget = next }
+                return
+            }
+            reentryDeadline = now + groupReentry
+        }
+        let canReenter = reentryDeadline.map { now < $0 } ?? false
+        if let next, canReenter {
+            reentryDeadline = nil
+            readoutTarget = next
+            return
+        }
+        if readoutTarget != nil { readoutTarget = nil }
         guard let next else { return }
 
-        let deadline = ContinuousClock.now + delay
+        let deadline = now + delay
         pending = Task { [weak self] in
             do { try await Task.sleep(until: deadline) } catch { return }
             guard !Task.isCancelled, let self else { return }
@@ -110,12 +132,17 @@ final class HoverDwell<Target: Equatable & Sendable> {
             pending = nil
         }
     }
+
+    func reset() {
+        update(nil)
+        reentryDeadline = nil
+    }
 }
 
 private struct ValueTooltip<Readout: View>: ViewModifier {
     let enabled: Bool
     let readout: Readout
-    @State private var hover = HoverDwell<Bool>()
+    @State private var hover = HoverDwell<Bool>(delay: HoverDwell<Bool>.labelDelay)
     @State private var pointer = TooltipPointer()
 
     func body(content: Content) -> some View {
