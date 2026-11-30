@@ -1,6 +1,8 @@
 // [INPUT]: Isolated device preferences and a CloudKit-shaped atomic storage fake.
-// [OUTPUT]: Device sync lifecycle, offline recovery and revision checks for cross-device conversation details.
+// [OUTPUT]: Device sync lifecycle, offline recovery, cross-device details and device-scope layout stability.
+import AppKit
 import Foundation
+import SwiftUI
 import XCTest
 @testable import Tokenory
 
@@ -110,6 +112,83 @@ final class DeviceCloudSyncTests: XCTestCase {
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
         return (.init(backend: cloud, preferences: .init(defaults: defaults, host: "A")),
                 .init(backend: cloud, preferences: .init(defaults: defaults, host: "B")))
+    }
+
+    func testTokenMixKeepsItsVerticalPositionWhenSwitchingToThisMac() async throws {
+        let transport = FakeDeviceCloud(), (local, peer) = devices(transport)
+        try await local.enable()
+        try await peer.enable()
+        try await peer.publish(JSONEncoder().encode(snapshot(tokens: 40)), revision: 40)
+        let localSnapshot = snapshot(tokens: 100)
+        let cloud = DeviceSyncStore(service: local) { localSnapshot }
+        cloud.refresh()
+        try await waitForStore { !cloud.busy && cloud.hasLocalSnapshot && cloud.sources.count == 1 }
+
+        let selection = UsageFilter(from: "2026-11-23", to: "2026-11-23")
+        let report = DeviceUsageSnapshot.overview(devices: ["local": localSnapshot], filter: selection)
+        let store = UsageStore(cloud: cloud)
+        store.report = report
+        store.reportFilter = selection
+        await cloud.select(selection, from: "2026-01-01", to: "2026-11-23")
+        XCTAssertEqual(store.combinedOverview?.summary.tokens, 140)
+
+        func stripY(width: CGFloat, scheme: ColorScheme, localOnly: Bool) async throws -> CGFloat {
+            let size = CGSize(width: width, height: 500)
+            let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            let view = OverviewView(report: report, localOnly: localOnly, isActive: true, openDatePicker: {})
+                .environment(store)
+                .environment(\.colorScheme, scheme)
+            window.contentViewController = NSHostingController(rootView: view)
+            window.setContentSize(size)
+            window.orderBack(nil)
+            let content = try XCTUnwrap(window.contentView)
+            for _ in 0..<20 {
+                content.layoutSubtreeIfNeeded()
+                content.displayIfNeeded()
+                let bitmap = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+                content.cacheDisplay(in: content.bounds, to: bitmap)
+                // All tokens in this fixture are input tokens. The strip is the
+                // only saturated blue element spanning this width near the totals.
+                let rows = (0..<bitmap.pixelsHigh / 2).filter { y in
+                    [1, 2, 3].allSatisfy { column in
+                        let x = bitmap.pixelsWide * column / 4
+                        guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                        return color.blueComponent > color.redComponent + 0.3
+                            && color.blueComponent > color.greenComponent + 0.15
+                    }
+                }
+                if let top = rows.first, let bottom = rows.last, bottom - top < 16 {
+                    return CGFloat(top + bottom) / 2 * size.height / CGFloat(bitmap.pixelsHigh)
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return try XCTUnwrap(nil, "Could not sample the Token Mix strip from the hosted overview")
+        }
+
+        let defaults = UserDefaults.standard
+        let domain = UserDefaults.argumentDomain
+        let originalArguments = defaults.volatileDomain(forName: domain)
+        defer {
+            defaults.removeVolatileDomain(forName: domain)
+            defaults.setVolatileDomain(originalArguments, forName: domain)
+        }
+        for language: AppLanguage in [.english, .simplifiedChinese] {
+            var arguments = originalArguments
+            arguments["appLanguage"] = language.rawValue
+            defaults.removeVolatileDomain(forName: domain)
+            defaults.setVolatileDomain(arguments, forName: domain)
+            XCTAssertEqual(Localization.language, language)
+            for scheme: ColorScheme in [.light, .dark] {
+                for width: CGFloat in [620, 920] {
+                    let combinedY = try await stripY(width: width, scheme: scheme, localOnly: false)
+                    let localY = try await stripY(width: width, scheme: scheme, localOnly: true)
+                    XCTAssertEqual(combinedY, localY, accuracy: 1, "\(language.rawValue), \(scheme), width \(width)")
+                }
+            }
+        }
     }
 
     func testRecordsRetryFailedExactReportAfterAnInstantCloudOverview() async throws {

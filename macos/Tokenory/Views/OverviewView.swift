@@ -1,5 +1,5 @@
 // [INPUT]: Selected-range and annual reports for this Mac and participating devices.
-// [OUTPUT]: Rolling totals and overview cards with Antigravity details scoped to the active reporting calendar.
+// [OUTPUT]: Rolling totals with stable device-scope spacing and overview cards scoped to the active reporting calendar.
 // [POS]: Native overview composition; disclosure keeps detailed caveats off the canvas.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -620,7 +620,7 @@ struct OverviewView: View {
         return fields
     }
 
-    private var reservesLocalRow: Bool { !localOnly && !store.cloud.sources.isEmpty }
+    private var reservesLocalRow: Bool { !store.cloud.sources.isEmpty }
 
     private func totalsGrid(_ fields: [TotalField]) -> some View {
         let fast = overview.summary.fastTokens ?? 0
@@ -654,11 +654,13 @@ struct OverviewView: View {
                                 Text(local).font(.caption).monospacedDigit().foregroundStyle(WorkspaceStyle.subtext)
                                     .opacity(multiDevice ? 1 : 0)
                                     .cursorTooltip(enabled: multiDevice) { OverviewDeviceReadout(rows: totalRows) }
+                                    .allowsHitTesting(multiDevice)
                                     .accessibilityLabel(LF("cloud.overview.localValue", local))
                                     .accessibilityHidden(!multiDevice)
                             } else {
                                 totalDetail(icon: "desktopcomputer", label: L("cloud.overview.local"), value: local, showsDevices: multiDevice)
                                     .opacity(multiDevice ? 1 : 0)
+                                    .allowsHitTesting(multiDevice)
                                     .accessibilityLabel(LF("cloud.overview.localValue", local))
                                     .accessibilityHidden(!multiDevice)
                             }
