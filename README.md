@@ -160,7 +160,9 @@ cd tokenory
 TOKENORY_CONFIGURATION=Release ./script/build.sh
 ```
 
-Debug 产物为 `.build/xcode/Build/Products/Debug/Tokenory.app`，Release 产物在同级 `Release` 目录。这两种本机构建使用 ad-hoc 签名。要在真机验证 iCloud 同步，使用有 Hiko 团队开发签名与 iCloud 容器权限的 Xcode 账号运行 `TOKENORY_CONFIGURATION=CloudDebug ./script/build.sh`，产物位于同级 `CloudDebug` 目录，使用 CloudKit Development 环境。App 已包含 Rust helper，登录启动可在设置中开启。
+Debug 产物为 `.build/xcode/Build/Products/Debug/Tokenory.app`，Release 产物在同级 `Release` 目录。这两种本机构建使用 ad-hoc 签名。App 已包含 Rust helper，登录启动可在设置中开启。
+
+与 iPhone 的 TestFlight 或正式版联调时，使用带 Production CloudKit 权限的 Developer ID 签名测试包，见[实机同步测试](AGENTS.md#实机同步测试)。在 CloudKit Development 环境测试时，使用具备 Hiko 团队开发签名和容器权限的 Xcode 账号运行 `TOKENORY_CONFIGURATION=CloudDebug ./script/build.sh`，产物位于同级 `CloudDebug` 目录。
 
 ### 验证与维护
 

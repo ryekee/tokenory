@@ -28,6 +28,12 @@ Swift 6 + SwiftUI + Rust + SQLite + Sparkle 2.10.1
 - 源成本、标准费率估算和订阅扣费保持独立。
 - 修改模块时更新文件契约、模块地图和对应使用说明。
 
+## 实机同步测试
+
+- 用户说「实机同步测试」「实机同步联调」或要用 iPhone 的 TestFlight／正式版核对 Mac 数据时，按以下步骤构建并验签测试包。默认使用 CloudKit Production。仅在明确指定 Development 环境时使用 `CloudDebug`。
+- 以当前工作区构建可区分的 Release 测试包，签名副本放在 `.build/trials/`。用 `script/cloudkit_release_profile.py prepare` 匹配 Developer ID 签名与 Production 描述文件，按 `script/package_release.sh` 中从内到外的顺序签名。验签使用 `codesign --verify --deep --strict` 与 `script/cloudkit_release_profile.py verify`。公证、上传和发布走单独授权的发布流程。
+- 启动测试包后核对实际进程路径和 build。让该 Mac 采集一笔新用量，确认接收端同一台 Mac 的快照已更新。分别报告签名权限、Mac 端云端访问和 iPhone 回读证据。
+
 ## 计价维护
 
 - **需要修改计价逻辑**：在 App 端修复对应逻辑，包括 Rust worker。模型归属、请求时间、token 类别或计费规则错误属于此类。
