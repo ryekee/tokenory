@@ -1,5 +1,5 @@
 // [INPUT]: A hovered SwiftUI value or selected chart bucket, and its compact readout.
-// [OUTPUT]: Immediate chart focus, delayed readouts, and optional fast switching between grouped labels.
+// [OUTPUT]: Immediate chart focus and readouts built only after their hover delay.
 // [POS]: Dashboard tooltips share one placement rule across scroll views and charts.
 import AppKit
 import Observation
@@ -9,8 +9,8 @@ extension View {
     func cursorTooltipSurface() -> some View { modifier(TooltipSurfaceModifier()) }
 
     /// Attach before any expanding frame so only the visible value participates in hover.
-    func cursorTooltip<Readout: View>(enabled: Bool, @ViewBuilder readout: () -> Readout) -> some View {
-        modifier(ValueTooltip(enabled: enabled, readout: readout()))
+    func cursorTooltip<Readout: View>(enabled: Bool, @ViewBuilder readout: @escaping () -> Readout) -> some View {
+        modifier(ValueTooltip(enabled: enabled, readout: readout))
     }
 
     /// The chart owns selection and supplies the mark to keep clear in local, top-leading coordinates.
@@ -141,7 +141,7 @@ final class HoverDwell<Target: Equatable & Sendable> {
 
 private struct ValueTooltip<Readout: View>: ViewModifier {
     let enabled: Bool
-    let readout: Readout
+    let readout: () -> Readout
     @State private var hover = HoverDwell<Bool>(delay: HoverDwell<Bool>.labelDelay)
     @State private var pointer = TooltipPointer()
 
@@ -158,7 +158,7 @@ private struct ValueTooltip<Readout: View>: ViewModifier {
             .onDisappear { hover.update(nil) }
             .background {
                 if enabled && hover.readoutTarget != nil {
-                    CursorTooltipAnchor(mark: nil, pointer: pointer, keyboardAnchor: nil, readout: readout)
+                CursorTooltipAnchor(mark: nil, pointer: pointer, keyboardAnchor: nil, readout: readout())
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }

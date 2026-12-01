@@ -1,3 +1,7 @@
+// [INPUT]: App language, localized catalogs and the current reporting time zone.
+// [OUTPUT]: Localized UI strings and calendar dates for ledger readouts.
+// [POS]: Shared presentation formatting for the HUD, menus and statistics window.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
 
 enum AppLanguage: String, CaseIterable {
@@ -14,7 +18,8 @@ enum AppLanguage: String, CaseIterable {
 enum Localization {
     static var language: AppLanguage { AppLanguage(rawValue: UserDefaults.standard.string(forKey: "appLanguage") ?? "system") ?? .system }
     static var identifier: String {
-        if language != .system { return language.rawValue }
+        let selected = language
+        if selected != .system { return selected.rawValue }
         return Bundle.preferredLocalizations(from: ["en", "zh-Hans"], forPreferences: Locale.preferredLanguages).first ?? "en"
     }
     static var reportingCalendar: Calendar {
@@ -24,13 +29,22 @@ enum Localization {
         return calendar
     }
     static var locale: Locale { Locale(identifier: identifier) }
+    private static let catalogs: [String: Bundle] = {
+        var bundles: [String: Bundle] = [:]
+        for language in Bundle.main.localizations {
+            if let url = Bundle.main.url(forResource: language, withExtension: "lproj") {
+                bundles[language] = Bundle(url: url)
+            }
+        }
+        return bundles
+    }()
     static func string(_ key: String, language: String? = nil) -> String {
-        let selected = language ?? identifier
-        let path = Bundle.main.path(forResource: selected, ofType: "lproj") ?? Bundle.main.path(forResource: "en", ofType: "lproj")
-        return path.flatMap(Bundle.init(path:))?.localizedString(forKey: key, value: nil, table: "Localizable") ?? key
+        let bundle = catalogs[language ?? identifier] ?? catalogs["en"]
+        return bundle?.localizedString(forKey: key, value: nil, table: "Localizable") ?? key
     }
     static func format(_ key: String, _ arguments: [CVarArg], language: String? = nil) -> String {
-        String(format: string(key, language: language), locale: Locale(identifier: language ?? identifier), arguments: arguments)
+        let selected = language ?? identifier
+        return String(format: string(key, language: selected), locale: Locale(identifier: selected), arguments: arguments)
     }
     private static func dayStyle(_ zone: TimeZone) -> Date.ISO8601FormatStyle {
         Date.ISO8601FormatStyle(timeZone: zone).year().month().day().dateSeparator(.dash)
@@ -46,15 +60,16 @@ enum Localization {
 
     static func day(_ value: String, compact: Bool, language: String = Localization.identifier) -> String {
         guard let date = date(value) else { return value }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: language)
-        f.timeZone = reportingCalendar.timeZone
+        let locale = Locale(identifier: language)
         if compact && language == AppLanguage.simplifiedChinese.rawValue {
-            f.dateFormat = "yyyy/M/d"
-        } else {
-            f.dateStyle = .medium
+            let style = Date.VerbatimFormatStyle(
+                format: "\(year: .padded(4))/\(month: .defaultDigits)/\(day: .defaultDigits)",
+                locale: locale, timeZone: .autoupdatingCurrent, calendar: locale.calendar
+            )
+            return date.formatted(style)
         }
-        return f.string(from: date)
+        return date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale,
+                                              calendar: locale.calendar, timeZone: .autoupdatingCurrent))
     }
     static func month(_ date: Date) -> String {
         let formatter = DateFormatter()

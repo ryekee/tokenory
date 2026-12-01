@@ -2,7 +2,7 @@
 // MIT License, Copyright (c) NK2552003 (Nitish)
 // [INPUT]: Committed range, calendar-based turn distributions, and selected turn identity.
 // [OUTPUT]: Immediate chart emphasis, delayed pointer readouts, instant keyboard readouts and reversible time-bucket selection.
-// [POS]: Keeps pointer state local and uses the reporting calendar's time axis.
+// [POS]: Tracks replacement reports by identity and uses the reporting calendar's time axis.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 import Charts
@@ -68,54 +68,13 @@ struct TurnSpeedChart: View {
         .onChange(of: reduceMotion) { _, enabled in
             if enabled { reveal = 1 }
         }
-        .onChange(of: data.points) { _, _ in clearPreview() }
+        .onChange(of: ObjectIdentifier(data)) { _, _ in clearPreview() }
         .onDisappear { clearPreview() }
     }
 
     private func plot(_ timeline: TurnSpeedTimeline, domain: ClosedRange<Date>) -> some View {
-        let calendar = timeline.calendar
-        let hourly = timeline.granularity == .hour
-        let axisFormat = Date.FormatStyle(locale: Localization.locale, calendar: calendar, timeZone: calendar.timeZone)
-        let spansYears = !calendar.isDate(domain.lowerBound, equalTo: domain.upperBound - 1, toGranularity: .year)
-        let labelFormat: Date.FormatStyle
-        if hourly {
-            labelFormat = axisFormat.hour().minute()
-        } else if spansYears {
-            labelFormat = axisFormat.year(.twoDigits).month(.abbreviated).day()
-        } else {
-            labelFormat = axisFormat.month(.twoDigits).day(.twoDigits)
-        }
-        let axisValues: AxisMarkValues = timeline.granularity == .day
-            ? .stride(by: .day, calendar: calendar) : .automatic(desiredCount: 4)
-        return Chart {
-            RuleMark(y: .value("tokens/s", 0.0)).foregroundStyle(.clear).accessibilityHidden(true)
-        }
-        .chartXScale(domain: domain, range: .plotDimension(startPadding: 5, endPadding: 5))
-        .chartYScale(domain: 0...max(10, ceil(timeline.maxSpeed / 10) * 10),
-                     range: .plotDimension(startPadding: 6, endPadding: 5))
-        .chartXAxis {
-            AxisMarks(preset: .aligned, values: axisValues) { value in
-                if let date = value.as(Date.self), hourly || date < domain.upperBound {
-                    let nearEnd = domain.upperBound.timeIntervalSince(date)
-                        < domain.upperBound.timeIntervalSince(domain.lowerBound) * 0.06
-                    AxisValueLabel(anchor: nearEnd ? .topTrailing : nil, collisionResolution: .greedy) {
-                        Text(date.formatted(labelFormat))
-                            .font(.system(size: 10)).monospacedDigit()
-                    }
-                }
-            }
-        }
-        .chartYAxis {
-            AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(.secondary.opacity(0.2))
-                AxisValueLabel {
-                    if let speed = value.as(Double.self) {
-                        Text(speed.formatted(.number.precision(.fractionLength(0)).locale(Localization.locale)))
-                            .font(.system(size: 10)).monospacedDigit().frame(minWidth: 30, alignment: .trailing)
-                    }
-                }
-            }
-        }
+        SpeedAxes(data: data, timeline: timeline, domain: domain)
+            .equatable()
         .chartOverlay { proxy in overlay(proxy, timeline: timeline) }
         .focusable()
         .onKeyPress(.leftArrow) { move(-1); return .handled }
@@ -139,6 +98,64 @@ struct TurnSpeedChart: View {
                         .accessibilityAddTraits(isSelected(target) ? .isSelected : [])
                 }
             }.accessibilityElement(children: .contain)
+        }
+    }
+
+    /// Moving the list selection only changes the overlay. Preserve the Chart
+    /// axes and their layout while the underlying report and domain are stable.
+    private struct SpeedAxes: View, Equatable {
+        let data: TurnPresentation
+        let timeline: TurnSpeedTimeline
+        let domain: ClosedRange<Date>
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.data === rhs.data && lhs.domain == rhs.domain
+        }
+
+        var body: some View {
+            let calendar = timeline.calendar
+            let hourly = timeline.granularity == .hour
+            let axisFormat = Date.FormatStyle(locale: Localization.locale, calendar: calendar, timeZone: calendar.timeZone)
+            let spansYears = !calendar.isDate(domain.lowerBound, equalTo: domain.upperBound - 1, toGranularity: .year)
+            let labelFormat: Date.FormatStyle
+            if hourly {
+                labelFormat = axisFormat.hour().minute()
+            } else if spansYears {
+                labelFormat = axisFormat.year(.twoDigits).month(.abbreviated).day()
+            } else {
+                labelFormat = axisFormat.month(.twoDigits).day(.twoDigits)
+            }
+            let axisValues: AxisMarkValues = timeline.granularity == .day
+                ? .stride(by: .day, calendar: calendar) : .automatic(desiredCount: 4)
+            return Chart {
+                RuleMark(y: .value("tokens/s", 0.0)).foregroundStyle(.clear).accessibilityHidden(true)
+            }
+            .chartXScale(domain: domain, range: .plotDimension(startPadding: 5, endPadding: 5))
+            .chartYScale(domain: 0...max(10, ceil(timeline.maxSpeed / 10) * 10),
+                         range: .plotDimension(startPadding: 6, endPadding: 5))
+            .chartXAxis {
+                AxisMarks(preset: .aligned, values: axisValues) { value in
+                    if let date = value.as(Date.self), hourly || date < domain.upperBound {
+                        let nearEnd = domain.upperBound.timeIntervalSince(date)
+                            < domain.upperBound.timeIntervalSince(domain.lowerBound) * 0.06
+                        AxisValueLabel(anchor: nearEnd ? .topTrailing : nil, collisionResolution: .greedy) {
+                            Text(date.formatted(labelFormat))
+                                .font(.system(size: 10)).monospacedDigit()
+                        }
+                    }
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(.secondary.opacity(0.2))
+                    AxisValueLabel {
+                        if let speed = value.as(Double.self) {
+                            Text(speed.formatted(.number.precision(.fractionLength(0)).locale(Localization.locale)))
+                                .font(.system(size: 10)).monospacedDigit().frame(minWidth: 30, alignment: .trailing)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -197,6 +214,18 @@ struct TurnSpeedChart: View {
     }
 
     private func draw(_ context: GraphicsContext, proxy: ChartProxy, timeline: TurnSpeedTimeline) {
+        // The axes are continuous and linear. Resolve their padded endpoints once
+        // per drawing pass; points and boxes then share the chart's pixel scale.
+        guard let domain = timeline.domain,
+              let firstX = proxy.position(forX: domain.lowerBound),
+              let lastX = proxy.position(forX: domain.upperBound),
+              let zeroY = proxy.position(forY: 0.0) else { return }
+        let limit = max(10, ceil(timeline.maxSpeed / 10) * 10)
+        guard let limitY = proxy.position(forY: limit) else { return }
+        let scaleX = (lastX - firstX) / domain.upperBound.timeIntervalSince(domain.lowerBound)
+        let scaleY = (limitY - zeroY) / limit
+        func x(_ time: Date) -> CGFloat { firstX + time.timeIntervalSince(domain.lowerBound) * scaleX }
+        func y(_ speed: Double) -> CGFloat { zeroY + speed * scaleY }
         let accent = WorkspaceStyle.localUsage
         let surface = WorkspaceStyle.surface(scheme)
         let highlightedBucket: Date?
@@ -208,18 +237,16 @@ struct TurnSpeedChart: View {
             context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: width, lineCap: .round))
         }
         func dot(_ turn: AgentTurn, radius: CGFloat, hollow: Bool) {
-            guard let x = proxy.position(forX: timeline.plotTime(for: turn)), let y = proxy.position(forY: turn.speed) else { return }
+            let x = x(timeline.plotTime(for: turn)), y = y(turn.speed)
             let path = Path(ellipseIn: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2))
             context.fill(path, with: .color(hollow ? surface : accent))
             if hollow { context.stroke(path, with: .color(accent), lineWidth: 1.25) }
         }
         for bucket in timeline.buckets {
-            if let stats = bucket.distribution,
-               let start = proxy.position(forX: bucket.start), let end = proxy.position(forX: bucket.end),
-               let center = proxy.position(forX: bucket.center),
-               let lower = proxy.position(forY: stats.middle.lowerBound), let upper = proxy.position(forY: stats.middle.upperBound),
-               let median = proxy.position(forY: stats.median),
-               let low = proxy.position(forY: stats.whiskers.lowerBound), let high = proxy.position(forY: stats.whiskers.upperBound) {
+            if let stats = bucket.distribution {
+                let start = x(bucket.start), end = x(bucket.end), center = x(bucket.center)
+                let lower = y(stats.middle.lowerBound), upper = y(stats.middle.upperBound), median = y(stats.median)
+                let low = y(stats.whiskers.lowerBound), high = y(stats.whiskers.upperBound)
                 let width = min(24, max(1, (end - start) * 0.62))
                 let height = max(2, lower - upper)
                 let rect = CGRect(x: center - width / 2, y: (lower + upper - height) / 2, width: width, height: height)

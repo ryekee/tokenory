@@ -1,5 +1,5 @@
 // [INPUT]: 接收完整目录、账本已用模型、范围和模型选择。
-// [OUTPUT]: 展示可搜索的范围与模型下拉，以及可折叠费率表。
+// [OUTPUT]: 直接复用完整价格目录；在独立搜索框内过滤已排序的模型选项。
 // [POS]: 设置价格页的只读目录；折叠状态不改变计价数据。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -8,14 +8,14 @@ struct PriceCatalogView: View {
     let providers: [PriceProviderGroup]
     let usedModels: Set<PriceModelIdentity>
     @AppStorage("priceCatalog.usedOnly") private var usedOnly = false
-    @State private var query = ""
     @State private var selectedModel: PriceModelIdentity?
     @State private var showingPicker = false
-    @FocusState private var searchFocused: Bool
     @State private var expandedProviders: Set<String> = []
 
     private var filtered: [PriceProviderGroup] {
+        guard usedOnly || selectedModel != nil else { return providers }
         return providers.compactMap { provider in
+            if let selectedModel, provider.id != selectedModel.provider { return nil }
             let groups = provider.groups.compactMap { group -> PriceRateGroup? in
                 let entries = group.entries.filter { entry in
                     (!usedOnly || usedModels.contains(PriceModelIdentity(provider: entry.provider, model: entry.model)))
@@ -34,14 +34,11 @@ struct PriceCatalogView: View {
     }
 
     private var modelOptions: [ModelOption] {
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var seen = Set<PriceModelIdentity>()
         return providers.flatMap { provider in
             provider.groups.flatMap(\.entries).compactMap { entry in
                 let id = PriceModelIdentity(provider: entry.provider, model: entry.model)
                 guard (!usedOnly || usedModels.contains(id)),
-                      search.isEmpty || provider.title.localizedCaseInsensitiveContains(search)
-                        || entry.model.localizedCaseInsensitiveContains(search),
                       seen.insert(id).inserted else { return nil }
                 return ModelOption(id: id, provider: provider.title, title: modelTitle(entry))
             }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -56,15 +53,16 @@ struct PriceCatalogView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let visible = filtered
+        return VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
                 Text(L("price.rate_units")).font(.caption).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 catalogPicker
             }
             LazyVStack(alignment: .leading, spacing: 4) {
-                if filtered.isEmpty { Text(L("filter.no_models")).foregroundStyle(.secondary).padding(.vertical, 16) }
-                ForEach(filtered) { provider in
+                if visible.isEmpty { Text(L("filter.no_models")).foregroundStyle(.secondary).padding(.vertical, 16) }
+                ForEach(visible) { provider in
                     let hasSchedule = provider.groups.contains { $0.entries[0].schedule == "deepseek-cn-2026-v1" }
                     DisclosureGroup(isExpanded: Binding(
                         get: { expandedProviders.contains(provider.id) },
@@ -136,25 +134,42 @@ struct PriceCatalogView: View {
 
     private var catalogPicker: some View {
         WorkspaceDropdownTrigger(label: L("price.scope"), value: selectionTitle, width: 240) {
-            query = ""
             showingPicker = true
         }
         .accessibilityIdentifier("price-catalog-scope")
         .popover(isPresented: $showingPicker, arrowEdge: .bottom) {
-            let options = modelOptions
-            VStack(spacing: 0) {
+            ModelPicker(options: modelOptions, usedOnly: usedOnly, selectedModel: selectedModel,
+                        selectScope: selectScope, select: select)
+        }
+    }
+
+    private struct ModelPicker: View {
+        let options: [ModelOption]
+        let usedOnly: Bool
+        let selectedModel: PriceModelIdentity?
+        let selectScope: (Bool) -> Void
+        let select: (PriceModelIdentity) -> Void
+        @State private var query = ""
+        @FocusState private var searchFocused: Bool
+
+        var body: some View {
+            let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let matches = search.isEmpty ? options : options.filter {
+                $0.provider.localizedCaseInsensitiveContains(search) || $0.id.model.localizedCaseInsensitiveContains(search)
+            }
+            return VStack(spacing: 0) {
                 WorkspaceDropdownSearchField(prompt: L("filter.search_models"), text: $query, focus: $searchFocused) {
-                    if let first = options.first { select(first.id) }
+                    if let first = matches.first { select(first.id) }
                 }
                 Divider()
                 VStack(spacing: 2) {
                     WorkspaceDropdownRow(selected: !usedOnly) {
-                        selectScope(usedOnly: false)
+                        selectScope(false)
                     } content: {
                         Text(L("price.scope_all"))
                     }
                     WorkspaceDropdownRow(selected: usedOnly) {
-                        selectScope(usedOnly: true)
+                        selectScope(true)
                     } content: {
                         Text(L("price.scope_used"))
                     }
@@ -162,7 +177,7 @@ struct PriceCatalogView: View {
                 Divider()
                 ScrollView {
                     LazyVStack(spacing: 2) {
-                        ForEach(options) { option in
+                        ForEach(matches) { option in
                             WorkspaceDropdownRow(selected: selectedModel == option.id) {
                                 select(option.id)
                             } content: {
@@ -173,7 +188,7 @@ struct PriceCatalogView: View {
                                 }
                             }
                         }
-                        if options.isEmpty {
+                        if matches.isEmpty {
                             Text(L("filter.no_models")).font(.caption).foregroundStyle(.secondary).padding(16)
                         }
                     }.padding(6)

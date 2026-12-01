@@ -1,5 +1,5 @@
 // [INPUT]: Typed turn fixtures and IPC-shaped JSON.
-// [OUTPUT]: Verifies summary definitions, search, speed distributions and lookup at the plotted positions of outliers and sparse turns.
+// [OUTPUT]: Verifies summary definitions, search, chronological pagination, isolated search results, speed distributions and lookup at the plotted positions of outliers and sparse turns.
 // [POS]: Native turn analytics contract; no synthetic observations in gaps.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import XCTest
@@ -58,6 +58,53 @@ final class TurnAnalyticsTests: XCTestCase {
         XCTAssertTrue(data.sorted(by: .newest, in: bucket, search: "sync").isEmpty)
         XCTAssertEqual(data.sorted(by: .newest, in: bucket, search: "").map(\.id), ["row-11"])
     }
+    @MainActor
+    func testListOrderingRefreshesWhenInputsChangeWithinOneLedgerRevision() async throws {
+        let day = try XCTUnwrap(Localization.date("2026-11-18"))
+        let start = Int64(day.timeIntervalSince1970 * 1000)
+        let first = turn("first", start: start, duration: 1000, tokens: 10)
+        let second = turn("second", start: start + 3_600_000, duration: 2000, tokens: 20)
+        let query = TurnQuery(from: "2026-11-18", to: "2026-11-18")
+        let data = TurnPresentation(report: .init(revision: 5, models: [], turns: [first, second]), query: query)
+        let cache = TurnListOrdering()
+        func ids(_ data: TurnPresentation, _ order: TurnSort, bucket: Date? = nil, search: String = "") async -> [String] {
+            let selection = TurnListOrdering.Selection(data: data, order: order, bucketStart: bucket, search: search)
+            await cache.prepare(selection)
+            return cache.rows(for: selection)?.map(\.id) ?? []
+        }
+
+        let newest = await ids(data, .newest)
+        XCTAssertEqual(newest, ["second", "first"])
+        let oldest = await ids(data, .oldest)
+        XCTAssertEqual(oldest, ["first", "second"])
+        let inBucket = await ids(data, .oldest, bucket: day)
+        XCTAssertEqual(inBucket, ["first"])
+        let matching = await ids(data, .oldest, search: "second")
+        XCTAssertEqual(matching, ["second"])
+        let replacement = TurnPresentation(report: .init(revision: 5, models: [], turns: [first]), query: query)
+        let afterReplacement = await ids(replacement, .oldest, search: "second")
+        XCTAssertTrue(afterReplacement.isEmpty)
+    }
+
+    @MainActor
+    func testChronologicalPagesAreImmediateAndCancelledSearchCannotReplaceTheList() async {
+        let turns = (0..<15).map { turn(String($0), start: Int64($0 + 1), duration: 1000, tokens: 20) }
+        let data = TurnPresentation(report: .init(revision: 1, models: [], turns: turns))
+        let ordering = TurnListOrdering()
+        let newest = TurnListOrdering.Selection(data: data, order: .newest, bucketStart: nil, search: "")
+        let secondPage = ordering.rows(for: newest)?.dropFirst(6).prefix(6)
+        XCTAssertEqual(secondPage?.map(\.id), ["8", "7", "6", "5", "4", "3"])
+
+        let first = TurnListOrdering.Selection(data: data, order: .oldest, bucketStart: nil, search: "12")
+        let cancelled = TurnListOrdering.Selection(data: data, order: .oldest, bucketStart: nil, search: "14")
+        await ordering.prepare(first)
+        let task = Task { await ordering.prepare(cancelled) }
+        task.cancel()
+        await task.value
+        XCTAssertNil(ordering.rows(for: cancelled))
+        XCTAssertEqual(ordering.rows(for: first)?.map(\.id), ["12"])
+    }
+
     func testEmptyAndZeroGenerationDoNotInventValues() {
         let empty = TurnPresentation(report: TurnReport(revision: 1, models: [], turns: []))
         XCTAssertNil(empty.averageSpeed); XCTAssertNil(empty.averageTTFTSeconds); XCTAssertNil(empty.averageReasoning)

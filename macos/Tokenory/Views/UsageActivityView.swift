@@ -1,11 +1,12 @@
 // [INPUT]: Combined annual activity, per-device calendars and day navigation callback.
-// [OUTPUT]: Titled width-fitting YlGnBu calendar with shared hover and click targets, delayed readouts and inline day details.
+// [OUTPUT]: Titled width-fitting YlGnBu calendar with shared hover and click targets, delayed readouts and inline day details. Weeks draw in batches; individual dates retain keyboard and accessibility actions.
 // [POS]: Native overview history section; no palette customization.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import SwiftUI
 
 struct UsageActivityView: View {
+    private static let backtab = KeyEquivalent("\u{19}") // AppKit sends Shift-Tab as a separate character.
     let report: ActivityReport
     let activity: UsageActivity
     var showsDeviceBreakdown = true
@@ -14,6 +15,8 @@ struct UsageActivityView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var inspectedDay: String?
+    @State private var keyboardPosition: Int?
+    @FocusState private var calendarFocused: Bool
     @State private var hover = HoverDwell<Int>(delay: HoverDwell<Int>.calendarDelay)
     @State private var tooltipPointer = TooltipPointer()
     private var palette: [Color] {
@@ -53,12 +56,8 @@ struct UsageActivityView: View {
         let weeks = (activity.leadingDays + activity.days.count + 6) / 7
         let dayPositions = activity.leadingDays..<(activity.leadingDays + activity.days.count)
         let maxTokens = activity.days.map(\.tokens).max() ?? 0
+        let labelStyle = ActivityDay.labelStyle
         let palette = palette
-        let fill: (ActivityDay) -> Color = { day in
-            guard day.tokens > 0 else { return Color.primary.opacity(0.045) }
-            let level = min(3, Int(Double(day.tokens) / Double(max(1, maxTokens)) * 4))
-            return palette[level]
-        }
         let partial = activity.days.contains { ($0.summary?.unpricedTokens ?? 0) > 0 }
         let names = showsDeviceBreakdown ? [L("cloud.overview.total"), store.localDeviceName] + store.remoteActivityCalendars.keys.map(store.deviceName) : []
         let width = CursorTooltipLayout.summaryWidth(names: names, tokens: maxTokens, cost: activity.days.compactMap(\.cost).max(), partial: partial)
@@ -77,7 +76,7 @@ struct UsageActivityView: View {
                 .padding(.bottom, ActivityCalendarLayout.verticalExpansion)
                 HStack(alignment: .bottom, spacing: layout.columnGap) {
                     ForEach(0..<weeks, id: \.self) { week in
-                        VStack(spacing: ActivityCalendarLayout.rowGap) {
+                        VStack(spacing: 0) {
                             Color.clear.frame(width: layout.cellWidth, height: ActivityCalendarLayout.monthHeight)
                                 .overlay(alignment: .leading) {
                                     if let month = months[week] {
@@ -85,26 +84,18 @@ struct UsageActivityView: View {
                                             .fixedSize().offset(x: month.offset)
                                     }
                                 }
-                                .padding(.bottom, ActivityCalendarLayout.verticalExpansion)
-                                .accessibilityHidden(true)
-                            ForEach(0..<7) { weekday in
-                                let position = week * 7 + weekday
-                                let index = position - activity.leadingDays
-                                if activity.days.indices.contains(index) {
-                                    dayButton(activity.days[index], position: position, layout: layout,
-                                              fill: fill(activity.days[index]))
-                                } else {
-                                    Color.clear.frame(width: layout.cellWidth, height: ActivityCalendarLayout.cellHeight)
-                                }
-                            }
+                            ActivityWeekStrip(week: week, activity: activity, layout: layout, palette: palette,
+                                              maximum: maxTokens, inspectedDay: inspectedDay,
+                                              keyboardPosition: calendarFocused ? keyboardPosition : nil, hover: hover)
+                                .frame(width: layout.cellWidth + 2 * layout.horizontalExpansion,
+                                       height: ActivityCalendarLayout.height - ActivityCalendarLayout.monthHeight)
+                                .padding(.horizontal, -layout.horizontalExpansion)
                         }
                     }
                 }
                 .padding(.horizontal, layout.horizontalExpansion)
-                .padding(.bottom, ActivityCalendarLayout.verticalExpansion)
                 .overlay {
-                    // The day buttons retain their keyboard and accessibility actions.
-                    // One pointer layer follows the painted geometry, including the space between buttons.
+                    // Pointer input follows the painted geometry, including the space between cells.
                     Rectangle().fill(.clear)
                         .contentShape(Rectangle())
                         .onContinuousHover { phase in
@@ -121,7 +112,38 @@ struct UsageActivityView: View {
                         }
                         .accessibilityHidden(true)
                 }
-                .onChange(of: report.from) { _, _ in hover.update(nil) }
+                .focusable(interactions: .activate)
+                .focused($calendarFocused)
+                .focusEffectDisabled()
+                .onChange(of: calendarFocused) { _, focused in
+                    keyboardPosition = focused ? (NSEvent.modifierFlags.contains(.shift) ? dayPositions.last : dayPositions.first) : nil
+                }
+                .onKeyPress(keys: [.tab, Self.backtab, .leftArrow, .rightArrow, .upArrow, .downArrow, .space, .return],
+                            phases: [.down, .repeat]) { press in
+                    handleCalendarKey(press, positions: dayPositions)
+                }
+                .accessibilityRepresentation {
+                    ZStack(alignment: .topLeading) {
+                        ForEach(activity.days.indices, id: \.self) { index in
+                            let day = activity.days[index]
+                            let frame = layout.cellFrame(at: index + activity.leadingDays)
+                            Button { toggleDay(day.key) } label: {
+                                Color.clear.frame(width: frame.width, height: frame.height)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(Text(verbatim: day.date.formatted(labelStyle)))
+                            .accessibilityValue(day.tokens.formatted() + " tokens")
+                            .accessibilityAddTraits(day.key == inspectedDay ? .isSelected : [])
+                            .position(x: frame.midX, y: frame.midY)
+                        }
+                    }
+                    .frame(width: layout.plot.width, height: ActivityCalendarLayout.height)
+                    .accessibilityElement(children: .contain)
+                }
+                .onChange(of: report.from) { _, _ in
+                    hover.update(nil)
+                    if calendarFocused { keyboardPosition = dayPositions.first }
+                }
                 .onDisappear { hover.update(nil) }
                 .overlay {
                     ActivityHoverReadout(hover: hover, pointer: tooltipPointer, activity: activity, layout: layout,
@@ -140,22 +162,27 @@ struct UsageActivityView: View {
         }
     }
 
-    private func dayButton(_ day: ActivityDay, position: Int, layout: ActivityCalendarLayout, fill: Color) -> some View {
-        let inspected = day.key == inspectedDay
-        return Button {
-            toggleDay(day.key)
-        } label: {
-            Color.clear.frame(width: layout.cellWidth, height: ActivityCalendarLayout.cellHeight)
-                .contentShape(Rectangle())
-                .background {
-                    ActivityCalendarDayMark(position: position, layout: layout, hover: hover,
-                                            fill: fill, hasUsage: day.tokens > 0, inspected: inspected)
-                }
+    private func handleCalendarKey(_ press: KeyPress, positions: Range<Int>) -> KeyPress.Result {
+        guard press.modifiers.intersection([.command, .control, .option]).isEmpty,
+              let first = positions.first, let last = positions.last else { return .ignored }
+        let current = min(last, max(first, keyboardPosition ?? first))
+        let delta: Int
+        switch press.key {
+        case Self.backtab: delta = -1
+        case .tab: delta = press.modifiers.contains(.shift) ? -1 : 1
+        case .upArrow: delta = -1
+        case .downArrow: delta = 1
+        case .leftArrow: delta = -7
+        case .rightArrow: delta = 7
+        case .space, .return:
+            if press.phase == .down { toggleDay(activity.days[current - first].key) }
+            return .handled
+        default: return .ignored
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(day.label)
-        .accessibilityValue(day.tokens.formatted() + " tokens")
-        .accessibilityAddTraits(inspected ? .isSelected : [])
+        let next = current + delta
+        if (press.key == .tab || press.key == Self.backtab) && !positions.contains(next) { return .ignored }
+        keyboardPosition = min(last, max(first, next))
+        return .handled
     }
 
     private func dayDetail(_ day: ActivityDay) -> some View {
@@ -323,51 +350,99 @@ struct ActivityCalendarCellInsets: Equatable {
     }
 }
 
-private struct ActivityCalendarCellShape: InsettableShape {
-    var edges: ActivityCalendarCellInsets
-    var outlineInset: CGFloat = 0
+// Spring interpolation between two hover targets affects only their neighboring weeks.
+// Each lane holds one date's influence on this week's seven rectangles.
+private struct ActivityWeekFocus: VectorArithmetic {
+    var weights = SIMD32<Double>.zero
 
-    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>> {
-        get { .init(.init(edges.top, edges.leading), .init(edges.bottom, edges.trailing)) }
-        set { edges = .init(top: newValue.first.first, leading: newValue.first.second,
-                            bottom: newValue.second.first, trailing: newValue.second.second) }
+    init() {}
+    init(week: Int, position: Int?) {
+        guard let position else { return }
+        let relativeWeek = position / 7 - week
+        if (-1...1).contains(relativeWeek) { weights[(relativeWeek + 1) * 7 + position % 7] = 1 }
     }
-
-    func path(in rect: CGRect) -> Path {
-        let frame = edges.frame(in: rect).insetBy(dx: outlineInset, dy: outlineInset)
-        guard frame.width > 0, frame.height > 0 else { return Path() }
-        return RoundedRectangle(cornerRadius: max(0, 2 - outlineInset), style: .continuous).path(in: frame)
-    }
-
-    func inset(by amount: CGFloat) -> Self {
-        .init(edges: edges, outlineInset: outlineInset + amount)
-    }
+    static let zero = Self()
+    static func + (lhs: Self, rhs: Self) -> Self { var result = lhs; result.weights += rhs.weights; return result }
+    static func - (lhs: Self, rhs: Self) -> Self { var result = lhs; result.weights -= rhs.weights; return result }
+    mutating func scale(by rhs: Double) { weights *= rhs }
+    var magnitudeSquared: Double { (weights * weights).sum() }
 }
 
-private struct ActivityCalendarDayMark: View {
-    let position: Int
+private struct ActivityWeekStrip: View {
+    let week: Int
+    let activity: UsageActivity
     let layout: ActivityCalendarLayout
+    let palette: [Color]
+    let maximum: Int64
+    let inspectedDay: String?
+    let keyboardPosition: Int?
     let hover: HoverDwell<Int>
-    let fill: Color
-    let hasUsage: Bool
-    let inspected: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let focused = hover.target == position
-        let edges = layout.insets(at: position, selected: hover.target)
-        let shape = ActivityCalendarCellShape(edges: edges)
-        shape.fill(fill)
-            .overlay {
-                shape.fill(hasUsage ? WorkspaceStyle.chartHighlight : WorkspaceStyle.selection.opacity(0.22))
-                    .opacity(focused ? 1 : 0)
+        let focus = ActivityWeekFocus(week: week, position: hover.target)
+        ActivityWeekDrawing(week: week, activity: activity, layout: layout, palette: palette, maximum: maximum,
+                            inspectedDay: inspectedDay, keyboardPosition: keyboardPosition, animatableData: focus)
+            .animation(DashboardMotion.animation(DashboardMotion.calendarCell, reduceMotion: reduceMotion), value: focus)
+    }
+}
+
+private struct ActivityWeekDrawing: View, Animatable {
+    let week: Int
+    let activity: UsageActivity
+    let layout: ActivityCalendarLayout
+    let palette: [Color]
+    let maximum: Int64
+    let inspectedDay: String?
+    let keyboardPosition: Int?
+    var animatableData: ActivityWeekFocus
+
+    var body: some View {
+        Canvas { context, _ in
+            let influences = (0..<21).compactMap { lane -> (position: Int, weight: Double)? in
+                let weight = animatableData.weights[lane]
+                return weight == 0 ? nil : ((week - 1) * 7 + lane, weight)
             }
-            .overlay {
-                shape.strokeBorder(WorkspaceStyle.selection, lineWidth: inspected ? 2 : 1)
-                    .opacity(focused || inspected ? 1 : 0)
+            let columnOffset = CGFloat(week) * (layout.cellWidth + layout.columnGap)
+            for row in 0..<7 {
+                let position = week * 7 + row
+                let index = position - activity.leadingDays
+                guard activity.days.indices.contains(index) else { continue }
+                let day = activity.days[index]
+                var edges = ActivityCalendarCellInsets.zero
+                for target in influences {
+                    let delta = layout.insets(at: position, selected: target.position)
+                    edges.top += delta.top * target.weight
+                    edges.leading += delta.leading * target.weight
+                    edges.bottom += delta.bottom * target.weight
+                    edges.trailing += delta.trailing * target.weight
+                }
+                let rect = edges.frame(in: layout.cellFrame(at: position))
+                    .offsetBy(dx: -columnOffset, dy: -ActivityCalendarLayout.monthHeight)
+                let shape = RoundedRectangle(cornerRadius: 2, style: .continuous)
+                let path = shape.path(in: rect)
+                let fill: Color
+                if day.tokens > 0 {
+                    let level = min(3, Int(Double(day.tokens) / Double(max(1, maximum)) * 4))
+                    fill = palette[level]
+                } else {
+                    fill = Color.primary.opacity(0.045)
+                }
+                context.fill(path, with: .color(fill))
+                let focus = min(1, max(0, animatableData.weights[7 + row]))
+                if focus > 0 {
+                    let highlight = day.tokens > 0 ? WorkspaceStyle.chartHighlight : WorkspaceStyle.selection.opacity(0.22)
+                    context.fill(path, with: .color(highlight.opacity(focus)))
+                }
+                let inspected = day.key == inspectedDay
+                let keyboard = keyboardPosition == position
+                if focus > 0 || inspected || keyboard {
+                    let width: CGFloat = inspected || keyboard ? 2 : 1
+                    let color = keyboard ? Color(nsColor: .keyboardFocusIndicatorColor) : WorkspaceStyle.selection
+                    context.stroke(shape.inset(by: width / 2).path(in: rect), with: .color(color.opacity(inspected || keyboard ? 1 : focus)), lineWidth: width)
+                }
             }
-            .animation(DashboardMotion.animation(DashboardMotion.calendarCell, reduceMotion: reduceMotion), value: edges)
-            .allowsHitTesting(false)
+        }
     }
 }
 

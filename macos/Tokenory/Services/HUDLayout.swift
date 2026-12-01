@@ -1,4 +1,4 @@
-// [INPUT]: Screen geometry, live Dock/menu bar bounds, pointer coordinates, and drag release state.
+// [INPUT]: Screen geometry, live Dock/menu bar bounds, pointer coordinates, and visible Dock icon counts on demand.
 // [OUTPUT]: Edge-anchored HUD placement with Dock/menu-bar/notch avoidance, magnetic snap math, and spring physics.
 // [POS]: Pure layout and motion math for HUDController; no direct AppKit window mutation.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -177,11 +177,10 @@ struct HUDDisplayMetrics: Equatable, Sendable {
         let tileSize: CGFloat
         let autohide: Bool
         let orientation: HUDEdge
-        let iconCount: Int
+        @MainActor private static let defaults = UserDefaults(suiteName: "com.apple.dock")
 
         @MainActor
         static func current() -> DockPreferencesSnapshot {
-            let defaults = UserDefaults(suiteName: "com.apple.dock")
             let rawTile = defaults?.double(forKey: "tilesize") ?? 48
             let tileSize = CGFloat(rawTile > 12 ? rawTile : 48)
             let autohide = defaults?.bool(forKey: "autohide") ?? false
@@ -192,6 +191,11 @@ struct HUDDisplayMetrics: Equatable, Sendable {
             default: .bottom
             }
 
+            return DockPreferencesSnapshot(tileSize: tileSize, autohide: autohide, orientation: orientation)
+        }
+
+        @MainActor
+        static func currentIconCount() -> Int {
             let persistentApps = (defaults?.array(forKey: "persistent-apps") as? [[String: Any]]) ?? []
             let persistentOthers = (defaults?.array(forKey: "persistent-others") as? [[String: Any]]) ?? []
             let showRecents = defaults?.object(forKey: "show-recents") as? Bool ?? true
@@ -211,16 +215,12 @@ struct HUDDisplayMetrics: Equatable, Sendable {
 
             // Finder + pinned apps + unpinned running apps + recent apps + others + Trash.
             let totalIcons = 2 + persistentApps.count + extraRunning + recentApps.count + persistentOthers.count
-            return DockPreferencesSnapshot(
-                tileSize: tileSize,
-                autohide: autohide,
-                orientation: orientation,
-                iconCount: max(4, totalIcons)
-            )
+            return max(4, totalIcons)
         }
     }
 
     /// Computes the centered Dock bar rect on `screenFrame` using `com.apple.dock` item counts and `visibleFrame` thickness.
+    @MainActor
     private static func estimateDockRect(
         in screenFrame: CGRect,
         visibleFrame: CGRect,
@@ -261,7 +261,7 @@ struct HUDDisplayMetrics: Equatable, Sendable {
         }
 
         // Each icon occupies roughly `tileSize + 4` pt plus dividers & glass padding (~56 pt).
-        let estimatedSpan = CGFloat(prefs.iconCount) * (prefs.tileSize + 4) + 56
+        let estimatedSpan = CGFloat(DockPreferencesSnapshot.currentIconCount()) * (prefs.tileSize + 4) + 56
         switch activeEdge {
         case .bottom:
             let width = min(screenFrame.width, estimatedSpan)

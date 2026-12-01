@@ -1,17 +1,25 @@
 // [INPUT]: 解码引擎价格目录与生成的供应商品牌资源。
-// [OUTPUT]: 提供完整费率目录、品牌名称和费率分组。
+// [OUTPUT]: 在后台整理当前价格、未计价模型及按相同费率合并的展示目录。
 // [POS]: 价格协议到设置页的展示模型；不计算账本金额。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
 
-struct PriceCatalogResponse: Decodable {
-    struct Current: Decodable {
-        struct Snapshot: Decodable { let entries: [PriceCatalogEntry] }
-        let snapshot: Snapshot
+struct PriceCatalogPresentation: Sendable {
+    let snapshotID: String?
+    let providers: [PriceProviderGroup]
+    let usedModels: Set<PriceModelIdentity>
+    let missing: [JSONValue]
+
+    @concurrent static func prepare(_ response: JSONValue) async throws -> Self {
+        let current = response["current"]
+        let catalog = response["catalog"]
+        let source = catalog == .null ? current["snapshot"]["entries"] : catalog
+        let entries = source == .null ? [] : try source.decode([PriceCatalogEntry].self)
+        let used = response["usedModels"]
+        return Self(snapshotID: current["id"].string, providers: PriceProviderGroup.make(entries),
+                    usedModels: used == .null ? [] : try used.decode(Set<PriceModelIdentity>.self),
+                    missing: response["missing"].array)
     }
-    let current: Current?
-    let catalog: [PriceCatalogEntry]?
-    let usedModels: [PriceModelIdentity]?
 }
 struct PriceModelIdentity: Decodable, Hashable {
     let provider: String
@@ -51,18 +59,18 @@ struct PriceProviderGroup: Identifiable {
     }
     static func make(_ entries: [PriceCatalogEntry]) -> [PriceProviderGroup] {
         Dictionary(grouping: entries, by: \.provider).map { provider, entries in
-            var grouped: [[PriceCatalogEntry]] = []
-            for entry in entries.sorted(by: { $0.model.localizedStandardCompare($1.model) == .orderedAscending }) {
-                // Compare every rate and schedule, including long-context/cache
-                // tiers, so equal headline prices never hide different pricing.
-                if let index = grouped.firstIndex(where: {
-                    let first = $0[0]
-                    return first.rates == entry.rates && first.schedule == entry.schedule
-                        && first.allowFast == entry.allowFast && first.explicitFree == entry.explicitFree
-                }) { grouped[index].append(entry) }
-                else { grouped.append([entry]) }
+            struct RateKey: Hashable {
+                let rates: [String: Double?]
+                let schedule: String?
+                let allowFast: Bool
+                let explicitFree: Bool
             }
-            let groups = grouped.map { PriceRateGroup(entries: $0) }.sorted {
+            let sorted = entries.sorted { $0.model.localizedStandardCompare($1.model) == .orderedAscending }
+            // Include every pricing tier and flag, even when the visible headline rates match.
+            let grouped = Dictionary(grouping: sorted) {
+                RateKey(rates: $0.rates, schedule: $0.schedule, allowFast: $0.allowFast, explicitFree: $0.explicitFree)
+            }
+            let groups = grouped.values.map { PriceRateGroup(entries: $0) }.sorted {
                 let left = $0.price("input_cost_per_token") ?? .infinity
                 let right = $1.price("input_cost_per_token") ?? .infinity
                 return left == right ? $0.id < $1.id : left < right

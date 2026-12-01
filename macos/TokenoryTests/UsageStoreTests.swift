@@ -8,6 +8,79 @@ import XCTest
 
 @MainActor
 final class UsageStoreTests: XCTestCase {
+    func testRecordPagesReuseSummaryOnlyForTheSameLedgerRevision() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "Tokenory-page-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = root.appending(path: "worker.py")
+        try #"""
+        #!/usr/bin/python3
+        import json, pathlib, sys, time
+        root = pathlib.Path(sys.argv[2])
+        for line in sys.stdin:
+            request = json.loads(line)
+            op, payload = request['operation'], request['payload']
+            with (root / 'requests').open('a') as log: print(op, file=log)
+            offset = payload.get('offset', 0)
+            if op == 'detailPage' and offset == 50 and (root / 'block').exists():
+                (root / 'waiting').touch()
+                while not (root / 'release').exists(): time.sleep(.01)
+            revision = 2 if offset == 100 else 1
+            row = dict(source='local', batchId='batch', key=str(offset), client='codex', provider='test',
+                       model='model', date='2026-11-01', tokens=dict(input=1, output=0, cacheRead=0, cacheWrite=0, reasoning=0), metadata={})
+            if op == 'overview':
+                summary = dict(tokens=revision * 100, tokenBreakdown=dict(input=1, output=0, cacheRead=0, cacheWrite=0, reasoning=0),
+                               unpricedTokens=0, costStatus='unknown', recordCount=120 if revision == 1 else 75, activeDays=1)
+                result = dict(revision=revision, summary=summary, daily=[], clients=[], providers=[], models=[], details=[row])
+            elif op == 'detailPage': result = dict(revision=revision, details=[row])
+            else: result = dict(revision=revision, daily=[], modelDays=[], **{'from':payload['from'], 'to':payload['to']})
+            print(json.dumps(dict(version=1, id=request['id'], result=result)), flush=True)
+        """#.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        let engine = EngineClient(helper: helper, directory: root)
+        let store = UsageStore(engine: engine, directory: root)
+        store.recordsAreActive = true
+        store.filter = UsageFilter(from: "2026-11-01", to: "2026-11-01")
+        try await engine.start()
+        await store.refreshSelection(store.reportSelection)
+        XCTAssertEqual(store.report?.summary.recordCount, 120)
+        try Data().write(to: root.appending(path: "block"))
+        store.filter.offset = 50
+        let pending = Task { await store.refreshSelection(store.reportSelection) }
+        for _ in 0..<100 {
+            if FileManager.default.fileExists(atPath: root.appending(path: "waiting").path) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appending(path: "waiting").path))
+        store.filter.offset = 0
+        await store.refreshSelection(store.reportSelection)
+        try Data().write(to: root.appending(path: "release"))
+        await pending.value
+        XCTAssertEqual(store.report?.details.first?.key, "0")
+        try FileManager.default.removeItem(at: root.appending(path: "block"))
+        store.filter.offset = 50
+        await store.refreshSelection(store.reportSelection)
+        XCTAssertEqual(store.report?.details.first?.key, "50")
+        XCTAssertEqual(store.report?.summary.tokens, 100)
+        store.filter.limit = 100
+        store.filter.offset = 0
+        await store.refreshSelection(store.reportSelection)
+        XCTAssertEqual(store.report?.details.first?.key, "0")
+        XCTAssertEqual(store.reportFilter?.limit, 100)
+        store.filter.limit = 50
+        store.filter.offset = 0
+        await store.refreshSelection(store.reportSelection)
+        XCTAssertEqual(store.report?.details.first?.key, "0")
+        store.filter.offset = 100
+        await store.refreshSelection(store.reportSelection)
+        XCTAssertEqual(store.report?.revision, 2)
+        XCTAssertEqual(store.report?.summary.recordCount, 75)
+        XCTAssertEqual(store.report?.details.first?.key, "100")
+        await engine.stop()
+        let requests = try String(contentsOf: root.appending(path: "requests"), encoding: .utf8)
+        XCTAssertEqual(requests.split(separator: "\n"), ["overview", "activity", "detailPage", "detailPage", "detailPage", "detailPage", "overview"])
+    }
+
     func testConversationSelectionResetsPaginationAndStaysInRecords() {
         let store = UsageStore()
         store.filter.offset = 100
@@ -230,14 +303,18 @@ final class UsageStoreTests: XCTestCase {
             await store.loadSources()
             XCTAssertEqual(store.clients.count, 43)
             XCTAssertEqual(Set(store.turnAnalytics?.capabilities.map(\.client) ?? []), Set(store.clients.map(\.id)))
-            XCTAssertTrue(store.priceProviders.isEmpty)
+            XCTAssertNil(store.priceCatalog)
             XCTAssertNil(store.settings)
-            await store.loadManagement()
+            await store.loadManagement(.collection)
+            XCTAssertNotNil(store.settings)
+            XCTAssertNil(store.priceCatalog)
+            await store.loadManagement(.prices)
+            let prices = try XCTUnwrap(store.priceCatalog)
             XCTAssertEqual(store.clients.count, 43)
-            XCTAssertTrue(store.priceProviders.contains { $0.id == "google" })
-            XCTAssertTrue(store.priceProviders.contains { $0.id == "xiaomi" && $0.title == "Xiaomi MiMo" })
-            XCTAssertGreaterThan(store.priceProviders.count, 200)
-            XCTAssertEqual(Set(store.usedPriceModels.map(\.model)), ["deepseek-flash"])
+            XCTAssertTrue(prices.providers.contains { $0.id == "google" })
+            XCTAssertTrue(prices.providers.contains { $0.id == "xiaomi" && $0.title == "Xiaomi MiMo" })
+            XCTAssertGreaterThan(prices.providers.count, 200)
+            XCTAssertEqual(Set(prices.usedModels.map(\.model)), ["deepseek-flash"])
             let supported = Set(store.clients.map(\.id))
             XCTAssertEqual(supported, Set(Brand.toolSlugs.keys).union(Brand.toolSymbols.keys))
             for client in store.clients {
@@ -427,6 +504,38 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertNil(store.error)
     }
 
+    func testSpeedPageRefreshesOnceAfterScansWhileAwayOrHidden() async throws {
+        let (store, root) = try await makeScanRecoveryStore()
+        let query = TurnQuery(from: "2026-11-15", to: "2026-11-21")
+        let log = root.appending(path: "page-turns")
+        func requests() throws -> Int {
+            try String(contentsOf: log, encoding: .utf8).split(separator: "\n").count
+        }
+
+        await store.loadAgentTurns(query)
+        store.pauseAgentTurns()
+        await store.loadAgentTurns(query)
+        XCTAssertEqual(try requests(), 1, "Reopening a fresh report reuses it")
+
+        store.pauseAgentTurns()
+        await store.consume(Self.scanFinished)
+        await store.consume(Self.scanFinished)
+        XCTAssertEqual(try requests(), 1, "The daily HUD refresh must not request the page's full date range")
+        await store.loadAgentTurns(query)
+        XCTAssertEqual(try requests(), 2)
+
+        store.dashboardIsVisible = false
+        await store.consume(Self.scanFinished)
+        await store.loadAgentTurns(query)
+        XCTAssertEqual(try requests(), 2, "Retaining a hidden window must not resubscribe the speed page")
+        store.dashboardIsVisible = true
+        await store.loadAgentTurns(query)
+        await store.loadAgentTurns(query)
+        XCTAssertEqual(try requests(), 3)
+        await store.consume(Self.scanFinished)
+        XCTAssertEqual(try requests(), 4, "The active page stays current")
+    }
+
     private static let scanFinished = EngineEnvelope(version: 1, id: nil, result: nil, error: nil,
                                                      event: "scanFinished", payload: nil, message: nil, revision: nil)
 
@@ -463,6 +572,8 @@ final class UsageStoreTests: XCTestCase {
                                unpricedTokens=0, costStatus='unknown', recordCount=0, activeDays=0)
                 response['result'] = dict(revision=1, summary=summary, daily=[], clients=[], providers=[], models=[], details=[])
             elif op == 'turnAnalytics':
+                if 'timestampFromMs' not in payload:
+                    with (root / 'page-turns').open('a') as log: print('page', file=log)
                 response['result'] = dict(revision=1, models=[], clients=[], capabilities=[], turns=[])
             seen.add(op)
             print(json.dumps(response), flush=True)

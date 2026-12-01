@@ -569,6 +569,30 @@ final class DeviceCloudSyncTests: XCTestCase {
         XCTAssertNil(try store.matchingLocalReport(report(1, includesSharedCalendar: false), for: filter)?.sharedAntigravitySubagents)
     }
 
+    func testDeviceProjectionFollowsRecordPaginationAndFilters() async throws {
+        let cloud = FakeDeviceCloud(), (local, peer) = devices(cloud)
+        try await local.enable()
+        try await peer.enable()
+        try await peer.publish(JSONEncoder().encode(snapshot(tokens: 2)), revision: 2)
+        let localSnapshot = snapshot(tokens: 1)
+        let store = DeviceSyncStore(service: local) { localSnapshot }
+        store.refresh()
+        try await waitForStore { !store.busy }
+        let first = UsageFilter(from: "2026-11-23", to: "2026-11-23")
+        await store.select(first, from: "2026-01-01", to: "2026-11-23")
+        let total = try XCTUnwrap(store.overview(for: first)?.summary.tokens)
+        var page = first
+        page.offset = 50
+        page.limit = 100
+        await store.select(page, from: "2026-01-01", to: "2026-11-23")
+        XCTAssertNil(store.overview(for: first))
+        XCTAssertEqual(store.overview(for: page)?.summary.tokens, total)
+        var changed = page
+        changed.client = "nonexistent-client"
+        await store.select(changed, from: "2026-01-01", to: "2026-11-23")
+        XCTAssertEqual(store.overview(for: changed)?.summary.tokens, 0)
+    }
+
     func testLocalSubagentDetailsStayAlignedAcrossBothRefreshOrders() async throws {
         let transport = FakeDeviceCloud(), (local, peer) = devices(transport)
         try await local.enable()

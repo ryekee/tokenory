@@ -1,6 +1,6 @@
 // [INPUT]: Selected-range and annual reports for this Mac and participating devices.
 // [OUTPUT]: Rolling totals with stable device-scope spacing and overview cards scoped to the active reporting calendar.
-// [POS]: Native overview composition; disclosure keeps detailed caveats off the canvas.
+// [POS]: Native overview composition; expanded subagent conversations load rows as they enter the scroll viewport.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 
@@ -109,7 +109,7 @@ private struct SubagentsCardView: View {
                 set: { if $0 { expandedTools.insert(entry.id) } else { expandedTools.remove(entry.id) } }
             )) {
                 if let local = entry.local {
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         ForEach(local.conversations) { conversation in
                             CodexSubagentConversationView(
                                 conversation: conversation,

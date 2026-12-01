@@ -1,5 +1,5 @@
 // [INPUT]: A local worker, the signed private CloudKit store and the selected reporting period.
-// [OUTPUT]: Sync controls, device sources, and selected reports with retained revision-matched local details.
+// [OUTPUT]: Sync controls, device sources, and selected reports with retained revision-matched local details; reuse projections across record pages.
 // [POS]: Keeps remote summaries outside the local ledger, HUD, records and speed queries.
 import CloudKit
 import Foundation
@@ -163,6 +163,10 @@ final class DeviceSyncStore {
             let next: DeviceProjection?
             if reusable, old?.filter == filter {
                 next = old
+            } else if reusable, let old, old.filter.matchesIgnoringPagination(filter) {
+                next = DeviceProjection(filter: filter, overview: old.overview, local: old.local,
+                                        localRevision: old.localRevision, remote: old.remote,
+                                        snapshotVersion: old.snapshotVersion, annual: old.annual)
             } else if let cached = projectionCache[filter], cached.snapshotVersion == version, cached.annual.filter == annualFilter {
                 next = cached
             } else if let localSnapshot = snapshots[service.deviceID], snapshots.count > 1 {

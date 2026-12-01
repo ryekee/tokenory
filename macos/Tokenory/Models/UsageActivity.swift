@@ -1,5 +1,5 @@
 // [INPUT]: Effective daily ledger aggregates in Beijing reporting dates.
-// [OUTPUT]: Calendar cells, insights, habits and aligned model history with optional costs and a padded stacked peak.
+// [OUTPUT]: Calendar cells, insights, habits and aligned model history with optional costs and a padded stacked peak. Model totals are computed once before ranking.
 // [POS]: Pure presentation data; totals remain raw when averages or order change.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -16,10 +16,12 @@ struct ActivityDay: Identifiable {
     var id: String { key }
     var tokens: Int64 { summary?.tokens ?? 0 }
     var cost: Double? { summary?.knownEstimatedCostUsd ?? (tokens == 0 ? 0 : nil) }
-    var label: String {
-        date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: Localization.locale,
-                                       calendar: Localization.reportingCalendar, timeZone: Localization.reportingCalendar.timeZone))
+    static var labelStyle: Date.FormatStyle {
+        let calendar = Localization.reportingCalendar
+        return Date.FormatStyle(date: .abbreviated, time: .omitted, locale: calendar.locale ?? Localization.locale,
+                                calendar: calendar, timeZone: calendar.timeZone)
     }
+    var label: String { date.formatted(Self.labelStyle) }
 }
 
 struct UsageActivity {
@@ -125,21 +127,24 @@ struct UsageHistory {
     init(report: ActivityReport, metric: UsageMetric, average: Bool, client: String? = nil, newestFirst: Bool = false, calendarDays preparedDays: [ActivityDay]? = nil) {
         self.metric = metric; self.average = average
         let calendarDays = preparedDays ?? UsageActivity(report: report).days
-        let rows = report.modelDays.filter { client == nil || $0.client == client }
+        let dayIndices = Dictionary(uniqueKeysWithValues: calendarDays.enumerated().map { ($0.element.key, $0.offset) })
+        let rows = client.map { client in report.modelDays.filter { $0.client == client } } ?? report.modelDays
         let grouped = Dictionary(grouping: rows, by: { $0.client + "\u{0}" + $0.model })
-        let keys = grouped.keys.sorted {
-            let a = grouped[$0]!, b = grouped[$1]!
-            if a[0].client != b[0].client { return a[0].client < b[0].client }
-            let at = a.reduce(Int64(0)) { $0 + $1.summary.tokens }, bt = b.reduce(Int64(0)) { $0 + $1.summary.tokens }
-            return at == bt ? $0 < $1 : at > bt
+        let ranked = grouped.map { key, group in
+            (key: key, group: group, client: group[0].client, tokens: group.reduce(Int64(0)) { $0 + $1.summary.tokens })
+        }.sorted { a, b in
+            if a.client != b.client { return a.client < b.client }
+            return a.tokens == b.tokens ? a.key < b.key : a.tokens > b.tokens
         }
         var shades: [String: Int] = [:]
-        series = keys.map { key in
-            let group = grouped[key]!, first = group[0]
-            let lookup = Dictionary(uniqueKeysWithValues: group.map { ($0.date, $0.summary) })
-            let raw: [Double?] = calendarDays.map { day in
-                guard let summary = lookup[day.key] else { return 0 }
-                return metric == .tokens ? Double(summary.tokens) : summary.knownEstimatedCostUsd ?? (summary.tokens == 0 ? 0 : nil)
+        series = ranked.map { entry in
+            let group = entry.group, first = group[0]
+            var raw = Array<Double?>(repeating: 0, count: calendarDays.count)
+            for row in group {
+                guard let index = dayIndices[row.date] else { continue }
+                let summary = row.summary
+                raw[index] = metric == .tokens ? Double(summary.tokens)
+                    : summary.knownEstimatedCostUsd ?? (summary.tokens == 0 ? 0 : nil)
             }
             let values = average ? Self.trailingAverage(raw) : raw
             let shade = shades[first.client, default: 0]; shades[first.client] = shade + 1
@@ -154,9 +159,9 @@ struct UsageHistory {
             : rows.isEmpty ? 0 : costs.isEmpty ? nil : costs.reduce(0, +)
         unpricedTokens = rows.reduce(0) { $0 + $1.summary.unpricedTokens }
         let plottedSeries = series
-        let peak = (0..<calendarDays.count).map { index in
-            plottedSeries.compactMap { $0.values[index] }.reduce(0, +)
-        }.max() ?? 0
+        let peak = calendarDays.indices.reduce(0.0) { peak, index in
+            max(peak, plottedSeries.reduce(0.0) { $0 + ($1.values[index] ?? 0) })
+        }
         maximum = peak * 1.08
     }
 

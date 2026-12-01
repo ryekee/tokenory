@@ -997,6 +997,24 @@
         }
       }
     },
+    "field.time": {
+      "comment": "Tokenory UI: field.time. Keep product names and technical IDs unchanged.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Time"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "时间"
+          }
+        }
+      }
+    },
     "field.start": {
       "comment": "Tokenory UI: field.start. Keep product names and technical IDs unchanged.",
       "extractionState": "manual",

@@ -1,5 +1,5 @@
 // [INPUT]: 接收原生应用的 JSON 请求，读取采集和价格数据。
-// [OUTPUT]: 输出协议响应、系统时区设置、分块设备快照、有效来源、对话及回合查询、扫描状态和账本更新事件。
+// [OUTPUT]: 输出协议响应、按需精简的设置费率目录、分页记录、系统时区设置、分块设备快照、有效来源、对话及回合查询、扫描状态和账本更新事件。
 // [POS]: 单写者 worker 合并日志事件与活跃文件检查，协调全量/增量采集、排队手动扫描、计价和查询。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -166,6 +166,10 @@ pub fn sources(db: &Database) -> Result<Value> {
     Ok(json!({"coverage":coverage,"batches":batches,"clients":crate::clients::catalog()}))
 }
 pub fn prices(db: &Database) -> Result<Value> {
+    price_response(db, false)
+}
+
+fn price_response(db: &Database, for_settings: bool) -> Result<Value> {
     let mut stmt=db.connection.prepare("SELECT provider,model,sum(tokens) FROM effective_usage WHERE estimated_cost IS NULL GROUP BY provider,model ORDER BY sum(tokens) DESC")?;
     let missing=stmt.query_map([],|r|Ok(json!({"provider":r.get::<_,String>(0)?,"model":r.get::<_,String>(1)?,"tokens":r.get::<_,i64>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let mut used_stmt = db
@@ -178,6 +182,18 @@ pub fn prices(db: &Database) -> Result<Value> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let active = pricing::active_snapshot(&db.connection)?;
     let catalog = crate::price_catalog::entries(active.as_ref().map(|(_, snapshot)| snapshot))?;
+    if for_settings {
+        let entries = catalog.into_iter().map(|entry| -> Result<Value> {
+            let mut rates = serde_json::to_value(entry.rates)?;
+            if let Some(values) = rates.as_object_mut() {
+                values.retain(|_, value| !value.is_null());
+            }
+            Ok(json!({"provider": entry.provider, "model": entry.model, "rates": rates,
+                      "schedule": entry.schedule, "explicitFree": entry.explicit_free, "allowFast": entry.allow_fast}))
+        }).collect::<Result<Vec<_>>>()?;
+        return Ok(json!({"current": active.map(|(id, _)| json!({"id": id})), "catalog": entries,
+                         "usedModels": used_models, "missing": missing}));
+    }
     let current = active.map(|(id, snapshot)| json!({"id":id,"snapshot":snapshot}));
     let mut stmt = db
         .connection
@@ -258,6 +274,7 @@ fn execute(db: &mut Database, config: &mut Config, op: &str, v: Value) -> Result
             &config.home_dir,
             config.extra_scan_paths.get("claude").map_or(&[], Vec::as_slice),
         )?)?),
+        "detailPage" => Ok(serde_json::to_value(queries::detail_page(db, &payload(v)?)?)?),
         "conversations" => Ok(serde_json::to_value(queries::conversations(
             db,
             &config.home_dir,
@@ -297,7 +314,7 @@ fn execute(db: &mut Database, config: &mut Config, op: &str, v: Value) -> Result
             })?)
         }
         "sources" => sources(db),
-        "prices" => prices(db),
+        "prices" => price_response(db, v["forSettings"].as_bool().unwrap_or(false)),
         "settings" => {
             config.follow_system_timezone();
             Ok(serde_json::to_value(&config)?)

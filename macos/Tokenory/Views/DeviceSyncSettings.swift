@@ -1,5 +1,5 @@
 // [INPUT]: Private-library state and deliberate user actions.
-// [OUTPUT]: iCloud sync and storage cards with live relative status, inline errors and two-step deletion.
+// [OUTPUT]: iCloud sync and storage cards with live relative status, a busy-only indicator, inline errors and two-step deletion.
 // [POS]: iCloud settings section.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -53,10 +53,7 @@ struct DeviceSyncSettings: View {
                                 }
                             }
                             Spacer()
-                            ProgressView().controlSize(.small)
-                                .frame(width: 16, height: 16)
-                                .opacity(sync.busy || sync.managing ? 1 : 0)
-                                .accessibilityHidden(!(sync.busy || sync.managing))
+                            SettingsProgressIndicator(active: sync.busy || sync.managing)
                             if sync.enabled {
                                 Button(L("cloud.refresh")) { sync.refresh(localChanged: true) }
                                     .settingsActionForeground().disabled(sync.busy || sync.managing)

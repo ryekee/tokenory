@@ -1,5 +1,5 @@
 // [INPUT]: Today's real ledger summary, persisted HUD preferences, accessibility settings, and whether the panel is on the active Space.
-// [OUTPUT]: Half-size mechanical counter with rolling, sound preview on unmute, and configurable click gestures.
+// [OUTPUT]: The second click opens statistics immediately when the third click is ignored, or signals a pending action while awaiting a third click.
 // [POS]: Floating panel content; no dashboard filters or simulated increments.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -96,6 +96,14 @@ struct MechanicalHUDView: View {
         }
         .overlay(RoundedRectangle(cornerRadius: 28).stroke(Color(red: 0.66, green: 0.33, blue: 0.12), lineWidth: 1).allowsHitTesting(false))
         .overlay(RoundedRectangle(cornerRadius: 27).inset(by: 1).stroke(LinearGradient(colors: [.white.opacity(0.65), .clear, .black.opacity(0.20)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 2).allowsHitTesting(false))
+        .overlay {
+            if pendingDashboardOpen != nil {
+                RoundedRectangle(cornerRadius: 28)
+                    .fill(.black.opacity(0.12))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .padding(10)
         .scaleEffect(0.5)
         .frame(width: Self.windowSize.width, height: Self.windowSize.height)
@@ -108,7 +116,7 @@ struct MechanicalHUDView: View {
             animator.settle()
         }
         .onDisappear {
-            pendingDashboardOpen?.cancel()
+            cancelDashboardOpen()
             animator.settle()
             HUDSound.shared.stop()
         }
@@ -119,10 +127,16 @@ struct MechanicalHUDView: View {
         else { openDashboard(using: openWindow) }
     }
 
+    private func cancelDashboardOpen() {
+        guard let pendingDashboardOpen else { return }
+        pendingDashboardOpen.cancel()
+        self.pendingDashboardOpen = nil
+    }
+
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 5)
             .onChanged { _ in
-                pendingDashboardOpen?.cancel()
+                cancelDashboardOpen()
                 onDragChanged?()
             }
             .onEnded { _ in
@@ -132,16 +146,26 @@ struct MechanicalHUDView: View {
 
     private var clickGesture: some Gesture {
         TapGesture(count: 2).onEnded {
-            pendingDashboardOpen?.cancel()
+            cancelDashboardOpen()
+            if preferences.dismissal == .ignore {
+                revealDashboard()
+                return
+            }
+            // AppKit event timestamps use system uptime. UI work may have delayed delivery.
+            let event = NSApp.currentEvent
+            let age = if let event, event.type == .leftMouseUp, event.clickCount == 2 {
+                max(0, ProcessInfo.processInfo.systemUptime - event.timestamp)
+            } else { 0.0 }
+            let deadline = ContinuousClock.now + .seconds(max(0, NSEvent.doubleClickInterval - age))
             pendingDashboardOpen = Task { @MainActor in
-                // Give a third click the same interval macOS uses for multi-click gestures.
-                do { try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval)) } catch { return }
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
                 guard !Task.isCancelled else { return }
+                pendingDashboardOpen = nil
                 revealDashboard()
             }
         }
         .simultaneously(with: TapGesture(count: 3).onEnded {
-            pendingDashboardOpen?.cancel()
+            cancelDashboardOpen()
             dismiss()
         })
     }

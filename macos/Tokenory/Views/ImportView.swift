@@ -1,5 +1,5 @@
 // [INPUT]: 接收导入预览、采集状态和来源覆盖记录。
-// [OUTPUT]: 自动识别导入格式，预览和提交结果留在卡片内；按设备展示来源，提供 JSON 或 CSV 导出。
+// [OUTPUT]: 自动识别导入格式，提交或撤销后只刷新批次和来源；在卡片内展示结果，按设备展示来源并提供 JSON 或 CSV 导出。
 // [POS]: 设置中的数据页内联导入预览、冲突选择和批次历史；来源页按设备展示用量。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -70,10 +70,7 @@ struct ImportView: View {
             HStack(spacing: 12) {
                 Text(L("nav.imports")).font(.headline)
                 Spacer()
-                ProgressView().controlSize(.small)
-                    .frame(width: 16, height: 16)
-                    .opacity(draft.operation == .preview || draft.operation == .undo ? 1 : 0)
-                    .accessibilityHidden(!(draft.operation == .preview || draft.operation == .undo))
+                SettingsProgressIndicator(active: draft.operation == .preview || draft.operation == .undo)
                 Button(L("import.choose"), action: choose).settingsActionForeground().fixedSize()
             }
             if let notice = draft.notice {
@@ -176,10 +173,7 @@ struct ImportView: View {
                 Spacer()
                 Button(L("action.cancel")) { draft.preview = nil; draft.previewFile = nil; draft.failure = nil }
                     .settingsActionForeground()
-                ProgressView().controlSize(.small)
-                    .frame(width: 16, height: 16)
-                    .opacity(draft.operation == .apply ? 1 : 0)
-                    .accessibilityHidden(draft.operation != .apply)
+                SettingsProgressIndicator(active: draft.operation == .apply)
                 Button(L("import.apply")) { apply(preview) }
                     .buttonStyle(.borderedProminent)
                     .disabled((!draft.acceptedDates && preview.sourceTimezone == nil)
@@ -258,7 +252,7 @@ struct ImportView: View {
                     "acceptOriginalDates": .bool(draft.acceptedDates), "acceptPartialDates": .bool(draft.acceptedPartial),
                     "resolutions": .object(draft.choices.mapValues(JSONValue.string))
                 ])]))
-                await store.loadManagement(notifyOnFailure: false)
+                await store.loadManagement(.data, notifyOnFailure: false)
                 await store.refresh()
                 draft.notice = result["alreadyImported"].bool == true ? L("import.duplicate") : L("import.complete")
                 draft.preview = nil; draft.previewFile = nil
@@ -274,7 +268,7 @@ struct ImportView: View {
             defer { draft.operation = nil }
             do {
                 _ = try await store.perform("importUndo", payload: .object(["id": .string(id)]))
-                await store.loadManagement(notifyOnFailure: false)
+                await store.loadManagement(.data, notifyOnFailure: false)
                 await store.refresh()
                 draft.notice = L("import.undo_complete")
             } catch {
@@ -568,10 +562,7 @@ struct SourcesView: View {
                 .font(.caption)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                        .frame(width: 16, height: 16)
-                        .opacity(exportState.inProgress ? 1 : 0)
-                        .accessibilityHidden(!exportState.inProgress)
+                    SettingsProgressIndicator(active: exportState.inProgress)
                     Menu(L("export.action")) {
                         Button("JSON") { export("json") }
                         Button("CSV") { export("csv") }

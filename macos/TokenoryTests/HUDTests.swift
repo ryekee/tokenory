@@ -418,6 +418,51 @@ final class HUDTests: XCTestCase {
         XCTAssertEqual(controller.panel?.isVisible, false)
     }
 
+    func testOpeningAnExistingDashboardUsesTheSameWindowAndSkipsClosedWindows() async {
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 250, height: 150),
+                              styleMask: [.titled, .miniaturizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.identifier = NSUserInterfaceItemIdentifier("dashboard")
+        defer { window.close() }
+        window.orderFrontRegardless()
+        XCTAssertTrue(bringDashboardForward(in: [window], includeClosed: false))
+        XCTAssertTrue(window.isVisible)
+        let minimized = expectation(forNotification: NSWindow.didMiniaturizeNotification, object: window)
+        window.miniaturize(nil)
+        await fulfillment(of: [minimized], timeout: 3)
+        XCTAssertTrue(window.isMiniaturized)
+        XCTAssertTrue(bringDashboardForward(in: [window], includeClosed: false))
+        XCTAssertFalse(window.isMiniaturized)
+        window.close()
+        XCTAssertFalse(bringDashboardForward(in: [window], includeClosed: false))
+    }
+
+    func testUserCloseKeepsDashboardContentReadyForTheNextOpen() {
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 220, height: 150),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.identifier = NSUserInterfaceItemIdentifier("dashboard")
+        let content = NSView()
+        window.contentView = content
+        let delegate = DashboardCloseDelegate(original: nil) { _ in }
+        window.delegate = delegate
+        defer { window.close() }
+        window.orderFrontRegardless()
+        window.performClose(nil)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertTrue(delegate.hiddenWindow === window)
+        XCTAssertTrue(bringDashboardForward(in: [window], includeClosed: false))
+        XCTAssertTrue(window.isVisible)
+        XCTAssertTrue(window.contentView === content)
+        XCTAssertNil(delegate.hiddenWindow)
+    }
+
     func testHUDDoubleClickOpensStatisticsAndTripleClickUsesConfiguredAction() async throws {
         let name = "Tokenory-HUD-clicks-\(UUID())"
         let defaults = UserDefaults(suiteName: name)!
@@ -430,7 +475,18 @@ final class HUDTests: XCTestCase {
         defer { controller.stop() }
         let panel = try XCTUnwrap(controller.panel)
         let readout = CGPoint(x: 110, y: 59)
-        func click(_ count: Int, at location: CGPoint) async throws {
+        func caseBrightness() throws -> CGFloat {
+            let content = try XCTUnwrap(panel.contentView)
+            let sample = NSRect(x: 10, y: 43, width: 2, height: 2)
+            content.displayIfNeeded()
+            let bitmap = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: sample))
+            content.cacheDisplay(in: sample, to: bitmap)
+            return try XCTUnwrap(bitmap.colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB)).redComponent
+        }
+        func click(_ count: Int, at location: CGPoint, spacing: Duration = .milliseconds(50),
+                   checkFeedback: Bool = false, opensImmediately: Bool = false) async throws {
+            let previousOpens = openedStatistics
+            let restingBrightness = try caseBrightness()
             for click in 1...count {
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                     let event = try XCTUnwrap(NSEvent.mouseEvent(
@@ -440,23 +496,33 @@ final class HUDTests: XCTestCase {
                     ))
                     NSApp.postEvent(event, atStart: false)
                 }
-                try await Task.sleep(for: .milliseconds(50))
+                try await Task.sleep(for: spacing)
+                if opensImmediately, click == 2 {
+                    XCTAssertEqual(openedStatistics, previousOpens + 1)
+                }
+                if checkFeedback, click == 2 {
+                    XCTAssertEqual(openedStatistics, 0)
+                    XCTAssertLessThan(try caseBrightness(), restingBrightness - 0.03)
+                }
             }
             try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.2))
+            if checkFeedback {
+                XCTAssertEqual(try caseBrightness(), restingBrightness, accuracy: 0.02)
+            }
         }
-        try await click(2, at: readout)
+        try await click(2, at: readout, checkFeedback: true)
         XCTAssertEqual(openedStatistics, 1)
         XCTAssertTrue(panel.isVisible)
-        try await click(2, at: CGPoint(x: 10, y: 59))
+        try await click(2, at: CGPoint(x: 10, y: 59), spacing: .seconds(NSEvent.doubleClickInterval * 0.65))
         XCTAssertEqual(openedStatistics, 2)
         preferences.dismissal = .ignore
-        try await click(3, at: readout)
-        XCTAssertEqual(openedStatistics, 2)
+        try await click(3, at: readout, opensImmediately: true)
+        XCTAssertEqual(openedStatistics, 3)
         XCTAssertTrue(preferences.enabled)
         XCTAssertTrue(panel.isVisible)
         preferences.dismissal = .disable
         try await click(3, at: readout)
-        XCTAssertEqual(openedStatistics, 2)
+        XCTAssertEqual(openedStatistics, 3)
         XCTAssertFalse(preferences.enabled)
         XCTAssertFalse(panel.isVisible)
     }

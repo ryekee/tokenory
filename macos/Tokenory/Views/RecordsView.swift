@@ -1,6 +1,6 @@
 // [INPUT]: 当前日期范围的报表和明细操作。
 // [OUTPUT]: 显示当前筛选的记录和合计，数据缩减时自动回到有效页。
-// [POS]: 主工作区明细页；保留记录身份与分页。
+// [POS]: 主工作区明细页；按可见行显示归档日期及可靠的记录时间，保留记录身份与分页。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 
@@ -14,10 +14,30 @@ struct RecordsView: View {
     @Environment(UsageStore.self) private var store
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.timeZone) private var timeZone
     @Namespace private var pageIndicator
+    @State private var labels: [UsageDetail.ID: RecordLabels] = [:]
+    @State private var labelsFor: LabelsKey?
+
+    private struct LabelsKey: Equatable {
+        let revision: Int64
+        let filter: UsageFilter
+        let language: String
+        let timeZone: TimeZone
+    }
+    private struct LabelsTaskKey: Equatable {
+        let labels: LabelsKey
+        let isActive: Bool
+    }
+
+    private var labelsKey: LabelsKey {
+        LabelsKey(revision: report.revision, filter: displayedFilter,
+                  language: Localization.identifier, timeZone: timeZone)
+    }
 
     private struct TableLayout {
         let date: CGFloat
+        let time: CGFloat
         let tool: CGFloat
         let tokens: CGFloat
         let cost: CGFloat
@@ -25,8 +45,8 @@ struct RecordsView: View {
         let inset: CGFloat
         let arrow: CGFloat = 12
 
-        static let standard = Self(date: 108, tool: 104, tokens: 102, cost: 100, spacing: 12, inset: 16)
-        static let compact = Self(date: 92, tool: 72, tokens: 96, cost: 84, spacing: 8, inset: 12)
+        static let standard = Self(date: 108, time: 48, tool: 104, tokens: 102, cost: 100, spacing: 12, inset: 16)
+        static let compact = Self(date: 92, time: 48, tool: 72, tokens: 96, cost: 84, spacing: 8, inset: 12)
     }
     private var displayedFilter: UsageFilter { store.reportFilter ?? store.reportSelection }
     private var hasDimensions: Bool {
@@ -61,24 +81,18 @@ struct RecordsView: View {
         PageItem.make(page: page, pageCount: pageCount)
     }
     var body: some View {
-        let days = Set(report.details.map(\.date))
-        VStack(spacing: 0) {
+        let preparedLabels = labelsFor == labelsKey ? labels : [:]
+        return VStack(spacing: 0) {
             GeometryReader { geometry in
                 let compact = compactColumns || geometry.size.width < 670
                 let layout: TableLayout = compact ? .compact : .standard
-                let dates = Dictionary(uniqueKeysWithValues: days.map { ($0, Localization.day($0, compact: compact)) })
                 ScrollView(.horizontal) {
                     VStack(spacing: 0) {
                         reportHeader(layout)
                         Divider()
-                        columns(layout) {
-                            Text(L("field.date"))
-                            Text(L("field.tool"))
-                            Text(L("field.model"))
-                            Text("Tokens")
-                            Text(L("cost.estimate"))
-                            Text("")
-                        }
+                        columns(layout, date: Text(L("field.date")), time: Text(L("field.time")),
+                                tool: Text(L("field.tool")), model: Text(L("field.model")), tokens: Text("Tokens"),
+                                cost: Text(L("cost.estimate")), arrow: Text(""))
                         .font(.caption.weight(.medium)).foregroundStyle(.secondary)
                         .frame(height: 36).background(WorkspaceStyle.canvas(scheme).opacity(0.65))
                         Divider()
@@ -90,21 +104,21 @@ struct RecordsView: View {
                                     LazyVStack(spacing: 0) {
                                         Color.clear.frame(height: 0).id("top")
                                         ForEach(report.details) { detail in
+                                            let recordLabels = preparedLabels[detail.id]
                                             Button { openDetail(detail) } label: {
-                                                columns(layout) {
-                                                    Text(dates[detail.date]!)
-                                                    BrandLabel(name: detail.client, kind: .tool, title: clientName(detail.client))
-                                                    HStack(spacing: 5) {
+                                                columns(layout,
+                                                    date: Text(recordLabels?.date(compact: compact) ?? Localization.day(detail.date, compact: compact)),
+                                                    time: Text(recordLabels?.time ?? RecordTime.display(detail, fallbackTimeZone: timeZone)).monospacedDigit(),
+                                                    tool: BrandLabel(name: detail.client, kind: .tool, title: clientName(detail.client)),
+                                                    model: HStack(spacing: 5) {
                                                         BrandLabel(name: detail.model, kind: .model).fontWeight(.medium)
                                                         if let mode = detail.inferenceSpeed, mode.isFast {
                                                             FastModeMark(helpText: mode.fastHelp)
                                                         }
-                                                    }
-                                                    Text(compactTokens(detail.total)).monospacedDigit()
-                                                    Text(usd(detail.estimatedCostUsd))
-                                                        .monospacedDigit()
-                                                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
-                                                }
+                                                    },
+                                                    tokens: Text(compactTokens(detail.total)).monospacedDigit(),
+                                                    cost: Text(usd(detail.estimatedCostUsd)).monospacedDigit(),
+                                                    arrow: Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary))
                                                 .font(.callout).frame(height: 38).contentShape(Rectangle())
                                                 .background(selectedID == detail.id ? WorkspaceStyle.selection.opacity(0.12) : .clear)
                                             }
@@ -119,7 +133,7 @@ struct RecordsView: View {
                                 .onChange(of: displayedFilter) { _, _ in scroll.scrollTo("top", anchor: .top) }
                             }
                         }
-                    }.frame(width: max(550, geometry.size.width), height: geometry.size.height)
+                    }.frame(width: max(606, geometry.size.width), height: geometry.size.height)
                 }
             }
             if !report.details.isEmpty {
@@ -145,6 +159,14 @@ struct RecordsView: View {
         }
         .background(WorkspaceStyle.surface(scheme), in: RoundedRectangle(cornerRadius: 12))
         .clipShape(RoundedRectangle(cornerRadius: 12))
+        .task(id: LabelsTaskKey(labels: labelsKey, isActive: isActive)) {
+            let key = labelsKey
+            guard isActive, labelsFor != key else { return }
+            let prepared = await RecordLabels.prepare(report.details, language: key.language, timeZone: key.timeZone)
+            guard !Task.isCancelled, key == labelsKey else { return }
+            labels = prepared
+            labelsFor = key
+        }
         .onChange(of: replacementPage, initial: true) { _, page in
             if let page { go(to: page) }
         }
@@ -203,16 +225,19 @@ struct RecordsView: View {
     }
 
 
-    private func columns<Content: View>(_ layout: TableLayout, @ViewBuilder content: () -> Content) -> some View {
+    private func columns<DateColumn: View, TimeColumn: View, ToolColumn: View, ModelColumn: View,
+                         TokensColumn: View, CostColumn: View, ArrowColumn: View>(
+        _ layout: TableLayout, date: DateColumn, time: TimeColumn, tool: ToolColumn, model: ModelColumn,
+        tokens: TokensColumn, cost: CostColumn, arrow: ArrowColumn
+    ) -> some View {
         HStack(spacing: layout.spacing) {
-            Group(subviews: content()) { columns in
-                columns[0].frame(width: layout.date, alignment: .leading)
-                columns[1].frame(width: layout.tool, alignment: .leading)
-                columns[2].frame(maxWidth: .infinity, alignment: .leading)
-                columns[3].frame(width: layout.tokens, alignment: .trailing)
-                columns[4].frame(width: layout.cost, alignment: .trailing)
-                columns[5].frame(width: layout.arrow)
-            }
+            date.frame(width: layout.date, alignment: .leading)
+            time.frame(width: layout.time, alignment: .leading)
+            tool.frame(width: layout.tool, alignment: .leading)
+            model.frame(maxWidth: .infinity, alignment: .leading)
+            tokens.frame(width: layout.tokens, alignment: .trailing)
+            cost.frame(width: layout.cost, alignment: .trailing)
+            arrow.frame(width: layout.arrow)
         }.lineLimit(1).truncationMode(.middle).padding(.horizontal, layout.inset)
     }
     private var rangeLabel: some View {
@@ -267,5 +292,48 @@ struct RecordsView: View {
         guard (0..<pageCount).contains(page) else { return }
         let offset = page * store.filter.limit
         if store.filter.offset != offset { store.filter.offset = offset }
+    }
+}
+
+enum RecordTime {
+    static func display(_ detail: UsageDetail, fallbackTimeZone: TimeZone) -> String {
+        let granularity = detail.metadata["granularity"].string
+        guard let timestamp = detail.timestampMs, granularity != "day", granularity != "sourceRecord" else { return "—" }
+        let zone = detail.timezone.flatMap(TimeZone.init(identifier:)) ?? fallbackTimeZone
+        let instant = Date(timeIntervalSince1970: Double(timestamp) / 1_000)
+        guard Localization.dayKey(instant, timeZone: zone) == detail.date else { return "—" }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let components = calendar.dateComponents([.hour, .minute], from: instant)
+        guard let hour = components.hour, let minute = components.minute else { return "—" }
+        return String(format: "%02d:%02d", hour, minute)
+    }
+}
+
+private struct RecordLabels: Sendable {
+    let standardDate: String
+    let compactDate: String
+    let time: String
+
+    func date(compact: Bool) -> String { compact ? compactDate : standardDate }
+
+    @concurrent static func prepare(_ details: [UsageDetail], language: String, timeZone: TimeZone) async -> [UsageDetail.ID: Self] {
+        var dates: [String: (standard: String, compact: String)] = [:]
+        var result: [UsageDetail.ID: Self] = [:]
+        for detail in details {
+            guard !Task.isCancelled else { return [:] }
+            let date: (standard: String, compact: String)
+            if let cached = dates[detail.date] {
+                date = cached
+            } else {
+                let standard = Localization.day(detail.date, compact: false, language: language)
+                let compact = language == "zh-Hans" ? Localization.day(detail.date, compact: true, language: language) : standard
+                date = (standard, compact)
+                dates[detail.date] = date
+            }
+            result[detail.id] = Self(standardDate: date.standard, compactDate: date.compact,
+                                     time: RecordTime.display(detail, fallbackTimeZone: timeZone))
+        }
+        return result
     }
 }

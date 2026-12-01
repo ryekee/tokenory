@@ -1,5 +1,5 @@
 // [INPUT]: 接收 worker 的 JSON 数据流和协议字段。
-// [OUTPUT]: 类型化报告、设备快照分块、Antigravity 本机和多设备日期口径的子代理明细、模型和用量汇总、对话身份与标题。
+// [OUTPUT]: 类型化报告与分页记录、设备快照分块、Antigravity 本机和多设备日期口径的子代理明细、模型和用量汇总、对话身份与标题。
 // [POS]: 原生 IPC 的解析边界；已扫描的数据不重复遍历。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -71,6 +71,16 @@ struct UsageFilter: Codable, Sendable, Hashable {
     var timestampFromMs: Int64? = nil; var timestampToMs: Int64? = nil
     var conversation: UsageConversation.ID? = nil
     var offset = 0; var limit = 50
+
+    func matchesIgnoringPagination(_ other: UsageFilter) -> Bool {
+        var first = self
+        var second = other
+        first.offset = 0
+        first.limit = 0
+        second.offset = 0
+        second.limit = 0
+        return first == second
+    }
 }
 struct UsageConversation: Decodable, Sendable, Identifiable {
     struct ID: Codable, Sendable, Hashable {
@@ -116,7 +126,7 @@ struct UsageDetail: Decodable, Identifiable, Sendable {
     }
 }
 struct UsageReport: Decodable, Sendable {
-    let revision: Int64; let summary: UsageSummary; let daily: [UsageGroup]; let clients: [UsageGroup]; let providers: [UsageGroup]; let models: [UsageGroup]; let details: [UsageDetail]
+    let revision: Int64; let summary: UsageSummary; let daily: [UsageGroup]; let clients: [UsageGroup]; let providers: [UsageGroup]; let models: [UsageGroup]; var details: [UsageDetail]
     let hourly: HourlyUsage?
     var clientModels: [String: [UsageGroup]]? = nil
     var codexSubagents: CodexSubagentReport? = nil
@@ -134,6 +144,10 @@ struct UsageReport: Decodable, Sendable {
         }
         return report?.hasActivity == true ? report : nil
     }
+}
+struct UsageDetailPage: Decodable, Sendable {
+    let revision: Int64
+    let details: [UsageDetail]
 }
 struct CodexSubagentReport: Decodable, Sendable {
     let starts: Int64

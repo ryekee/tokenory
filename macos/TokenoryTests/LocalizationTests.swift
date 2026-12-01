@@ -20,6 +20,30 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(Localization.day("2026-11-20", compact: true, language: "en"), "Nov 20, 2026")
     }
 
+    func testRecordTimeUsesTheArchiveTimeZoneAndExcludesUntimedRecords() throws {
+        func record(timestamp: Int64?, date: String, zone: String?, granularity: String?) throws -> UsageDetail {
+            var value: [String: Any] = [
+                "source": "local", "batchId": "batch", "key": "1", "client": "codex",
+                "provider": "openai", "model": "model", "date": date,
+                "tokens": ["input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0],
+                "metadata": granularity.map { ["granularity": $0] } ?? [:]
+            ]
+            value["timestampMs"] = timestamp
+            value["timezone"] = zone
+            return try JSONDecoder().decode(UsageDetail.self, from: JSONSerialization.data(withJSONObject: value))
+        }
+
+        let utc = TimeZone(secondsFromGMT: 0)!
+        let instant: Int64 = 1_767_312_180_000 // 2026-01-02 00:03 UTC
+        let archived = try record(timestamp: instant, date: "2026-01-02", zone: "Asia/Shanghai", granularity: "event")
+        XCTAssertEqual(RecordTime.display(archived, fallbackTimeZone: utc), "08:03")
+        XCTAssertEqual(RecordTime.display(try record(timestamp: instant, date: "2026-01-02", zone: nil, granularity: nil), fallbackTimeZone: utc), "00:03")
+        XCTAssertEqual(RecordTime.display(try record(timestamp: nil, date: "2026-01-02", zone: nil, granularity: "event"), fallbackTimeZone: utc), "—")
+        XCTAssertEqual(RecordTime.display(try record(timestamp: instant, date: "2026-01-02", zone: nil, granularity: "day"), fallbackTimeZone: utc), "—")
+        XCTAssertEqual(RecordTime.display(try record(timestamp: instant, date: "2026-01-02", zone: nil, granularity: "sourceRecord"), fallbackTimeZone: utc), "—")
+        XCTAssertEqual(RecordTime.display(try record(timestamp: instant, date: "2026-01-01", zone: nil, granularity: "event"), fallbackTimeZone: utc), "—")
+    }
+
     @MainActor
     func testReportingDateUsesSystemMidnight() {
         let date = Localization.date("2026-11-05")!

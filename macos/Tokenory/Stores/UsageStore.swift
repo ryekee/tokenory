@@ -1,5 +1,5 @@
 // [INPUT]: 接收引擎报告、目录和设置协议。
-// [OUTPUT]: 刷新本机统计并与设备快照校准，区分设备汇总预览和完整报告，反馈扫描结果。
+// [OUTPUT]: 后台整理活动日历、回合与价格目录；按设置分区读取所需数据。
 // [POS]: 原生界面与 worker 的状态边界。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -24,8 +24,9 @@ final class UsageStore {
     enum DateStep { case earlier, later }
     enum ErrorAction { case refresh, reconnect, acknowledge }
 
-    private enum Recovery {
-        case scan, status, statistics, activity, todayUsage, management
+    enum ManagementSection { case prices, collection, data }
+    private enum Recovery: Equatable {
+        case scan, status, statistics, activity, todayUsage, management(ManagementSection)
     }
 
     private struct Failure {
@@ -97,7 +98,11 @@ final class UsageStore {
     var turnClient: String?
     var turnsLoading = false
     var turnsError: String?
+    var dashboardIsVisible = true {
+        didSet { if !dashboardIsVisible { pauseAgentTurns() } }
+    }
     private var requestedTurnQuery: TurnQuery?
+    private var turnReportNeedsRefresh = false
     private var turnsGeneration = 0
     var filter = UsageFilter()
     var recordsAreActive = false
@@ -120,9 +125,10 @@ final class UsageStore {
     var sources: JSONValue = .null
     private(set) var sourcesError: String?
     private var sourcesGeneration = 0
-    var prices: JSONValue = .null
-    var priceProviders: [PriceProviderGroup] = []
-    var usedPriceModels: Set<PriceModelIdentity> = []
+    private(set) var priceCatalog: PriceCatalogPresentation?
+    @ObservationIgnored private var priceGeneration = 0
+    @ObservationIgnored private var readingPrices = false
+    @ObservationIgnored private var settingsGeneration = 0
     var settings: EngineSettings?
     var clients: [ClientInfo] = []
     private var eventTask: Task<Void, Never>?
@@ -187,7 +193,7 @@ final class UsageStore {
         Task {
             if changedZone {
                 await refresh()
-                if let query = requestedTurnQuery { await loadAgentTurns(query, force: true) }
+                await refreshVisibleAgentTurns()
             } else {
                 await refreshToday()
             }
@@ -399,6 +405,24 @@ final class UsageStore {
         }
         guard isCurrent() else { return }
         do {
+            if !force, recordsAreActive, !reportIsProvisional,
+               var previous = report, let previousFilter = reportFilter,
+               previousFilter.matchesIgnoringPagination(selection) {
+                let page = try? await engine.request("detailPage", payload: .encode(selection), as: UsageDetailPage.self)
+                guard isCurrent() else { return }
+                if let page, page.revision == previous.revision {
+                    previous.details = page.details
+                    cacheReport(previous, for: selection)
+                    if selection.conversation != nil {
+                        publishReport(previous, for: selection)
+                    } else {
+                        await cloud.select(selection, from: year.from, to: year.to, whileCurrent: isCurrent) {
+                            self.publishReport(previous, for: selection)
+                        }
+                    }
+                    return
+                }
+            }
             let selected = try await engine.request("overview", payload: .encode(selection), as: UsageReport.self)
             guard isCurrent() else { return }
             cacheReport(selected, for: selection)
@@ -463,8 +487,10 @@ final class UsageStore {
         do {
             let newActivity = try await engine.request("activity", payload: .encode(annual), as: ActivityReport.self)
             guard generation == activityGeneration, annual == annualFilter(for: filter, from: from, to: to) else { return }
+            let calendar = await Self.makeActivityCalendar(newActivity)
+            guard generation == activityGeneration, annual == annualFilter(for: filter, from: from, to: to) else { return }
             activityFilter = annual
-            activityCalendar = UsageActivity(report: newActivity)
+            activityCalendar = calendar
             historyCache.removeAll(keepingCapacity: true)
             activity = newActivity
             resolveFailure(previous, for: .activity)
@@ -474,6 +500,14 @@ final class UsageStore {
             }
         }
     }
+    @concurrent private static func makeActivityCalendar(_ report: ActivityReport) async -> UsageActivity {
+        UsageActivity(report: report)
+    }
+
+    @concurrent private static func makeTurnPresentation(_ report: TurnReport, query: TurnQuery? = nil) async -> TurnPresentation {
+        TurnPresentation(report: report, query: query)
+    }
+
     private func annualFilter(for selection: UsageFilter, from: String, to: String) -> UsageFilter {
         UsageFilter(from: from, to: to, client: selection.client, provider: selection.provider, model: selection.model,
                     source: selection.source, timestampFromMs: selection.timestampFromMs, timestampToMs: selection.timestampToMs)
@@ -496,10 +530,10 @@ final class UsageStore {
     }
     private func loadToday(window: LocalUsageDay, generation: Int) async {
         let previous = failure
-        async let usage = engine.request("overview", payload: .encode(UsageFilter(from: window.day, to: window.day, timestampFromMs: window.startMs, timestampToMs: window.endMs)))
-        async let turns = engine.request("turnAnalytics", payload: .encode(TurnQuery(from: window.day, to: window.day, timestampFromMs: window.startMs, timestampToMs: window.endMs)))
+        async let usage = engine.request("overview", payload: .encode(UsageFilter(from: window.day, to: window.day, timestampFromMs: window.startMs, timestampToMs: window.endMs)), as: UsageReport.self)
+        async let turns = engine.request("turnAnalytics", payload: .encode(TurnQuery(from: window.day, to: window.day, timestampFromMs: window.startMs, timestampToMs: window.endMs)), as: TurnReport.self)
         do {
-            let data = try await usage.decode(UsageReport.self)
+            let data = try await usage
             if generation == todayGeneration {
                 today = data; todayUsageError = nil
                 resolveFailure(previous, for: .todayUsage)
@@ -511,7 +545,9 @@ final class UsageStore {
             }
         }
         do {
-            let data = TurnPresentation(report: try await turns.decode(TurnReport.self))
+            let report = try await turns
+            guard generation == todayGeneration else { return }
+            let data = await Self.makeTurnPresentation(report)
             guard generation == todayGeneration else { return }
             todayTurns = data; todaySpeedError = nil
         } catch {
@@ -528,8 +564,8 @@ final class UsageStore {
         dismissError()
         cloud.refresh(localChanged: true)
         await refresh()
-        await loadManagement()
-        if let query = requestedTurnQuery { await loadAgentTurns(query, force: true) }
+        await loadManagement(.data)
+        await refreshVisibleAgentTurns()
     }
     private func invalidateLedgerReports() {
         prefetchTask?.cancel()
@@ -553,11 +589,21 @@ final class UsageStore {
         activityFilter = nil
         activityCalendar = nil
         catalog = nil
+        priceGeneration += 1
+        priceCatalog = nil
+        readingPrices = false
+        settingsGeneration += 1
+        settings = nil
+        sourcesGeneration += 1
+        sources = .null
+        clients = []
+        sourcesError = nil
         todayGeneration += 1
         today = nil
         todayTurns = nil
         todayUsageError = nil
         todaySpeedError = nil
+        turnReportNeedsRefresh = true
         turnsGeneration += 1
         turnAnalytics = nil
         turnsQuery = nil
@@ -566,6 +612,10 @@ final class UsageStore {
         cloud.invalidateLocalSnapshot()
     }
     func loadSources() async {
+        // SourcesView presents this failure inline and offers its own retry.
+        try? await readSources()
+    }
+    private func readSources() async throws {
         sourcesGeneration += 1
         let generation = sourcesGeneration
         do {
@@ -575,41 +625,82 @@ final class UsageStore {
             sources = response; clients = decodedClients
             sourcesError = nil
         } catch {
-            if generation == sourcesGeneration { sourcesError = error.localizedDescription }
+            guard generation == sourcesGeneration else { return }
+            sourcesError = error.localizedDescription
+            throw error
         }
     }
+    func pauseAgentTurns() {
+        requestedTurnQuery = nil
+        if turnsLoading {
+            turnsGeneration += 1
+            turnsLoading = false
+            turnReportNeedsRefresh = true
+        }
+    }
+
+    private func refreshVisibleAgentTurns() async {
+        turnReportNeedsRefresh = true
+        if dashboardIsVisible, let query = requestedTurnQuery { await loadAgentTurns(query, force: true) }
+    }
+
     func loadAgentTurns(_ query: TurnQuery, force: Bool = false) async {
-        if !force, requestedTurnQuery == query,
-           turnsLoading || (turnsQuery == query && turnsError == nil) { return }
+        guard dashboardIsVisible, !Task.isCancelled else { return }
+        let alreadyLoading = requestedTurnQuery == query && turnsLoading
         requestedTurnQuery = query
+        if !force, alreadyLoading || (!turnsLoading && !turnReportNeedsRefresh && turnsQuery == query && turnsError == nil) { return }
+        turnReportNeedsRefresh = false
         turnsGeneration += 1
         let generation = turnsGeneration
         turnsLoading = true; turnsError = nil
         do {
             let response = try await engine.request("turnAnalytics", payload: .encode(query), as: TurnReport.self)
             guard generation == turnsGeneration else { return }
-            turnAnalytics = TurnPresentation(report: response, query: query)
+            let data = await Self.makeTurnPresentation(response, query: query)
+            guard generation == turnsGeneration else { return }
+            turnAnalytics = data
             turnsQuery = query
         } catch {
             if generation == turnsGeneration { turnsError = error.localizedDescription }
         }
         if generation == turnsGeneration { turnsLoading = false }
     }
-    func loadManagement(notifyOnFailure: Bool = true) async {
+    @discardableResult
+    func loadManagement(_ section: ManagementSection, notifyOnFailure: Bool = true) async -> Bool {
         let previous = failure
         do {
-            async let s = engine.request("sources"); async let p = engine.request("prices"); async let c = engine.request("settings")
-            let values = try await (s, p, c)
-            let catalog = try values.1.decode(PriceCatalogResponse.self)
-            clients = try values.0["clients"].decode([ClientInfo].self)
-            sourcesGeneration += 1
-            sourcesError = nil
-            sources = values.0; prices = values.1; settings = try values.2.decode(EngineSettings.self)
-            usedPriceModels = Set(catalog.usedModels ?? [])
-            priceProviders = PriceProviderGroup.make(catalog.catalog ?? catalog.current?.snapshot.entries ?? [])
-            resolveFailure(previous, for: .management)
+            switch section {
+            case .prices:
+                priceGeneration += 1
+                let generation = priceGeneration
+                readingPrices = true
+                defer { if generation == priceGeneration { readingPrices = false } }
+                do {
+                    let response = try await engine.request("prices", payload: .object(["forSettings": .bool(true)]))
+                    guard generation == priceGeneration else { return false }
+                    let catalog = try await PriceCatalogPresentation.prepare(response)
+                    guard generation == priceGeneration else { return false }
+                    priceCatalog = catalog
+                } catch {
+                    guard generation == priceGeneration else { return false }
+                    throw error
+                }
+            case .collection:
+                settingsGeneration += 1
+                let generation = settingsGeneration
+                async let readClients: Void = readSources()
+                let current = try await engine.request("settings", as: EngineSettings.self)
+                try await readClients
+                guard generation == settingsGeneration else { return false }
+                settings = current
+            case .data:
+                try await readSources()
+            }
+            resolveFailure(previous, for: .management(section))
+            return true
         } catch {
-            fail(error, recovery: .management, action: notifyOnFailure ? .acknowledge : nil)
+            fail(error, recovery: .management(section), action: notifyOnFailure ? .acknowledge : nil)
+            return false
         }
     }
     @discardableResult
@@ -677,15 +768,16 @@ final class UsageStore {
             } else {
                 await refreshToday()
             }
-            if previous?.recovery == .management {
-                await loadManagement(notifyOnFailure: previous?.action != nil)
+            if case .management(let section) = previous?.recovery {
+                await loadManagement(section, notifyOnFailure: previous?.action != nil)
             } else if sources != .null || sourcesError != nil {
                 await loadSources()
             }
-            if let query = requestedTurnQuery { await loadAgentTurns(query, force: true) }
+            await refreshVisibleAgentTurns()
         case "todayUsageChanged": cloud.markDirty(); await refreshToday()
         case "usageChanged": cloud.refresh(localChanged: true); await refresh()
-        case "pricesUpdated": await loadManagement(notifyOnFailure: false)
+        case "pricesUpdated":
+            if priceCatalog != nil || readingPrices { await loadManagement(.prices, notifyOnFailure: false) }
         case "scanFailed":
             let action: ErrorAction? = scanRequested ? .refresh : nil
             scanRequested = false

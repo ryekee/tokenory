@@ -1,6 +1,6 @@
 // [INPUT]: Plot-local device segments, cost curve, dots and committed date range.
 // [OUTPUT]: Animated trend marks and the model history focus overlay.
-// [POS]: AppKit drawing surface under the dashboard chart's hover controls.
+// [POS]: AppKit drawing surface under the dashboard chart's hover controls; a focus change reuses the existing curve geometry.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import QuartzCore
@@ -128,11 +128,12 @@ struct DashboardChartMarks: NSViewRepresentable {
             let previousMorphPath = renderedMorphPath
             let canMorphLine = animate && !growsOnMount && previousMorphPath != nil
                 && marks.series.count == 1 && marks.series[0].count > 1
-            let nextMorphPath = marks.series.count == 1 && marks.series[0].count > 1
-                ? Self.resampledPath(marks.series[0], plotHeight: marks.frameSize.height)
-                : nil
 
             if previous?.series != marks.series || heightChanged {
+                let nextMorphPath = marks.series.count == 1 && marks.series[0].count > 1
+                    ? Self.resampledPath(marks.series[0], plotHeight: marks.frameSize.height)
+                    : nil
+                renderedMorphPath = nextMorphPath
                 let targetPath = Self.linePath(marks.series, plotHeight: marks.frameSize.height)
                 if canMorphLine, let fromPath = (line.presentation()?.path ?? previousMorphPath), let toMorph = nextMorphPath {
                     lineContainer.mask = nil
@@ -147,7 +148,6 @@ struct DashboardChartMarks: NSViewRepresentable {
                     line.path = targetPath
                 }
             }
-            renderedMorphPath = nextMorphPath
 
             if previous?.dots != marks.dots || heightChanged {
                 updateDots(marks.dots, plotHeight: marks.frameSize.height, animate: animate)

@@ -1,5 +1,5 @@
 // [INPUT]: Lazy multi-agent turn report, shared date range and local client/model selection.
-// [OUTPUT]: Turn analytics with search-preserving chart selection, grouped agent labels and retryable errors.
+// [OUTPUT]: Turn analytics with search-preserving chart selection, shared chronological row storage, grouped agent labels and retryable errors.
 // [POS]: Native speed analysis. The chart and list share turn selection across filters and pages.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -19,8 +19,9 @@ struct TurnsView: View {
         TurnQuery(from: store.filter.from, to: store.filter.to, model: store.turnModel, client: store.turnClient)
     }
     var body: some View {
-        let requestedQuery = isActive ? query : nil
-        let waiting = isActive && (store.turnsLoading || (store.turnsQuery != requestedQuery && store.turnsError == nil))
+        let visible = isActive && store.dashboardIsVisible
+        let requestedQuery = visible ? query : nil
+        let waiting = visible && (store.turnsLoading || (store.turnsQuery != requestedQuery && store.turnsError == nil))
         let hasContent = store.turnAnalytics.map { !$0.points.isEmpty } == true
             && store.turnsQuery != nil
             && (requestedQuery == nil || store.turnsQuery == requestedQuery || waiting)
@@ -63,7 +64,7 @@ struct TurnsView: View {
                             .transition(.opacity)
                     }
                     TurnsContent(data: data, range: DashboardDateSpan(from: displayed.from, to: displayed.to),
-                                 isActive: isActive, selectedID: $selectedID, order: $order, page: $page)
+                                 isActive: visible, selectedID: $selectedID, order: $order, page: $page)
                         .transition(.opacity)
                 } else if waiting {
                     ProgressView(L("usage.loading_stats")).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -94,8 +95,11 @@ struct TurnsView: View {
             .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: store.turnsError != nil)
         }
         .task(id: requestedQuery) {
-            if let requestedQuery, !Task.isCancelled { await store.loadAgentTurns(requestedQuery) }
+            guard !Task.isCancelled else { return }
+            if let requestedQuery { await store.loadAgentTurns(requestedQuery) }
+            else { store.pauseAgentTurns() }
         }
+        .onDisappear { store.pauseAgentTurns() }
     }
 
     private func errorCard(_ detail: String) -> some View {
@@ -223,15 +227,23 @@ private struct TurnsContent: View {
     @Binding var selectedID: String?
     @Binding var order: TurnSort
     @Binding var page: Int
+    @Environment(\.timeZone) private var timeZone
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedBucketStart: Date?
-    @State private var chartTurnID: String?
+    private struct ChartSelection {
+        let reportID: ObjectIdentifier
+        let turn: AgentTurn
+    }
+    @State private var chartSelection: ChartSelection?
+    @State private var bucketRepresentative: AgentTurn?
     @State private var search = ""
     private let pageSize = 6
     private let rowHeight: CGFloat = 52
 
-    private var sortedTurns: [AgentTurn] {
-        data.sorted(by: order, in: selectedBucket, search: search)
+    @State private var ordering = TurnListOrdering()
+
+    private var listSelection: TurnListOrdering.Selection {
+        .init(data: data, order: order, bucketStart: selectedBucketStart, search: search.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     private var selectedBucket: TurnSpeedBucket? {
@@ -239,22 +251,25 @@ private struct TurnsContent: View {
     }
 
     var body: some View {
-        let sorted = sortedTurns
+        let selection = listSelection
+        let ready = ordering.rows(for: selection)
+        let sorted = ready ?? ordering.previousRows(for: selection)
         let pageCount = max(1, (sorted.count + pageSize - 1) / pageSize)
         let currentPage = min(page, pageCount - 1)
         let visible = sorted.dropFirst(currentPage * pageSize).prefix(pageSize)
-        let selected = chartTurnID.flatMap { id in data.points.first { $0.id == id } }
+        let chartTurn = chartSelection.flatMap { $0.reportID == ObjectIdentifier(data) ? $0.turn : nil }
+        let selected = chartTurn
             ?? visible.first { $0.id == selectedID }
             ?? visible.first
         return GeometryReader { geometry in
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    WorkspacePanel { summary }
+                    WorkspacePanel { TurnSummary(data: data, range: range, isActive: isActive) }
                     WorkspacePanel {
                         if data.speedTimeline?.buckets.isEmpty == false {
                             TurnSpeedChart(data: data, range: range, animateRangeChanges: isActive,
                                            selected: selected, selectedBucketStart: selectedBucket?.start,
-                                           hasChartSelection: chartTurnID != nil || selectedBucket != nil,
+                                           hasChartSelection: chartTurn != nil || selectedBucket != nil,
                                            onSelect: select, onClearSelection: clearChartSelection)
                         } else {
                             VStack(alignment: .leading, spacing: 12) {
@@ -272,9 +287,9 @@ private struct TurnsContent: View {
                     let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 18)) : AnyLayout(VStackLayout(spacing: 18))
                     layout {
                         turnList(count: sorted.count, visible: visible, selected: selected,
-                                 page: currentPage, pageCount: pageCount, wide: wide) { next in
+                                 page: currentPage, pageCount: pageCount, wide: wide, updating: ready == nil) { next in
                             page = next
-                            chartTurnID = nil
+                            chartSelection = nil
                             selectedID = sorted[next * pageSize].id
                         }
                         if let selected {
@@ -290,27 +305,200 @@ private struct TurnsContent: View {
                 }.padding(.horizontal, 22).padding(.bottom, 22)
             }
         }
-        .onChange(of: order) { _, _ in
-            showPage(containing: selectedID, in: sorted)
+        .onChange(of: ObjectIdentifier(data)) { _, reportID in
+            ordering.discardPreviousReport(data)
+            if let current = chartSelection {
+                chartSelection = data.points.first { $0.id == current.turn.id }.map {
+                    ChartSelection(reportID: reportID, turn: $0)
+                }
+            }
+        }
+        .task(id: isActive ? selection : nil) {
+            if isActive { await ordering.prepare(selection) }
         }
         .onChange(of: range) { _, _ in
             selectedBucketStart = nil
-            chartTurnID = nil
-            showPage(containing: selectedID, in: data.sorted(by: order, search: search))
+            bucketRepresentative = nil
+            chartSelection = nil
+            page = 0
         }
-        .onChange(of: sorted.map(\.id), initial: true) { _, _ in
-            if selectedBucket == nil { selectedBucketStart = nil }
-            if let index = sorted.firstIndex(where: { $0.id == selectedID }) {
+        .onChange(of: ready == nil ? nil : selection, initial: true) { _, resolved in
+            guard resolved != nil else { return }
+            if selectedBucket == nil {
+                selectedBucketStart = nil
+                bucketRepresentative = nil
+            }
+            if let representative = bucketRepresentative, selectedBucket != nil {
+                selectedID = sorted.first { $0.id == representative.id }?.id
+                    ?? sorted.min { abs($0.speed - representative.speed) < abs($1.speed - representative.speed) }?.id
+                bucketRepresentative = nil
+            }
+            if let selectedID, let index = sorted.firstIndex(where: { $0.id == selectedID }) {
                 page = index / pageSize
             } else {
                 selectedID = nil
-                page = min(page, max(0, (sorted.count - 1) / pageSize))
+                page = min(page, pageCount - 1)
             }
         }
         .cursorTooltipSurface()
     }
 
-    private var summary: some View {
+    private func turnList(count: Int, visible: Slice<TurnListRows>, selected: AgentTurn?,
+                          page: Int, pageCount: Int, wide: Bool, updating: Bool, changePage: @escaping (Int) -> Void) -> some View {
+        WorkspacePanel {
+            VStack(spacing: 0) {
+                VStack(spacing: 12) {
+                    HStack(spacing: 8) {
+                        listTitle(count: count).frame(maxWidth: .infinity, alignment: .leading)
+                        sortPicker.fixedSize()
+                    }
+                    turnRowColumns {
+                        Text(L("turns.project")); Text(L("turns.duration")); Text(L("token.reasoning")); Text("tokens/s")
+                    }.font(.caption2).foregroundStyle(WorkspaceStyle.subtext).padding(.horizontal, 5)
+                    Divider()
+                }
+                VStack(spacing: 0) {
+                    if visible.isEmpty, !search.isEmpty, !updating {
+                        HStack {
+                            Text(L("turns.search_empty")).font(.callout).foregroundStyle(WorkspaceStyle.subtext)
+                            Spacer(minLength: 8)
+                            Button(L("turns.clear_search")) { updateSearch("") }.controlSize(.small)
+                        }.padding(.vertical, 18)
+                    }
+                    ForEach(visible) { turn in
+                        Button {
+                            chartSelection = nil
+                            selectedID = turn.id
+                        } label: {
+                            TurnRowLabel(turn: turn, subtitle: data.matchingSubtitle(for: turn, search: search.trimmingCharacters(in: .whitespacesAndNewlines)), timeZone: timeZone)
+                                .equatable()
+                                .padding(.horizontal, 5)
+                                .frame(height: rowHeight)
+                                .contentShape(Rectangle())
+                            .background(selected?.id == turn.id ? WorkspaceStyle.selection.opacity(0.1) : .clear)
+                        }
+                        .buttonStyle(WorkspaceHoverStyle())
+                        .disabled(updating)
+                        .overlay(alignment: .bottom) { Divider().opacity(0.5).allowsHitTesting(false) }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(selected?.id == turn.id ? [.isSelected] : [])
+                    }
+                }
+                .frame(height: CGFloat(pageSize) * rowHeight, alignment: .top)
+                Spacer(minLength: 12)
+                if pageCount > 1 {
+                    HStack {
+                        Button { changePage(page - 1) } label: { Image(systemName: "chevron.left") }
+                            .disabled(updating || page == 0).accessibilityLabel(L("action.previous"))
+                        Spacer()
+                        Text(LF("turns.page", page + 1, pageCount)).font(.caption).monospacedDigit()
+                            .contentTransition(reduceMotion ? .identity : .numericText())
+                            .animation(DashboardMotion.animation(DashboardMotion.pagination, reduceMotion: reduceMotion), value: page)
+                        Spacer()
+                        Button { changePage(page + 1) } label: { Image(systemName: "chevron.right") }
+                            .disabled(updating || page + 1 >= pageCount).accessibilityLabel(L("action.next"))
+                    }
+                }
+            }
+            .frame(maxHeight: wide ? .infinity : nil, alignment: .top)
+        }
+    }
+    @ViewBuilder
+    private func listTitle(count: Int) -> some View {
+        if let selectedBucket, let granularity = data.speedTimeline?.granularity {
+            HStack(spacing: 8) {
+                Text("\(TurnFormat.speedBucket(selectedBucket, granularity: granularity)) · \(LF("turns.count", count))").font(.headline)
+                Button(L("turns.show_all"), action: clearBucket).controlSize(.small)
+            }
+        } else {
+            DashboardRollingValue(text: LF("turns.count", count), value: Double(count),
+                                  range: isActive ? range : nil, style: .headline)
+        }
+    }
+    private var sortPicker: some View {
+        TurnListPicker(order: $order, search: Binding(get: { search }, set: updateSearch))
+    }
+    private func updateSearch(_ value: String) {
+        search = value
+        bucketRepresentative = nil
+        page = 0
+        selectedID = nil
+        chartSelection = nil
+    }
+    private func clearBucket() {
+        selectedBucketStart = nil
+        bucketRepresentative = nil
+        chartSelection = nil
+    }
+
+    private func clearChartSelection() {
+        if chartSelection == nil {
+            clearBucket()
+        } else {
+            chartSelection = nil
+        }
+    }
+
+    private func select(_ turn: AgentTurn, bucketStart: Date?) {
+        if let bucketStart {
+            if selectedBucket?.start == bucketStart {
+                clearBucket()
+                return
+            }
+            selectedBucketStart = bucketStart
+            chartSelection = nil
+            bucketRepresentative = turn
+            selectedID = turn.id
+            page = 0
+        } else {
+            chartSelection = chartSelection?.turn.id == turn.id ? nil : ChartSelection(reportID: ObjectIdentifier(data), turn: turn)
+        }
+    }
+}
+
+@MainActor private func turnRowColumns<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    HStack(spacing: 8) {
+        Group(subviews: content()) { cells in
+            cells[0].frame(maxWidth: .infinity, alignment: .leading)
+            cells[1].frame(width: 60, alignment: .trailing)
+            cells[2].frame(width: 58, alignment: .trailing)
+            cells[3].frame(width: 48, alignment: .trailing)
+        }
+    }.lineLimit(1).minimumScaleFactor(0.85)
+}
+
+private struct TurnRowLabel: View, Equatable {
+    let turn: AgentTurn
+    let subtitle: String?
+    let timeZone: TimeZone
+
+    var body: some View {
+        turnRowColumns {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 5) {
+                    BrandIcon(name: turn.client, kind: .tool)
+                    Text(turn.project).fontWeight(.medium).foregroundStyle(WorkspaceStyle.text).lineLimit(1).truncationMode(.middle)
+                    if let mode = turn.inferenceSpeed, mode.isFast {
+                        FastModeMark(helpText: mode.fastHelp)
+                    }
+                }
+                Text(subtitle ?? TurnFormat.timestamp(turn.start, timeZone: timeZone)).font(.caption2).foregroundStyle(WorkspaceStyle.subtext)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            Text((turn.durationEstimated ? "≈ " : "") + TurnFormat.clockDuration(turn.durationMs)).foregroundStyle(WorkspaceStyle.text)
+            Text(turn.reasoningTokens.map { compactTokens($0) } ?? "—").foregroundStyle(WorkspaceStyle.text)
+            Text((turn.durationEstimated ? "≈ " : "") + TurnFormat.number(turn.speed)).foregroundStyle(WorkspaceStyle.text)
+        }
+        .font(.callout).monospacedDigit()
+    }
+}
+
+private struct TurnSummary: View {
+    let data: TurnPresentation
+    let range: DashboardDateSpan
+    let isActive: Bool
+
+    var body: some View {
         HStack(alignment: .top, spacing: 18) {
             let speedText = data.averageSpeed.map { (data.containsEstimates ? "≈ " : "") + TurnFormat.number($0) } ?? "—"
             metric("turns.average_speed", speedText,
@@ -342,146 +530,6 @@ private struct TurnsContent: View {
         }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
     }
 
-    private func turnList(count: Int, visible: ArraySlice<AgentTurn>, selected: AgentTurn?,
-                          page: Int, pageCount: Int, wide: Bool, changePage: @escaping (Int) -> Void) -> some View {
-        WorkspacePanel {
-            VStack(spacing: 0) {
-                VStack(spacing: 12) {
-                    HStack(spacing: 8) {
-                        listTitle(count: count).frame(maxWidth: .infinity, alignment: .leading)
-                        sortPicker.fixedSize()
-                    }
-                    rowColumns {
-                        Text(L("turns.project")); Text(L("turns.duration")); Text(L("token.reasoning")); Text("tokens/s")
-                    }.font(.caption2).foregroundStyle(WorkspaceStyle.subtext).padding(.horizontal, 5)
-                    Divider()
-                }
-                VStack(spacing: 0) {
-                    if visible.isEmpty, !search.isEmpty {
-                        HStack {
-                            Text(L("turns.search_empty")).font(.callout).foregroundStyle(WorkspaceStyle.subtext)
-                            Spacer(minLength: 8)
-                            Button(L("turns.clear_search")) { updateSearch("") }.controlSize(.small)
-                        }.padding(.vertical, 18)
-                    }
-                    ForEach(visible) { turn in
-                        Button {
-                            chartTurnID = nil
-                            selectedID = turn.id
-                        } label: {
-                            rowColumns {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    HStack(spacing: 5) {
-                                        BrandIcon(name: turn.client, kind: .tool)
-                                        Text(turn.project).fontWeight(.medium).foregroundStyle(WorkspaceStyle.text).lineLimit(1).truncationMode(.middle)
-                                        if let mode = turn.inferenceSpeed, mode.isFast {
-                                            FastModeMark(helpText: mode.fastHelp)
-                                        }
-                                    }
-                                    let subtitle = data.matchingSubtitle(for: turn, search: search.trimmingCharacters(in: .whitespacesAndNewlines))
-                                        ?? TurnFormat.timestamp(turn.start)
-                                    Text(subtitle).font(.caption2).foregroundStyle(WorkspaceStyle.subtext)
-                                        .lineLimit(1).truncationMode(.middle)
-                                }
-                                Text((turn.durationEstimated ? "≈ " : "") + TurnFormat.clockDuration(turn.durationMs)).foregroundStyle(WorkspaceStyle.text)
-                                Text(turn.reasoningTokens.map { compactTokens($0) } ?? "—").foregroundStyle(WorkspaceStyle.text)
-                                Text((turn.durationEstimated ? "≈ " : "") + TurnFormat.number(turn.speed)).foregroundStyle(WorkspaceStyle.text)
-                            }
-                            .font(.callout).monospacedDigit().padding(.horizontal, 5)
-                            .frame(height: rowHeight)
-                            .contentShape(Rectangle())
-                            .background(selected?.id == turn.id ? WorkspaceStyle.selection.opacity(0.1) : .clear)
-                        }
-                        .buttonStyle(WorkspaceHoverStyle())
-                        .overlay(alignment: .bottom) { Divider().opacity(0.5).allowsHitTesting(false) }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityAddTraits(selected?.id == turn.id ? [.isSelected] : [])
-                    }
-                }
-                .frame(height: CGFloat(pageSize) * rowHeight, alignment: .top)
-                Spacer(minLength: 12)
-                if pageCount > 1 {
-                    HStack {
-                        Button { changePage(page - 1) } label: { Image(systemName: "chevron.left") }
-                            .disabled(page == 0).accessibilityLabel(L("action.previous"))
-                        Spacer()
-                        Text(LF("turns.page", page + 1, pageCount)).font(.caption).monospacedDigit()
-                            .contentTransition(reduceMotion ? .identity : .numericText())
-                            .animation(DashboardMotion.animation(DashboardMotion.pagination, reduceMotion: reduceMotion), value: page)
-                        Spacer()
-                        Button { changePage(page + 1) } label: { Image(systemName: "chevron.right") }
-                            .disabled(page + 1 >= pageCount).accessibilityLabel(L("action.next"))
-                    }
-                }
-            }
-            .frame(maxHeight: wide ? .infinity : nil, alignment: .top)
-        }
-    }
-    @ViewBuilder
-    private func listTitle(count: Int) -> some View {
-        if let selectedBucket, let granularity = data.speedTimeline?.granularity {
-            HStack(spacing: 8) {
-                Text("\(TurnFormat.speedBucket(selectedBucket, granularity: granularity)) · \(LF("turns.count", count))").font(.headline)
-                Button(L("turns.show_all"), action: clearBucket).controlSize(.small)
-            }
-        } else {
-            DashboardRollingValue(text: LF("turns.count", count), value: Double(count),
-                                  range: isActive ? range : nil, style: .headline)
-        }
-    }
-    private var sortPicker: some View {
-        TurnListPicker(order: $order, search: Binding(get: { search }, set: updateSearch))
-    }
-    private func updateSearch(_ value: String) {
-        search = value
-        page = 0
-        selectedID = nil
-        chartTurnID = nil
-    }
-    private func rowColumns<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        HStack(spacing: 8) {
-            Group(subviews: content()) { cells in
-                cells[0].frame(maxWidth: .infinity, alignment: .leading)
-                cells[1].frame(width: 60, alignment: .trailing)
-                cells[2].frame(width: 58, alignment: .trailing)
-                cells[3].frame(width: 48, alignment: .trailing)
-            }
-        }.lineLimit(1).minimumScaleFactor(0.85)
-    }
-    private func showPage(containing id: String?, in turns: [AgentTurn]) {
-        page = turns.firstIndex(where: { $0.id == id }).map { $0 / pageSize } ?? 0
-    }
-
-    private func clearBucket() {
-        selectedBucketStart = nil
-        chartTurnID = nil
-        showPage(containing: selectedID, in: sortedTurns)
-    }
-
-    private func clearChartSelection() {
-        if chartTurnID == nil {
-            clearBucket()
-        } else {
-            chartTurnID = nil
-        }
-    }
-
-    private func select(_ turn: AgentTurn, bucketStart: Date?) {
-        if let bucketStart {
-            if selectedBucket?.start == bucketStart {
-                clearBucket()
-                return
-            }
-            selectedBucketStart = bucketStart
-            chartTurnID = nil
-            let matches = sortedTurns
-            selectedID = matches.first { $0.id == turn.id }?.id
-                ?? matches.min { abs($0.speed - turn.speed) < abs($1.speed - turn.speed) }?.id
-            showPage(containing: selectedID, in: matches)
-        } else {
-            chartTurnID = chartTurnID == turn.id ? nil : turn.id
-        }
-    }
 }
 
 private struct TurnListPicker: View {

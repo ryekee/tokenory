@@ -1,5 +1,5 @@
 // [INPUT]: 接收用量存储、更新服务及系统登录项状态。
-// [OUTPUT]: 各项设置、卡片内的重算确认、采集和备份恢复反馈。
+// [OUTPUT]: 按当前分区读取目录或账本，在卡片内显示重算、采集和备份恢复反馈。
 // [POS]: 设置窗口入口；价格目录交给 PriceCatalogView 展示。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -79,6 +79,42 @@ private struct PriceReview {
     let usesSavedRates: Bool
 }
 
+struct CollectionPathCheck: Equatable, Sendable {
+    let draft: [String: [String]]
+    let saved: [String: [String]]
+    let defaults: [String: [String]]
+    let home: String
+
+    @concurrent func duplicateClient() async -> String? {
+        func identity(_ value: String) -> String {
+            let path = Self.expand(value, home: home)
+            guard path.hasPrefix("/") else { return path }
+            return URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+        }
+        func counts(_ paths: [String]) -> [String: Int] {
+            paths.reduce(into: [:]) { $0[identity($1), default: 0] += 1 }
+        }
+        for client in draft.keys.sorted() {
+            if Task.isCancelled { return nil }
+            let paths = draft[client, default: []]
+            let old = saved[client, default: []]
+            guard paths != old else { continue }
+            let oldCounts = counts(old)
+            let added = counts(paths).filter { $0.value > oldCounts[$0.key, default: 0] }
+            guard !added.isEmpty else { continue }
+            let builtIn = Set(defaults[client, default: []].map(identity))
+            if added.contains(where: { $0.value > 1 || builtIn.contains($0.key) }) { return client }
+        }
+        return nil
+    }
+
+    static func expand(_ path: String, home: String) -> String {
+        if path == "~" { return home }
+        if path.hasPrefix("~/") { return home + String(path.dropFirst()) }
+        return path
+    }
+}
+
 struct SettingsView: View {
     @Environment(UsageStore.self) private var store
     @Environment(\.colorScheme) private var scheme
@@ -88,12 +124,12 @@ struct SettingsView: View {
     @AppStorage("appLanguage") private var language = AppLanguage.system.rawValue
     @AppStorage(AppAppearance.defaultsKey) private var appearance = AppAppearance.system
     @State private var login = LoginItemService()
-    @ObservedObject private var updates = UpdateChecker.shared
     @State private var interval = 60
     @State private var scanPaths: [String: String] = [:]
     @State private var defaultScanPaths: [String: [String]] = [:]
     @State private var defaultPathsLoaded = false
     @State private var defaultPathsFailed = false
+    @State private var pathCheckResult: (input: CollectionPathCheck, conflict: String?)?
     @State private var collectionDraftInitialized = false
     @State private var selectedClient = "claude"
     @State private var pricingBusy = false
@@ -133,7 +169,7 @@ struct SettingsView: View {
                         case .sources: SourcesView(exportState: exportState, exportAllowed: !busy)
                         case .cloud: DeviceSyncSettings()
                         case .data: dataSettings
-                        case .about: aboutSettings
+                        case .about: AboutSettingsView()
                         }
                     }.padding(.horizontal, 24).padding(.bottom, 24)
                         .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: store.error != nil)
@@ -148,17 +184,19 @@ struct SettingsView: View {
             .disclosureGroupStyle(WorkspaceDisclosureStyle())
             .onChange(of: appearance) { _, value in value.apply() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                login.refresh()
+                if tab == .general { login.refresh() }
             }
             .onChange(of: interval) { _, _ in clearSavedCollectionStatus() }
             .onChange(of: scanPaths) { _, _ in clearSavedCollectionStatus() }
-            .task {
-                login.refresh()
-                await store.loadManagement()
-                initializeCollectionDraft()
-            }
             .task(id: tab) {
-                if tab == .collection && !defaultPathsLoaded { await loadDefaultScanPaths() }
+                switch tab {
+                case .general: login.refresh()
+                case .prices: await store.loadManagement(.prices)
+                case .collection:
+                    if !defaultPathsLoaded { await loadDefaultScanPaths() }
+                case .data: await store.loadManagement(.data)
+                case .sources, .hud, .cloud, .about: break
+                }
             }
             .alert(
                 L("data.restore_confirm_title"),
@@ -221,60 +259,6 @@ struct SettingsView: View {
         }
     }
 
-    private var aboutSettings: some View {
-        let frequencies = UpdateChecker.intervalHours.map { L("update.interval_\($0)") }
-        let pickerWidth = WorkspaceDropdownTrigger.fittingWidth(for: frequencies)
-        return VStack(alignment: .leading, spacing: 14) {
-            WorkspacePanel {
-                HStack(spacing: 14) {
-                    Image(nsImage: NSApp.applicationIconImage)
-                        .resizable().scaledToFit().frame(width: 56, height: 56)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Tokenory").font(.title2.weight(.semibold))
-                        Text(LF("update.current", updates.currentVersion)).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button(L("update.check")) { updates.check() }
-                        .settingsActionForeground().disabled(!updates.canCheckForUpdates)
-                }
-            }
-            WorkspacePanel {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Text(L("update.automatic"))
-                        Spacer()
-                        SettingsSwitch(label: L("update.automatic"), isOn: Binding(
-                            get: { updates.automaticallyChecksForUpdates },
-                            set: { updates.setAutomaticChecks($0) }
-                        ))
-                    }
-                    if updates.automaticallyChecksForUpdates {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Divider()
-                            HStack {
-                                Text(L("update.frequency"))
-                                Spacer()
-                                WorkspaceDropdown(
-                                    label: L("update.frequency"),
-                                    selection: Binding(get: { updates.checkIntervalHours }, set: { updates.setIntervalHours($0) }),
-                                    options: UpdateChecker.intervalHours, width: pickerWidth, title: { L("update.interval_\($0)") }
-                                )
-                            }
-                        }
-                        .transition(.opacity)
-                    }
-                    if let error = updates.startupError {
-                        WorkspaceErrorMessage(title: error) {}
-                            .transition(.opacity)
-                    }
-                }
-                .clipped()
-                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: updates.automaticallyChecksForUpdates)
-                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: updates.startupError != nil)
-            }
-        }
-    }
     private var priceSettings: some View {
         VStack(alignment: .leading, spacing: 14) {
             WorkspacePanel {
@@ -286,10 +270,7 @@ struct SettingsView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                                .frame(width: 16, height: 16)
-                                .opacity(pricingBusy && priceReview == nil ? 1 : 0)
-                                .accessibilityHidden(!(pricingBusy && priceReview == nil))
+                            SettingsProgressIndicator(active: pricingBusy && priceReview == nil)
                             Button(L("price.refresh"), action: refreshPricesAndPreview)
                                 .settingsActionForeground().disabled(busy || priceReview != nil)
                         }
@@ -319,9 +300,13 @@ struct SettingsView: View {
             WorkspacePanel {
                 VStack(alignment: .leading, spacing: 16) {
                     DisclosureGroup(L("price.rates"), isExpanded: $ratesExpanded) {
-                        PriceCatalogView(providers: store.priceProviders, usedModels: store.usedPriceModels)
+                        if let catalog = store.priceCatalog {
+                            PriceCatalogView(providers: catalog.providers, usedModels: catalog.usedModels)
+                        } else if store.error == nil {
+                            ProgressView(L("usage.loading")).controlSize(.small)
+                        }
                     }
-                    let missingModels = store.prices["missing"].array
+                    let missingModels = store.priceCatalog?.missing ?? []
                     if !missingModels.isEmpty {
                         Divider()
                         DisclosureGroup(LF("price.missing_models", missingModels.count)) {
@@ -357,10 +342,7 @@ struct SettingsView: View {
             HStack(spacing: 8) {
                 Spacer()
                 Button(L("action.cancel")) { priceReview = nil }.settingsActionForeground().disabled(pricingBusy)
-                ProgressView().controlSize(.small)
-                    .frame(width: 16, height: 16)
-                    .opacity(pricingBusy ? 1 : 0)
-                    .accessibilityHidden(!pricingBusy)
+                SettingsProgressIndicator(active: pricingBusy)
                 Button(L("price.apply")) { applyReprice(estimate) }
                     .buttonStyle(.borderedProminent).disabled(busy)
             }
@@ -368,6 +350,9 @@ struct SettingsView: View {
         .font(.callout)
     }
     private var collectionSettings: some View {
+        let check = pathCheck
+        let pathsValidated = check == nil || pathCheckResult?.input == check
+        let conflict = pathsValidated && check != nil ? pathCheckResult?.conflict : nil
         let intervals = [30, 60, 120]
         let intervalTitles = (intervals + [interval]).map { LF("settings.interval_seconds", $0) }
         return VStack(alignment: .leading, spacing: 14) {
@@ -402,40 +387,45 @@ struct SettingsView: View {
                                 label: L("field.tool"), selection: $selectedClient, options: clients.map(\.id), width: 156,
                                 title: { id in clients.first(where: { $0.id == id })?.name ?? clientName(id) },
                                 brand: { ($0, .tool) }
-                            ).disabled(clients.isEmpty)
+                            ).disabled(clients.isEmpty || !collectionDraftInitialized)
                         }
                         pathEditor(text: Binding(
                             get: { scanPaths[selectedClient] ?? "" },
                             set: { scanPaths[selectedClient] = $0 }
                         ))
                         Text(L("settings.paths_note")).font(.caption).foregroundStyle(.secondary)
-                        if let conflict = duplicateScanPathClient {
+                        if let conflict {
                             WorkspaceErrorMessage(title: LF("settings.duplicate_path", clientName(conflict))) {}
                                 .transition(.opacity)
                         }
                     }
-                    .disabled(collectionStatus?.isPending == true || !collectionDraftInitialized)
-                    collectionSaveControl
+                    .disabled(collectionStatus?.isPending == true)
+                    collectionSaveControl(pathsValid: pathsValidated && conflict == nil)
                 }
                 .clipped()
-                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: duplicateScanPathClient != nil)
+                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: conflict != nil)
                 .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: collectionStatus?.phase.stateKey ?? 0)
             }
         }
+        .task(id: check) {
+            guard let check else { pathCheckResult = nil; return }
+            let conflict = await check.duplicateClient()
+            if !Task.isCancelled { pathCheckResult = (check, conflict) }
+        }
     }
 
-    private var collectionSaveControl: some View {
+    private func collectionSaveControl(pathsValid: Bool) -> some View {
         Group {
             if case .failed(let detail)? = collectionStatus?.phase {
-                WorkspaceErrorMessage(title: L("settings.save_failed"), detail: detail) { collectionSaveButton }
+                WorkspaceErrorMessage(title: L("settings.save_failed"), detail: detail) { collectionSaveButton(pathsValid: pathsValid) }
                     .transition(.opacity)
             } else {
-                collectionSaveButton.frame(maxWidth: .infinity, alignment: .trailing)
+                collectionSaveButton(pathsValid: pathsValid).frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
     }
 
-    private var collectionSaveButton: some View {
+    private func collectionSaveButton(pathsValid: Bool) -> some View {
         Button(action: saveSettings) {
             ZStack {
                 // Keep the button width stable while the status changes.
@@ -466,7 +456,7 @@ struct SettingsView: View {
         .buttonStyle(.borderedProminent)
         .controlSize(.regular)
         .disabled(busy || collectionStatus?.isSucceeded == true || !hasCollectionEdits
-                  || !defaultPathsLoaded || duplicateScanPathClient != nil)
+                  || !defaultPathsLoaded || !pathsValid)
     }
     private func pathEditor(text: Binding<String>) -> some View {
         let defaults = defaultScanPaths[selectedClient] ?? []
@@ -495,6 +485,7 @@ struct SettingsView: View {
                 ProgressView().controlSize(.small).padding(8)
             }
             TextEditor(text: text)
+                .disabled(!collectionDraftInitialized)
                 .font(.system(size: 12, design: .monospaced))
                 .scrollContentBackground(.hidden)
                 .padding(8).frame(height: 70)
@@ -505,18 +496,20 @@ struct SettingsView: View {
 
     private func loadDefaultScanPaths() async {
         defaultPathsFailed = false
-        if store.settings == nil {
-            await store.loadManagement()
-            guard store.settings != nil else {
-                defaultPathsFailed = true
-                return
-            }
+        guard await store.loadManagement(.collection) else {
+            if Task.isCancelled { return }
+            defaultPathsFailed = true
+            return
         }
+        guard !Task.isCancelled else { return }
         initializeCollectionDraft()
         do {
-            defaultScanPaths = try await store.perform("defaultScanPaths").decode([String: [String]].self)
+            let paths = try await store.perform("defaultScanPaths").decode([String: [String]].self)
+            guard !Task.isCancelled else { return }
+            defaultScanPaths = paths
             defaultPathsLoaded = true
         } catch {
+            guard !Task.isCancelled else { return }
             defaultPathsLoaded = false
             defaultPathsFailed = true
         }
@@ -529,22 +522,10 @@ struct SettingsView: View {
         collectionDraftInitialized = true
     }
 
-    private func expandedScanPath(_ value: String, home: String) -> String {
-        if value == "~" { return home }
-        if value.hasPrefix("~/") { return home + String(value.dropFirst()) }
-        return value
-    }
-
-    private func scanPathIdentity(_ value: String, home: String) -> String {
-        let expanded = expandedScanPath(value, home: home)
-        guard expanded.hasPrefix("/") else { return expanded }
-        return URL(fileURLWithPath: expanded).standardizedFileURL.resolvingSymlinksInPath().path
-    }
-
     private func normalizedScanPaths(home: String) -> [String: [String]] {
         scanPaths.mapValues { text in
             text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                .map { expandedScanPath($0, home: home) }
+                .map { CollectionPathCheck.expand($0, home: home) }
         }.filter { !$0.value.isEmpty }
     }
 
@@ -553,24 +534,11 @@ struct SettingsView: View {
         return interval != settings.intervalSeconds || normalizedScanPaths(home: settings.homeDir) != settings.extraScanPaths
     }
 
-    private var duplicateScanPathClient: String? {
+    private var pathCheck: CollectionPathCheck? {
         guard let settings = store.settings, defaultPathsLoaded else { return nil }
-        for client in scanPaths.keys.sorted() {
-            let current = scanPaths[client, default: ""].split(separator: "\n")
-                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            let old = settings.extraScanPaths[client, default: []]
-            let counts: ([String]) -> [String: Int] = { paths in
-                paths.reduce(into: [:]) { result, path in
-                    result[scanPathIdentity(path, home: settings.homeDir), default: 0] += 1
-                }
-            }
-            let oldCounts = counts(old)
-            let defaults = Set((defaultScanPaths[client] ?? []).map { scanPathIdentity($0, home: settings.homeDir) })
-            for (path, count) in counts(current) where count > oldCounts[path, default: 0] {
-                if count > 1 || defaults.contains(path) { return client }
-            }
-        }
-        return nil
+        let draft = normalizedScanPaths(home: settings.homeDir)
+        guard draft != settings.extraScanPaths else { return nil }
+        return CollectionPathCheck(draft: draft, saved: settings.extraScanPaths, defaults: defaultScanPaths, home: settings.homeDir)
     }
     private var dataSettings: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -684,9 +652,9 @@ struct SettingsView: View {
                 var refreshError: Error?
                 do {
                     snapshotId = try await store.perform("refreshPrices").decode(RefreshedPrice.self).id
-                    await store.loadManagement(notifyOnFailure: false)
+                    await store.loadManagement(.prices, notifyOnFailure: false)
                 } catch {
-                    guard let savedId = store.prices["current"]["id"].string else { throw error }
+                    guard let savedId = store.priceCatalog?.snapshotID else { throw error }
                     snapshotId = savedId
                     refreshError = error
                 }
@@ -711,7 +679,7 @@ struct SettingsView: View {
             do {
                 _ = try await store.perform("repriceApply", payload: .object(["id": .string(p.id)]))
                 await store.refresh()
-                await store.loadManagement(notifyOnFailure: false)
+                await store.loadManagement(.prices, notifyOnFailure: false)
                 priceReview = nil
                 priceNotice = L("price.applied")
             } catch {
@@ -726,7 +694,7 @@ struct SettingsView: View {
         settings.extraScanPaths = normalizedScanPaths(home: settings.homeDir)
         runOperation(.saveCollection) {
             _ = try await store.perform("updateSettings", payload: try .encode(settings))
-            await store.loadManagement()
+            await store.loadManagement(.collection)
         }
     }
     private func backup() {
@@ -744,6 +712,68 @@ struct SettingsView: View {
             try await store.restore(from: file)
             importDraft = ImportDraft()
             priceReview = nil
+            collectionDraftInitialized = false
+            defaultPathsLoaded = false
+        }
+    }
+}
+
+private struct AboutSettingsView: View {
+    @ObservedObject private var updates = UpdateChecker.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let frequencies = UpdateChecker.intervalHours.map { L("update.interval_\($0)") }
+        let pickerWidth = WorkspaceDropdownTrigger.fittingWidth(for: frequencies)
+        return VStack(alignment: .leading, spacing: 14) {
+            WorkspacePanel {
+                HStack(spacing: 14) {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable().scaledToFit().frame(width: 56, height: 56)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Tokenory").font(.title2.weight(.semibold))
+                        Text(LF("update.current", updates.currentVersion)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(L("update.check")) { updates.check() }
+                        .settingsActionForeground().disabled(!updates.canCheckForUpdates)
+                }
+            }
+            WorkspacePanel {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Text(L("update.automatic"))
+                        Spacer()
+                        SettingsSwitch(label: L("update.automatic"), isOn: Binding(
+                            get: { updates.automaticallyChecksForUpdates },
+                            set: { updates.setAutomaticChecks($0) }
+                        ))
+                    }
+                    if updates.automaticallyChecksForUpdates {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Divider()
+                            HStack {
+                                Text(L("update.frequency"))
+                                Spacer()
+                                WorkspaceDropdown(
+                                    label: L("update.frequency"),
+                                    selection: Binding(get: { updates.checkIntervalHours }, set: { updates.setIntervalHours($0) }),
+                                    options: UpdateChecker.intervalHours, width: pickerWidth, title: { L("update.interval_\($0)") }
+                                )
+                            }
+                        }
+                        .transition(.opacity)
+                    }
+                    if let error = updates.startupError {
+                        WorkspaceErrorMessage(title: error) {}
+                            .transition(.opacity)
+                    }
+                }
+                .clipped()
+                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: updates.automaticallyChecksForUpdates)
+                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: updates.startupError != nil)
+            }
         }
     }
 }

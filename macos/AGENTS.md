@@ -3,7 +3,8 @@
 
 project.yml: XcodeGen 源配置；代理文档不进入应用资源。
 Tokenory/: SwiftUI 应用、状态、服务与资源。App/AppAppearance.swift 统一管理应用外观，所有窗口跟随同一偏好。
-Tokenory/App/TokenoryApp.swift: 接收跨日、时区变更和唤醒通知，在主线程触发用量刷新。
+Tokenory/App/TokenoryApp.swift: 接收跨日、时区变更和唤醒通知，在主线程触发用量刷新。关闭统计时保留窗口和视图状态；打开时恢复已有窗口。
+Tokenory/Support/Localization.swift: 复用语言资源包和系统日期格式，跟随所选语言及当前时区。
 TokenoryTests/: XCTest 原生测试。
 Tokenory.xcodeproj/: XcodeGen 生成项目，不直接编辑。
 

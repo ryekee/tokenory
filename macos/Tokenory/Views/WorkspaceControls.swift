@@ -1,5 +1,5 @@
 // [INPUT]: 接收导航项、选项、说明、错误信息和折叠内容。
-// [OUTPUT]: 统一总览卡片标题、下拉选择和搜索，以及设置、导航、悬停、折叠和错误反馈。
+// [OUTPUT]: 统一总览卡片标题、下拉选择和搜索，以及设置、导航、悬停、折叠和错误反馈。设置操作只在进行时创建进度指示器。
 // [POS]: 共享控件保持同一前缘。设置操作和下拉使用系统失焦颜色，保留原生交互反馈。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -352,6 +352,16 @@ struct WorkspaceHoverStyle: ButtonStyle {
                 .animation(DashboardMotion.animation(DashboardMotion.hover, reduceMotion: reduceMotion), value: hovered)
                 .animation(DashboardMotion.animation(DashboardMotion.press, reduceMotion: reduceMotion), value: configuration.isPressed)
                 .onHover { hovered = $0 }
+        }
+    }
+}
+
+/// Reserves the same width for a settings action while its activity indicator is idle.
+struct SettingsProgressIndicator: View {
+    let active: Bool
+    var body: some View {
+        Color.clear.frame(width: 16, height: 16).overlay {
+            if active { ProgressView().controlSize(.small) }
         }
     }
 }

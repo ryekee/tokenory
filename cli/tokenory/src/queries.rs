@@ -1,5 +1,5 @@
 // [INPUT]: Validated filters, the effective ledger view, and local Codex/Antigravity title indexes including Insiders.
-// [OUTPUT]: Effective usage, tool/model and subagent breakdowns, archived day totals, searchable conversations, and system-local hourly activity.
+// [OUTPUT]: Effective usage, paginated record rows, tool/model and subagent breakdowns, archived day totals, searchable conversations, and system-local hourly activity.
 // [POS]: Read-only aggregation boundary; never aggregate paginated details.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -300,6 +300,12 @@ pub struct Detail {
     #[serde(flatten)]
     pub record: UsageRecord,
 }
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailPage {
+    pub revision: i64,
+    pub details: Vec<Detail>,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
@@ -550,17 +556,9 @@ pub(crate) fn overview_with_claude_paths(
     Ok(report)
 }
 
-fn usage_report(db: &mut Database, f: &Filter, overview_home: Option<&Path>) -> Result<Report> {
-    let include_overview_fields = overview_home.is_some();
-    f.validate()?;
-    let tx = db.connection.transaction()?;
-    let summary = tx.query_row(
-        &format!("SELECT {SUMMARY_SQL} FROM effective_usage{WHERE_SQL}"),
-        params_from_iter(f.sql_parameters()),
-        |r| read_summary(r, 0),
-    )?;
+fn detail_rows(connection: &Connection, f: &Filter) -> Result<Vec<Detail>> {
     let rows = {
-        let mut stmt=tx.prepare(&format!("SELECT source,batch_id,body FROM effective_usage{WHERE_SQL} ORDER BY date DESC,client,source,batch_id,item_key LIMIT ?11 OFFSET ?12"))?;
+        let mut stmt=connection.prepare(&format!("SELECT source,batch_id,body FROM effective_usage{WHERE_SQL} ORDER BY date DESC,client,source,batch_id,item_key LIMIT ?11 OFFSET ?12"))?;
         let limit = f.limit.unwrap_or(200);
         let params = f.sql_parameters().into_iter().chain([&limit as &dyn ToSql, &f.offset]);
         let rows = stmt
@@ -577,7 +575,7 @@ fn usage_report(db: &mut Database, f: &Filter, overview_home: Option<&Path>) -> 
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows
     };
-    let details = rows
+    rows
         .into_iter()
         .map(|(source, batch_id, body)| {
             Ok(Detail {
@@ -586,7 +584,28 @@ fn usage_report(db: &mut Database, f: &Filter, overview_home: Option<&Path>) -> 
                 record: serde_json::from_str(&body)?,
             })
         })
-        .collect::<Result<_>>()?;
+        .collect()
+}
+
+pub fn detail_page(db: &mut Database, f: &Filter) -> Result<DetailPage> {
+    f.validate()?;
+    let tx = db.connection.transaction()?;
+    let revision = revision(&tx)?;
+    let details = detail_rows(&tx, f)?;
+    tx.commit()?;
+    Ok(DetailPage { revision, details })
+}
+
+fn usage_report(db: &mut Database, f: &Filter, overview_home: Option<&Path>) -> Result<Report> {
+    let include_overview_fields = overview_home.is_some();
+    f.validate()?;
+    let tx = db.connection.transaction()?;
+    let summary = tx.query_row(
+        &format!("SELECT {SUMMARY_SQL} FROM effective_usage{WHERE_SQL}"),
+        params_from_iter(f.sql_parameters()),
+        |r| read_summary(r, 0),
+    )?;
+    let details = detail_rows(&tx, f)?;
     let antigravity_subagents = overview_home
         .map(|home| crate::antigravity_subagents::reports(&tx, f, home))
         .transpose()?

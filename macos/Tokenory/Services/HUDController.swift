@@ -1,6 +1,6 @@
 // [INPUT]: HUD preferences, shared usage store, live display/Dock metrics, and drag gestures.
 // [OUTPUT]: Nonactivating panel with edge docking, Dock/menu-bar avoidance, and a pin captured when pointer following stops.
-// [POS]: App lifecycle owner; a HUD never changes the app's Dock activation policy.
+// [POS]: Main-run-loop panel and motion owner; a HUD never changes the app's Dock activation policy.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import CoreText
@@ -720,9 +720,8 @@ final class HUDController {
         lastFrameUptime = ProcessInfo.processInfo.systemUptime
         guard motionTimer == nil else { return }
         let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.stepMotionFrame()
-            }
+            // The timer below is installed exclusively on the main run loop.
+            MainActor.assumeIsolated { self?.stepMotionFrame() }
         }
         RunLoop.main.add(timer, forMode: .common)
         motionTimer = timer

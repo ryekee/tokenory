@@ -1,6 +1,6 @@
 use chrono::TimeZone;
 use serde_json::json;
-use tokenory::{db::{put_record, Database}, queries::{activity, conversations, overview, report, ConversationId, ConversationQuery, Filter}, usage::UsageRecord};
+use tokenory::{db::{advance_revision, put_record, Database}, queries::{activity, conversations, detail_page, overview, report, ConversationId, ConversationQuery, Filter}, usage::UsageRecord};
 
 #[test]
 fn conversation_selection_is_client_scoped_and_precedes_pagination() {
@@ -36,6 +36,15 @@ fn conversation_selection_is_client_scoped_and_precedes_pagination() {
     assert_eq!(scoped.summary.record_count, 2);
     assert_eq!(scoped.summary.tokens, 30);
     assert_eq!(scoped.details[0].record.key, "first");
+    let page = detail_page(&mut db, &filters).unwrap();
+    assert_eq!(page.revision, scoped.revision);
+    assert_eq!(serde_json::to_value(page.details).unwrap(), serde_json::to_value(scoped.details).unwrap());
+    let first_page = Filter { offset: 0, ..filters.clone() };
+    let first_page = detail_page(&mut db, &first_page).unwrap();
+    assert_eq!(first_page.details[0].record.key, "latest");
+    advance_revision(&db.connection).unwrap();
+    assert!(detail_page(&mut db, &filters).unwrap().revision > page.revision);
+    assert!(detail_page(&mut db, &Filter { limit: Some(0), ..filters.clone() }).is_err());
 
     let lookup = |filter, search: &str| serde_json::to_value(conversations(&db, root.path(), ConversationQuery {
         filter, search: search.into(),

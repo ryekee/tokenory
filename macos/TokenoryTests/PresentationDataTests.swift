@@ -283,6 +283,18 @@ final class PresentationDataTests: XCTestCase {
         XCTAssertEqual(largest.digit(at: 1), 4.5)
     }
 
+    func testDashboardReadoutsOnlyAnimateChangedValuesAcrossActiveDateRanges() {
+        let first = DashboardDateSpan(from: "2026-11-17", to: "2026-11-17")
+        let second = DashboardDateSpan(from: "2026-11-18", to: "2026-11-18")
+        typealias Reading = DashboardRollingValue.Reading
+        let old = Reading(text: "99", value: 99, range: first)
+        XCTAssertTrue(Reading(text: "100", value: 100, range: second).animates(from: old))
+        XCTAssertFalse(Reading(text: "100", value: 100, range: first).animates(from: old))
+        XCTAssertFalse(Reading(text: "100", value: 100, range: nil).animates(from: old))
+        XCTAssertFalse(Reading(text: "—", value: nil, range: second).animates(from: old))
+        XCTAssertFalse(Reading(text: "99", value: 99.1, range: second).animates(from: old))
+    }
+
     func testDashboardCounterCarriesCentsAndBorrowsAcrossDigitWidths() throws {
         let cents = try XCTUnwrap(DashboardOdometer(from: "$9.99", to: "$10.00"))
         XCTAssertEqual(cents.startText, "$09.99")
@@ -423,6 +435,36 @@ final class PresentationDataTests: XCTestCase {
         XCTAssertNotEqual(trend.points[0].costSegment, trend.points[2].costSegment)
         XCTAssertNotEqual(trend.points[2].costSegment, trend.points[3].costSegment)
     }
+    func testSettingsPathValidationHandlesAliasesAndExistingDuplicates() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = root.appending(path: "logs")
+        let link = root.appending(path: "alias")
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let check = CollectionPathCheck(draft: ["codex": ["~/alias"]], saved: [:],
+                                        defaults: ["codex": [target.path]], home: root.path)
+        let conflict = await check.duplicateClient()
+        XCTAssertEqual(conflict, "codex")
+        let old = ["codex": [target.path, link.path]]
+        let retained = CollectionPathCheck(draft: old.merging(["claude": ["~/other"]]) { $1 },
+                                           saved: old, defaults: [:], home: root.path)
+        let unchanged = await retained.duplicateClient()
+        XCTAssertNil(unchanged)
+    }
+
+    func testPriceSettingsCanReadSnapshotOnlyCatalogs() async throws {
+        let entry: JSONValue = .object(["provider": .string("openai"), "model": .string("a"), "rates": .object([:]),
+                                        "allowFast": .bool(false), "explicitFree": .bool(false)])
+        let current: JSONValue = .object(["id": .string("s1"), "snapshot": .object(["entries": .array([entry])])])
+        let old = try await PriceCatalogPresentation.prepare(.object(["current": current]))
+        XCTAssertEqual(old.snapshotID, "s1")
+        XCTAssertEqual(old.providers.first?.groups.first?.id, "a")
+        let empty = try await PriceCatalogPresentation.prepare(.object(["current": current, "catalog": .array([])]))
+        XCTAssertTrue(empty.providers.isEmpty)
+    }
+
     func testPriceGroupingIncludesProviderTiersAndSchedules() {
         let base: [String: Double?] = ["input_cost_per_token": 0.000001, "output_cost_per_token": 0.000005]
         let entries = [

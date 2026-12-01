@@ -1,8 +1,9 @@
 // [INPUT]: Multi-agent completed main-turn analytics and support capabilities from the Rust worker.
-// [OUTPUT]: Validated turns, searchable projects, titles and IDs, whole-range summaries and speed distributions with bucket-aligned outliers.
+// [OUTPUT]: Validated turns, searchable projects, titles and IDs, whole-range summaries and speed distributions with bucket-aligned outliers; groups chronological turns once per occupied calendar interval and shares time-ordered list storage.
 // [POS]: Turn analytics presentation boundary; independent of priced usage pagination.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
+import Observation
 
 struct TurnQuery: Codable, Hashable, Sendable {
     var from: String?
@@ -107,7 +108,7 @@ struct AgentTurn: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-enum TurnSort: String, CaseIterable {
+enum TurnSort: String, CaseIterable, Sendable {
     case duration, newest, oldest, speed, reasoning
     var title: String { L("turns.sort." + rawValue) }
 }
@@ -190,7 +191,6 @@ struct TurnSpeedTimeline: Sendable {
     let domain: ClosedRange<Date>?
     let buckets: [TurnSpeedBucket]
     let maxSpeed: Double
-    private let bucketsByCalendarStart: [Date: TurnSpeedBucket]
     private let visiblePoints: [AgentTurn]
     private let outlierCenters: [AgentTurn.ID: Date]
 
@@ -211,21 +211,30 @@ struct TurnSpeedTimeline: Sendable {
         let end = to.flatMap { calendar.date(byAdding: .day, value: 1, to: $0) }
             ?? points.last.flatMap { calendar.dateInterval(of: component, for: $0.start)?.end }
         guard let start, let end, start < end else {
-            domain = nil; buckets = []; bucketsByCalendarStart = [:]; visiblePoints = []; outlierCenters = [:]; maxSpeed = 0
+            domain = nil; buckets = []; visiblePoints = []; outlierCenters = [:]; maxSpeed = 0
             return
         }
 
         domain = start...end
-        let included = points.filter { $0.start >= start && $0.start < end }
-        let groups = Dictionary(grouping: included) { calendar.dateInterval(of: component, for: $0.start) }
-        let mapped = groups.compactMap { interval, rows -> (Date, TurnSpeedBucket)? in
-            guard let interval else { return nil }
+        // Turns already follow (startMs, id). Resolve the calendar boundary once per
+        // occupied interval, including the clipped first/last week and DST transitions.
+        var buckets: [TurnSpeedBucket] = []
+        var index = points.firstIndex { $0.start >= start } ?? points.endIndex
+        var maximum = 0.0
+        while index < points.endIndex, points[index].start < end {
+            guard let interval = calendar.dateInterval(of: component, for: points[index].start) else {
+                index += 1
+                continue
+            }
+            let first = index
             let clipped = max(start, interval.start)..<min(end, interval.end)
-            return (interval.start, TurnSpeedBucket(interval: clipped, turns: rows))
+            repeat {
+                maximum = max(maximum, points[index].speed)
+                index += 1
+            } while index < points.endIndex && points[index].start < clipped.upperBound
+            buckets.append(TurnSpeedBucket(interval: clipped, turns: Array(points[first..<index])))
         }
-        let buckets = mapped.map(\.1).sorted { $0.start < $1.start }
         self.buckets = buckets
-        bucketsByCalendarStart = Dictionary(uniqueKeysWithValues: mapped)
         var centers: [AgentTurn.ID: Date] = [:]
         for bucket in buckets {
             for turn in bucket.distribution?.outliers ?? [] { centers[turn.id] = bucket.center }
@@ -234,13 +243,17 @@ struct TurnSpeedTimeline: Sendable {
         // Buckets are chronological. Within each bucket, sparse turns are chronological
         // and all outliers share a single plotted time.
         visiblePoints = buckets.flatMap(\.visiblePoints)
-        maxSpeed = included.lazy.map(\.speed).max() ?? 0
+        maxSpeed = maximum
     }
 
     func bucket(at date: Date) -> TurnSpeedBucket? {
-        guard let start = calendar.dateInterval(of: granularity.component, for: date)?.start,
-              let bucket = bucketsByCalendarStart[start], bucket.interval.contains(date) else { return nil }
-        return bucket
+        var low = buckets.startIndex, high = buckets.endIndex
+        while low < high {
+            let middle = (low + high) / 2
+            if buckets[middle].end <= date { low = middle + 1 } else { high = middle }
+        }
+        guard low < buckets.endIndex, buckets[low].interval.contains(date) else { return nil }
+        return buckets[low]
     }
 
     func plotTime(for turn: AgentTurn) -> Date { outlierCenters[turn.id] ?? turn.start }
@@ -259,7 +272,7 @@ struct TurnSpeedTimeline: Sendable {
     }
 }
 
-struct TurnPresentation: Sendable {
+final class TurnPresentation: Sendable {
     private let conversationTitles: [String: [String: String]]
     let revision: Int64
     let models: [String]
@@ -279,23 +292,35 @@ struct TurnPresentation: Sendable {
         conversationTitles = report.conversationTitles ?? [:]
         clients = report.clients
         capabilities = report.capabilities
-        containsEstimates = report.turns.contains { $0.durationEstimated }
         revision = report.revision
         models = report.models
         let points = report.turns.sorted { ($0.startMs, $0.id) < ($1.startMs, $1.id) }
         self.points = points
         speedTimeline = query.map { TurnSpeedTimeline(chronologicalPoints: points, query: $0) }
-        let seconds = points.reduce(0.0) { $0 + Double($1.durationMs) / 1000 }
-        let generated = points.reduce(0.0) { $0 + Double($1.generatedTokens) }
+        var seconds = 0.0, generated = 0.0, waitSeconds = 0.0
+        var reasoning = 0.0, knownGenerated = 0.0
+        var waitCount = 0, reasoningCount = 0
+        var estimates = false
+        for turn in points {
+            seconds += Double(turn.durationMs) / 1000
+            generated += Double(turn.generatedTokens)
+            estimates = estimates || turn.durationEstimated
+            if let wait = turn.ttftMs {
+                waitSeconds += Double(wait) / 1000
+                waitCount += 1
+            }
+            if let amount = turn.reasoningTokens {
+                reasoning += Double(amount)
+                knownGenerated += Double(turn.generatedTokens)
+                reasoningCount += 1
+            }
+        }
+        containsEstimates = estimates
         averageSpeed = seconds > 0 ? generated / seconds : nil
-        let waits = points.compactMap(\.ttftMs)
-        ttftCoverage = waits.count
-        averageTTFTSeconds = waits.isEmpty ? nil : waits.reduce(0.0) { $0 + Double($1) / 1000 } / Double(waits.count)
-        let known = points.filter { $0.reasoningTokens != nil }
-        reasoningCoverage = known.count
-        let reasoning = known.reduce(0.0) { $0 + Double($1.reasoningTokens!) }
-        let knownGenerated = known.reduce(0.0) { $0 + Double($1.generatedTokens) }
-        averageReasoning = known.isEmpty ? nil : reasoning / Double(known.count)
+        ttftCoverage = waitCount
+        averageTTFTSeconds = waitCount > 0 ? waitSeconds / Double(waitCount) : nil
+        reasoningCoverage = reasoningCount
+        averageReasoning = reasoningCount > 0 ? reasoning / Double(reasoningCount) : nil
         reasoningShare = knownGenerated > 0 ? reasoning / knownGenerated : nil
     }
 
@@ -315,16 +340,26 @@ struct TurnPresentation: Sendable {
         return turn.id.localizedCaseInsensitiveContains(search) ? turn.id : nil
     }
 
-    func sorted(by order: TurnSort, in bucket: TurnSpeedBucket? = nil, search: String = "") -> [AgentTurn] {
+    func sorted(by order: TurnSort, in bucket: TurnSpeedBucket? = nil, search: String = "") -> TurnListRows {
         let source = bucket?.turns ?? points
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let points = query.isEmpty ? source : source.filter { matches($0, search: query) }
+        let points: [AgentTurn]
+        if query.isEmpty {
+            points = source
+        } else {
+            var matching: [AgentTurn] = []
+            for (index, turn) in source.enumerated() {
+                if index.isMultiple(of: 128), Task.isCancelled { return TurnListRows() }
+                if matches(turn, search: query) { matching.append(turn) }
+            }
+            points = matching
+        }
         switch order {
-        case .oldest: return points
-        case .newest: return points.reversed()
-        case .duration: return points.sorted { ($0.durationMs, $0.startMs, $0.id) > ($1.durationMs, $1.startMs, $1.id) }
-        case .speed: return points.sorted { ($0.speed, $0.startMs, $0.id) < ($1.speed, $1.startMs, $1.id) }
-        case .reasoning: return points.sorted { ($0.reasoningTokens ?? -1, $0.startMs, $0.id) > ($1.reasoningTokens ?? -1, $1.startMs, $1.id) }
+        case .oldest: return TurnListRows(points)
+        case .newest: return TurnListRows(points, newestFirst: true)
+        case .duration: return TurnListRows(points.sorted { ($0.durationMs, $0.startMs, $0.id) > ($1.durationMs, $1.startMs, $1.id) })
+        case .speed: return TurnListRows(points.sorted { ($0.speed, $0.startMs, $0.id) < ($1.speed, $1.startMs, $1.id) })
+        case .reasoning: return TurnListRows(points.sorted { ($0.reasoningTokens ?? -1, $0.startMs, $0.id) > ($1.reasoningTokens ?? -1, $1.startMs, $1.id) })
         }
     }
 
@@ -343,13 +378,88 @@ struct TurnPresentation: Sendable {
     }
 }
 
+/// Pagination reads a handful of rows. Chronological orders share the report's array
+/// and translate indices instead of copying every turn just to reverse the list.
+struct TurnListRows: RandomAccessCollection, Sendable {
+    private let turns: [AgentTurn]
+    private let newestFirst: Bool
+
+    init(_ turns: [AgentTurn] = [], newestFirst: Bool = false) {
+        self.turns = turns
+        self.newestFirst = newestFirst
+    }
+    var startIndex: Int { 0 }
+    var endIndex: Int { turns.count }
+    subscript(index: Int) -> AgentTurn { turns[newestFirst ? turns.count - 1 - index : index] }
+}
+
+/// Only the active list result is retained. Browsing by date uses the original
+/// storage immediately. Text matching and metric sorting run away from AppKit.
+@MainActor @Observable
+final class TurnListOrdering {
+    struct Selection: Equatable, Sendable {
+        let data: TurnPresentation
+        let order: TurnSort
+        let bucketStart: Date?
+        let search: String
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.data === rhs.data && lhs.order == rhs.order
+                && lhs.bucketStart == rhs.bucketStart && lhs.search == rhs.search
+        }
+
+        fileprivate var immediate: Bool {
+            (order == .newest || order == .oldest) && search.isEmpty
+        }
+
+        fileprivate func rows() -> TurnListRows {
+            let bucket = bucketStart.flatMap { data.speedTimeline?.bucket(at: $0) }
+            return data.sorted(by: order, in: bucket, search: search)
+        }
+
+        @concurrent fileprivate func prepareRows() async -> TurnListRows {
+            rows()
+        }
+    }
+
+    private var completed: (selection: Selection, rows: TurnListRows)?
+
+    func rows(for selection: Selection) -> TurnListRows? {
+        if selection.immediate { return selection.rows() }
+        return completed?.selection == selection ? completed?.rows : nil
+    }
+
+    func previousRows(for selection: Selection) -> TurnListRows {
+        if let completed, completed.selection.data === selection.data,
+           completed.selection.bucketStart == selection.bucketStart {
+            return completed.rows
+        }
+        return Selection(data: selection.data, order: .newest, bucketStart: selection.bucketStart, search: "").rows()
+    }
+
+    func discardPreviousReport(_ data: TurnPresentation) {
+        if let completed, completed.selection.data !== data { self.completed = nil }
+    }
+
+    func prepare(_ selection: Selection) async {
+        guard !Task.isCancelled else { return }
+        if selection.immediate {
+            completed = nil
+            return
+        }
+        guard completed?.selection != selection else { return }
+        let rows = await selection.prepareRows()
+        if !Task.isCancelled { completed = (selection, rows) }
+    }
+}
+
 enum TurnFormat {
     static func number(_ value: Double?) -> String {
         value?.formatted(.number.precision(.fractionLength(1)).locale(Localization.locale)) ?? "—"
     }
-    static func timestamp(_ date: Date) -> String {
+    static func timestamp(_ date: Date, timeZone: TimeZone = .autoupdatingCurrent) -> String {
         date.formatted(Date.FormatStyle(locale: Localization.locale, calendar: Localization.reportingCalendar,
-                                        timeZone: Localization.reportingCalendar.timeZone).month(.twoDigits).day(.twoDigits).hour().minute())
+                                        timeZone: timeZone).month(.twoDigits).day(.twoDigits).hour().minute())
     }
     static func speedBucket(_ bucket: TurnSpeedBucket, granularity: TurnSpeedGranularity) -> String {
         let calendar = Localization.reportingCalendar

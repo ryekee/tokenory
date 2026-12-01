@@ -1,5 +1,5 @@
 // [INPUT]: 已显示的日期范围、格式化读数及其数值。
-// [OUTPUT]: 大号读数静止与滚动时共用随包分发的等宽字体；与 HUD 共享进位轨迹的读数过渡；为面板图形提供范围切换曲线。
+// [OUTPUT]: 静止读数使用单个文本；切换日期时临时按共享进位轨迹绘制数字、跨单位淡入；为面板图形提供范围切换曲线。
 // [POS]: 统计窗口短时、静音的日期过渡。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -257,118 +257,125 @@ struct DashboardRollingValue: View {
     var themed = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private struct Glyph: Identifiable {
-        enum ID: Hashable { case digit(Int), grouping(Int), literal(Character, Int) }
-        let id: ID
-        let char: Character
-    }
+    struct Reading: Equatable {
+        let text: String
+        let value: Double?
+        let range: DashboardDateSpan?
 
-    private static func drumDigit(_ character: Character) -> Int? {
-        guard let ascii = character.asciiValue, (48...57).contains(ascii) else { return nil }
-        return Int(ascii - 48)
-    }
-
-    private var glyphs: [Glyph] {
-        let integer = text.prefix { $0 != "." }
-        var place = integer.compactMap(Self.drumDigit).count
-        var seen: [Character: Int] = [:]
-        var groupingSeen: Set<Int> = []
-        return text.map { ch in
-            if Self.drumDigit(ch) != nil {
-                place -= 1
-                return Glyph(id: .digit(place), char: ch)
-            }
-            if ch == ",", place > 0, groupingSeen.insert(place).inserted {
-                return Glyph(id: .grouping(place), char: ch)
-            }
-            let count = seen[ch, default: 0]
-            seen[ch] = count + 1
-            return Glyph(id: .literal(ch, count), char: ch)
+        func animates(from old: Self) -> Bool {
+            guard let range, let oldRange = old.range, range != oldRange,
+                  let value, let oldValue = old.value else { return false }
+            return value != oldValue && text != old.text
         }
     }
+
+    private struct Change: Identifiable {
+        let id = UUID()
+        let previous: String
+        let target: Reading
+        let odometer: DashboardOdometer?
+    }
+
+    @State private var change: Change?
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
-            ForEach(glyphs) { glyph in
-                if let digit = Self.drumDigit(glyph.char), !reduceMotion {
-                    DigitDrum(digit: digit, reading: value, range: range)
-                } else {
-                    Text(verbatim: String(glyph.char))
-                        .contentTransition(.opacity)
+        let reading = Reading(text: text, value: value, range: range)
+        let active = !reduceMotion && change?.target == reading ? change : nil
+        Text(verbatim: text)
+            .opacity(active == nil ? 1 : 0)
+            .overlay(alignment: .leading) {
+                if let active {
+                    RollingTransition(change: active) {
+                        if change?.id == active.id { change = nil }
+                    }
+                    .id(active.id)
+                    .allowsHitTesting(false)
                 }
             }
-        }
-        .font(style.font)
-        .monospacedDigit()
-        .foregroundColor(themed ? (secondary ? WorkspaceStyle.subtext : WorkspaceStyle.text) : nil)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: text))
+            .font(style.font)
+            .monospacedDigit()
+            .foregroundColor(themed ? (secondary ? WorkspaceStyle.subtext : WorkspaceStyle.text) : nil)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: text))
+            .onChange(of: reading) { old, new in
+                guard !reduceMotion, new.animates(from: old) else { change = nil; return }
+                change = Change(previous: old.text, target: new,
+                                odometer: DashboardOdometer(from: old.text, to: new.text))
+            }
+            .onChange(of: reduceMotion) { _, enabled in
+                if enabled { change = nil }
+            }
+            .onDisappear { change = nil }
     }
 
-    private struct DigitDrum: View {
-        let digit: Int
-        let reading: Double?
-        let range: DashboardDateSpan?
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-        @State private var position: Double
+    private struct RollingTransition: View {
+        let change: Change
+        let completed: () -> Void
+        @State private var progress = 0.0
 
-        init(digit: Int, reading: Double?, range: DashboardDateSpan?) {
-            self.digit = digit
-            self.reading = reading
-            self.range = range
-            _position = State(initialValue: Double(digit))
+        var body: some View {
+            Face(change: change, progress: progress)
+                .onAppear {
+                    let duration = change.odometer == nil ? DashboardMotion.loadDuration : DashboardMotion.growDuration
+                    withAnimation(.linear(duration: duration), completionCriteria: .removed) {
+                        progress = 1
+                    } completion: {
+                        completed()
+                    }
+                }
         }
+    }
 
-        private struct Reading: Equatable {
-            let digit: Int
-            let value: Double?
-            let range: DashboardDateSpan?
+    private struct Face: View, Animatable {
+        let change: Change
+        nonisolated var progress: Double
+        nonisolated var animatableData: Double {
+            get { progress }
+            set { progress = newValue }
         }
 
         var body: some View {
-            // The invisible glyph sets both width and baseline in the caller's font.
-            Text("0").hidden()
-                .overlay {
-                    Color.clear.modifier(DrumFaceModifier(position: position))
-                }
-                .clipped()
-                .onChange(of: Reading(digit: digit, value: reading, range: range)) { old, new in
-                    guard !reduceMotion,
-                          let newRange = new.range, let oldRange = old.range, newRange != oldRange,
-                          let oldValue = old.value, let newValue = new.value, oldValue != newValue else {
-                        position = Double(new.digit)
-                        return
+            if let odometer = change.odometer {
+                // Jump close to the target only after the original reading fades.
+                let leadIn: Double = odometer.rollStart == odometer.start ? 0 : 0.24
+                let fade = leadIn == 0 ? 1 : min(1, progress / leadIn)
+                let t = max(0, (progress - leadIn) / (1 - leadIn))
+                let count = odometer.position(at: 1 - pow(1 - t, 3))
+                ZStack(alignment: .leading) {
+                    if fade < 1 { Text(verbatim: change.previous).opacity(1 - fade) }
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        ForEach(odometer.columns.indices, id: \.self) { index in
+                            switch odometer.columns[index] {
+                            case .literal(let character):
+                                Text(verbatim: String(character))
+                            case .wheel(let place):
+                                wheel(count.digit(at: place))
+                            }
+                        }
                     }
-                    let end = Int(position.rounded())
-                    let forward = ((new.digit - end) % 10 + 10) % 10
-                    let distance = newValue >= oldValue ? forward : (forward == 0 ? 0 : forward - 10)
-                    withAnimation(DashboardMotion.grow) {
-                        position += Double(distance)
-                    }
+                    .opacity(fade)
                 }
-                .onChange(of: reduceMotion) { _, enabled in
-                    if enabled { position = Double(digit) }
+            } else {
+                ZStack(alignment: .leading) {
+                    Text(verbatim: change.previous).opacity(1 - progress)
+                    Text(verbatim: change.target.text).opacity(progress)
                 }
+            }
         }
 
-        private struct DrumFaceModifier: ViewModifier, Animatable {
-            nonisolated var position: Double
-            nonisolated var animatableData: Double {
-                get { position }
-                set { position = newValue }
-            }
-
-            func body(content: Content) -> some View {
+        private func wheel(_ position: Double) -> some View {
+            let digit = Int(position)
+            let fraction = position - Double(digit)
+            return Text("0").hidden().overlay {
                 GeometryReader { box in
-                    let index = Int(floor(position))
-                    let offset = CGFloat(position - Double(index))
                     VStack(spacing: 0) {
-                        Text(verbatim: String((index % 10 + 10) % 10)).frame(height: box.size.height)
-                        Text(verbatim: String(((index + 1) % 10 + 10) % 10)).frame(height: box.size.height)
+                        Text(verbatim: String(digit)).frame(height: box.size.height)
+                        Text(verbatim: String((digit + 1) % 10)).frame(height: box.size.height)
                     }
-                    .offset(y: -offset * box.size.height)
+                    .offset(y: -fraction * box.size.height)
                 }
             }
+            .clipped()
         }
     }
 }

@@ -24,6 +24,8 @@ queries.rs: 当日用量支持时间戳半开区间，按设备本地午夜查�
 usage.rs: 定义用量记录和 token 分类。
 
 
+设置页的 prices 请求只传输非空费率和展示字段。普通 prices 请求保留完整快照与历史。明细 detailPage 在同一数据库快照中读取页记录与账本版本。
+
 price_catalog.rs: 合并全量离线目录、价格缓存和当前规则；只供费率展示。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

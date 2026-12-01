@@ -1,6 +1,6 @@
 // [INPUT]: 接收统计报告、筛选状态和记录详情。
 // [OUTPUT]: 统计窗口按当前设备范围加载报告，明细只显示完整本机结果，失败时提供重试。
-// [POS]: 主工作区入口；宽窗口并排检查明细，窄窗口使用详情面板。
+// [POS]: 主工作区入口；宽窗口并排检查明细，窄窗口使用详情面板；展开后读取价格快照。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 
@@ -20,7 +20,6 @@ struct DashboardView: View {
     @AppStorage("overviewLocalOnly") private var overviewLocalOnly = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var selectedRecordID: UsageDetail.ID?
     @State private var datePickerDraft: DateRangeDraft?
     @State private var visited: Set<DashboardSection> = [.overview]
     @State private var progress: ReportProgress?
@@ -105,7 +104,9 @@ struct DashboardView: View {
                         VStack(spacing: 0) {
                             UsageFiltersView(showsSource: true)
                                 .padding(.horizontal, 22).padding(.vertical, 14)
-                            usageReport { records($0) }
+                            usageReport { report in
+                                RecordWorkspace(report: report, isActive: section == .details, openDatePicker: openDatePicker)
+                            }
                         }
                         .opacity(section == .details ? 1 : 0)
                         .allowsHitTesting(section == .details)
@@ -162,16 +163,10 @@ struct DashboardView: View {
         .onChange(of: section, initial: true) { _, next in
             store.recordsAreActive = next == .details
             visited.insert(next)
-            if next != .details { selectedRecordID = nil }
             if next == .details, store.reportIsProvisional { refreshSelection(store.reportSelection) }
         }
         .onChange(of: overviewLocalOnly) { _, localOnly in
             if localOnly, section == .overview, store.reportIsProvisional { refreshSelection(store.reportSelection) }
-        }
-        .onChange(of: store.reportFilter) { _, _ in
-            if let id = selectedRecordID, store.report?.details.contains(where: { $0.id == id }) != true {
-                selectedRecordID = nil
-            }
         }
         .onChange(of: dashboardSelection) { _, selection in
             if let selection { refreshSelection(selection) }
@@ -181,48 +176,6 @@ struct DashboardView: View {
     private func refreshSelection(_ selection: UsageFilter) {
         let allowsProvisional = section == .overview && !overviewLocalOnly
         Task { await store.refreshSelection(selection, allowsProvisional: allowsProvisional) }
-    }
-
-    private func records(_ report: UsageReport) -> some View {
-        GeometryReader { geometry in
-            let wide = geometry.size.width >= 936
-            let selected = report.details.first { $0.id == selectedRecordID }
-            HStack(spacing: 16) {
-                RecordsView(
-                    report: report,
-                    isActive: section == .details,
-                    selectedID: selected?.id,
-                    compactColumns: wide && selected != nil,
-                    openDetail: { detail in
-                        let next = wide && selectedRecordID == detail.id ? nil : detail.id
-                        if wide {
-                            DashboardMotion.withAnimation(DashboardMotion.panel, reduceMotion: reduceMotion) {
-                                selectedRecordID = next
-                            }
-                        } else {
-                            selectedRecordID = next
-                        }
-                    },
-                    openDatePicker: openDatePicker
-                )
-                if wide, let selected {
-                    RecordDetailContent(detail: selected, closeInspector: {
-                        DashboardMotion.withAnimation(DashboardMotion.panel, reduceMotion: reduceMotion) {
-                            selectedRecordID = nil
-                        }
-                    })
-                        .frame(width: min(352, geometry.size.width - 632))
-                        .frame(maxHeight: .infinity, alignment: .top)
-                        .background(WorkspaceStyle.surface(scheme), in: RoundedRectangle(cornerRadius: WorkspaceStyle.panelRadius))
-                        .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
-                }
-            }
-            .clipped()
-            .sheet(item: Binding(get: { wide ? nil : selected }, set: { if $0 == nil && !wide { selectedRecordID = nil } })) { detail in
-                RecordDetailSheet(detail: detail)
-            }
-        }
-        .padding(.horizontal, 22).padding(.bottom, 22)
     }
 
     private func openDatePicker() {
@@ -342,6 +295,66 @@ private struct OverviewLoadingPlaceholder: View {
     }
 }
 
+private struct RecordWorkspace: View {
+    let report: UsageReport
+    let isActive: Bool
+    let openDatePicker: () -> Void
+    @Environment(UsageStore.self) private var store
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var selectedRecordID: UsageDetail.ID?
+
+    var body: some View {
+        GeometryReader { geometry in
+            let wide = geometry.size.width >= 936
+            let selected = selectedRecordID.flatMap { id in report.details.first { $0.id == id } }
+            HStack(spacing: 16) {
+                RecordsView(
+                    report: report,
+                    isActive: isActive,
+                    selectedID: selected?.id,
+                    compactColumns: wide && selected != nil,
+                    openDetail: { detail in
+                        let next = wide && selectedRecordID == detail.id ? nil : detail.id
+                        if wide && (selected == nil || next == nil) {
+                            DashboardMotion.withAnimation(DashboardMotion.panel, reduceMotion: reduceMotion) {
+                                selectedRecordID = next
+                            }
+                        } else {
+                            selectedRecordID = next
+                        }
+                    },
+                    openDatePicker: openDatePicker
+                )
+                if wide, let selected {
+                    RecordDetailContent(detail: selected, closeInspector: {
+                        DashboardMotion.withAnimation(DashboardMotion.panel, reduceMotion: reduceMotion) {
+                            selectedRecordID = nil
+                        }
+                    })
+                        .frame(width: min(352, geometry.size.width - 632))
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .background(WorkspaceStyle.surface(scheme), in: RoundedRectangle(cornerRadius: WorkspaceStyle.panelRadius))
+                        .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                }
+            }
+            .clipped()
+            .sheet(item: Binding(get: { wide ? nil : selected }, set: { if $0 == nil && !wide { selectedRecordID = nil } })) { detail in
+                RecordDetailSheet(detail: detail)
+            }
+        }
+        .padding(.horizontal, 22).padding(.bottom, 22)
+        .onChange(of: isActive) { _, active in
+            if !active { selectedRecordID = nil }
+        }
+        .onChange(of: store.reportFilter) { _, _ in
+            if let id = selectedRecordID, store.report?.details.contains(where: { $0.id == id }) != true {
+                selectedRecordID = nil
+            }
+        }
+    }
+}
+
 private struct RecordDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
     let detail: UsageDetail
@@ -356,11 +369,8 @@ private struct RecordDetailSheet: View {
 }
 
 private struct RecordDetailContent: View {
-    @Environment(UsageStore.self) private var store
     let detail: UsageDetail
     var closeInspector: (() -> Void)? = nil
-    @State private var price = ""
-    @State private var snapshotError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -412,13 +422,9 @@ private struct RecordDetailContent: View {
                         row(L("field.date_basis"), detail.timezone ?? L("value.unknown_timezone"))
                     }
                     if let basis = detail.costBasis { DisclosureGroup(L("cost.calculation")) { Text(basis).font(.caption).textSelection(.enabled).foregroundStyle(.secondary) } }
-                    if !price.isEmpty {
-                        DisclosureGroup(L("price.snapshot")) {
-                            ScrollView { Text(price).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
-                                .frame(maxHeight: 180)
-                        }
-                    } else if let snapshotError {
-                        WorkspaceErrorMessage(title: L("record.snapshot_failed"), detail: snapshotError) {}
+                    if let snapshotID = detail.priceSnapshotId {
+                        RecordPriceSnapshot(id: snapshotID)
+                            .id(snapshotID)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -427,19 +433,6 @@ private struct RecordDetailContent: View {
         .padding(closeInspector == nil ? 24 : 16)
         .disclosureGroupStyle(WorkspaceDisclosureStyle())
         .id(detail.id)
-        .task(id: detail.priceSnapshotId) {
-            price = ""
-            snapshotError = nil
-            guard let id = detail.priceSnapshotId else { return }
-            do {
-                let value = try await store.perform("priceSnapshot", payload: .object(["id": .string(id)]))
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                if !Task.isCancelled { price = String(decoding: try encoder.encode(value), as: UTF8.self) }
-            } catch {
-                if !Task.isCancelled { snapshotError = error.localizedDescription }
-            }
-        }
     }
 
     private var toolLabel: some View {
@@ -459,5 +452,45 @@ private struct RecordDetailContent: View {
             Text(title).foregroundStyle(.secondary)
             Text(value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+private struct RecordPriceSnapshot: View {
+    let id: String
+    @Environment(UsageStore.self) private var store
+    @State private var expanded = false
+    @State private var price: String?
+    @State private var error: String?
+
+    var body: some View {
+        DisclosureGroup(L("price.snapshot"), isExpanded: $expanded) {
+            if let price {
+                ScrollView { Text(price).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
+                    .frame(maxHeight: 180)
+            } else if let error {
+                WorkspaceErrorMessage(title: L("record.snapshot_failed"), detail: error) {}
+            } else {
+                ProgressView().controlSize(.small).accessibilityLabel(L("usage.loading"))
+            }
+        }
+        .task(id: expanded) {
+            guard expanded, price == nil else { return }
+            error = nil
+            do {
+                let value = try await store.perform("priceSnapshot", payload: .object(["id": .string(id)]))
+                let formatted = try await Self.format(value)
+                try Task.checkCancellation()
+                price = formatted
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    nonisolated private static func format(_ value: JSONValue) async throws -> String {
+        try Task.checkCancellation()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return String(decoding: try encoder.encode(value), as: UTF8.self)
     }
 }
