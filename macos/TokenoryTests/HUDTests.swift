@@ -369,11 +369,11 @@ final class HUDTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = HUDPreferences(defaults: defaults)
         let store = UsageStore()
-        func report(_ tokens: Int64, cost: Double) -> UsageReport {
+        func report(_ tokens: Int64, cost: Double) -> LiveUsage {
             let summary = UsageSummary(tokens: tokens, tokenBreakdown: TokenBreakdown(input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),
                                        knownEstimatedCostUsd: cost, unpricedTokens: 0, costStatus: "complete",
                                        recordCount: 1, activeDays: 1, partialDays: nil, requests: 1)
-            return UsageReport(revision: 0, summary: summary, daily: [], clients: [], providers: [], models: [], details: [], hourly: nil)
+            return LiveUsage(revision: 0, summary: summary, clients: [])
         }
         store.today = report(100, cost: 1)
         preferences.enabled = true
@@ -560,11 +560,11 @@ final class HUDTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = HUDPreferences(defaults: defaults)
         let store = UsageStore()
-        func report(_ tokens: Int64) -> UsageReport {
+        func report(_ tokens: Int64) -> LiveUsage {
             let summary = UsageSummary(tokens: tokens, tokenBreakdown: TokenBreakdown(input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),
                                        knownEstimatedCostUsd: 1, unpricedTokens: 0, costStatus: "complete",
                                        recordCount: 1, activeDays: 1, partialDays: nil, requests: 1)
-            return UsageReport(revision: 0, summary: summary, daily: [], clients: [], providers: [], models: [], details: [], hourly: nil)
+            return LiveUsage(revision: 0, summary: summary, clients: [])
         }
         store.today = report(100)
         let animator = HUDAnimator()

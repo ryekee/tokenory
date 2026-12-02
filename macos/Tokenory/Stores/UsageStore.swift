@@ -50,7 +50,7 @@ final class UsageStore {
     var localDeviceName: String { cloud.localName }
     func deviceName(_ id: String) -> String { cloud.name(id) }
     let dataDirectory: URL
-    var today: UsageReport?
+    var today: LiveUsage?
     private(set) var todayUsageError: String?
     var todayTurns: TurnPresentation?
     var todaySpeedError: String?
@@ -553,7 +553,7 @@ final class UsageStore {
     }
     private func loadToday(window: LocalUsageDay, generation: Int) async {
         let previous = failure
-        async let usage = engine.request("overview", payload: .encode(UsageFilter(from: window.day, to: window.day, timestampFromMs: window.startMs, timestampToMs: window.endMs)), as: UsageReport.self)
+        async let usage = engine.request("liveUsage", payload: .encode(UsageFilter(from: window.day, to: window.day, timestampFromMs: window.startMs, timestampToMs: window.endMs)), as: LiveUsage.self)
         async let turns = engine.request("turnAnalytics", payload: .encode(TurnQuery(from: window.day, to: window.day, timestampFromMs: window.startMs, timestampToMs: window.endMs)), as: TurnReport.self)
         do {
             let data = try await usage

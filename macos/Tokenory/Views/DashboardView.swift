@@ -33,6 +33,9 @@ struct DashboardView: View {
         guard section == .overview, case .remote = overviewScope else { return nil }
         return store.filter
     }
+    private var visibleRemoteProjectionFilter: UsageFilter? {
+        store.dashboardIsVisible ? remoteProjectionFilter : nil
+    }
     private var allowsOverviewPreview: Bool { overviewScope == .all && store.combinedOverview != nil }
     private var hasVisibleReport: Bool {
         displayReport(allowConversation: section == .details,
@@ -81,11 +84,12 @@ struct DashboardView: View {
                 }
             } catch { /* A new loading state replaced this timer. */ }
         }
-        .task(id: remoteProjectionFilter) {
-            guard let filter = remoteProjectionFilter else { return }
+        .task(id: visibleRemoteProjectionFilter) {
+            guard let filter = visibleRemoteProjectionFilter, case .remote(let id) = overviewScope,
+                  store.cloud.remote(for: filter)[id] == nil else { return }
             let year = UsageStore.reportingYear(ending: .now)
             await store.cloud.select(filter, from: year.from, to: year.to, whileCurrent: {
-                !Task.isCancelled && remoteProjectionFilter == filter
+                !Task.isCancelled && visibleRemoteProjectionFilter == filter
             })
         }
         .onChange(of: section, initial: true) { _, next in

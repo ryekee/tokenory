@@ -1,5 +1,5 @@
 // [INPUT]: Isolated device preferences, additive snapshot fields and a CloudKit-shaped atomic storage fake.
-// [OUTPUT]: Device sync lifecycle, named source selection, per-device reports and catalogs, and device-scope layout stability.
+// [OUTPUT]: Device sync lifecycle, per-device reports and catalogs, and dashboard layout and visibility behavior.
 import AppKit
 import Foundation
 import SwiftUI
@@ -396,6 +396,42 @@ final class DeviceCloudSyncTests: XCTestCase {
         store.refresh()
         try await waitForStore { !store.busy && store.sources.count == 1 }
         XCTAssertEqual(store.resolvedScope(miniScope), .all)
+    }
+
+    func testHiddenDashboardDefersRemoteDateSelectionUntilShown() async throws {
+        let transport = FakeDeviceCloud(), (local, peer) = devices(transport)
+        try await local.enable()
+        try await peer.enable()
+        try await peer.publish(JSONEncoder().encode(snapshot(tokens: 40)), revision: 40)
+        let localSnapshot = snapshot(tokens: 100)
+        let cloud = DeviceSyncStore(service: local) { localSnapshot }
+        cloud.refresh()
+        try await waitForStore { !cloud.busy && cloud.sources.count == 1 }
+
+        let suite = "Tokenory.RemoteWindow.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(OverviewDeviceScope.remote(peer.deviceID).rawValue, forKey: "overviewDeviceScope")
+        let directory = FileManager.default.temporaryDirectory.appending(path: suite)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = UsageStore(directory: directory, cloud: cloud)
+        let first = UsageFilter(from: "2026-11-22", to: "2026-11-22")
+        let next = UsageFilter(from: "2026-11-23", to: "2026-11-23")
+        store.filter = first
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 820, height: 560),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentViewController = NSHostingController(rootView: DashboardView().environment(store).defaultAppStorage(defaults))
+        window.orderBack(nil)
+        try await waitForStore { cloud.remote(for: first)[peer.deviceID] != nil }
+
+        store.dashboardIsVisible = false
+        store.filter = next
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertNil(cloud.remote(for: next)[peer.deviceID])
+        store.dashboardIsVisible = true
+        try await waitForStore { cloud.remote(for: next)[peer.deviceID]?.summary.tokens == 40 }
     }
 
     func testSingleRemoteReportAndCalendarRemainAvailableWhenLocalExportFails() async throws {

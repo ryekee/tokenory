@@ -565,9 +565,9 @@ final class UsageStoreTests: XCTestCase {
             elif op == 'activity':
                 (root / 'activity-retried').touch()
                 response['result'] = dict(revision=1, daily=[], modelDays=[], **{'from':payload['from'], 'to':payload['to']})
-            elif op == 'overview' and 'timestampFromMs' in payload and (root / 'fail-today').exists():
+            elif op == 'liveUsage' and (root / 'fail-today').exists():
                 response['error'] = dict(code='timeout', message='Today timed out')
-            elif op == 'overview':
+            elif op in ('overview', 'liveUsage'):
                 summary = dict(tokens=0, tokenBreakdown=dict(input=0, output=0, cacheRead=0, cacheWrite=0, reasoning=0),
                                unpricedTokens=0, costStatus='unknown', recordCount=0, activeDays=0)
                 response['result'] = dict(revision=1, summary=summary, daily=[], clients=[], providers=[], models=[], details=[])
@@ -672,7 +672,7 @@ final class UsageStoreTests: XCTestCase {
             request = json.loads(line)
             op, payload = request['operation'], request['payload']
             response = dict(version=1, id=request['id'])
-            if op == 'overview':
+            if op in ('overview', 'liveUsage'):
                 tokens = 100 if restored.exists() else 200
                 summary = dict(tokens=tokens, tokenBreakdown=dict(input=tokens, output=0, cacheRead=0, cacheWrite=0, reasoning=0),
                                unpricedTokens=tokens, costStatus='unknown', recordCount=1, activeDays=1)
@@ -732,12 +732,12 @@ final class UsageStoreTests: XCTestCase {
         def reply(r):
             p = r['payload']; op = r['operation']; day = p.get('from')
             old = day == '2026-11-14' and p.get('to') == day
-            if old and op in ('overview', 'turnAnalytics'):
+            if old and op in ('liveUsage', 'turnAnalytics'):
                 (root / 'waiting').touch()
                 while not (root / 'release').exists(): time.sleep(.01)
             tokens = 100 if old else 200
             summary = dict(tokens=tokens, tokenBreakdown=dict(input=0,output=tokens,cacheRead=0,cacheWrite=0,reasoning=0), knownEstimatedCostUsd=0, unpricedTokens=0, costStatus='priced',recordCount=1,activeDays=1)
-            if op == 'overview':
+            if op in ('overview', 'liveUsage'):
                 result = dict(revision=1,summary=summary,daily=[],clients=[],providers=[],models=[],details=[])
             elif op == 'activity':
                 result = dict(revision=1,from_=p.get('from'),to=p.get('to'),daily=[],modelDays=[])

@@ -127,6 +127,11 @@ struct UsageDetail: Decodable, Identifiable, Sendable {
         return InferenceSpeed(speed: speed, source: source)
     }
 }
+struct LiveUsage: Decodable, Sendable {
+    let revision: Int64
+    let summary: UsageSummary
+    let clients: [UsageGroup]
+}
 struct UsageReport: Decodable, Sendable {
     let revision: Int64; let summary: UsageSummary; let daily: [UsageGroup]; let clients: [UsageGroup]; let providers: [UsageGroup]; let models: [UsageGroup]; var details: [UsageDetail]
     let hourly: HourlyUsage?
