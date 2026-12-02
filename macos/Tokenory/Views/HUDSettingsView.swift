@@ -6,6 +6,8 @@ import SwiftUI
 
 struct HUDSettingsView: View {
     @State private var preferences = HUDPreferences.shared
+    @Namespace private var placementIndicator
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             WorkspacePanel {
@@ -41,7 +43,8 @@ struct HUDSettingsView: View {
                                         let placement = HUDPlacement.allCases[row * 3 + column]
                                         HUDPlacementButton(
                                             label: placement.label,
-                                            selected: preferences.matchedPlacement == placement
+                                            selected: preferences.matchedPlacement == placement,
+                                            namespace: placementIndicator
                                         ) {
                                             preferences.placement = placement
                                         }
@@ -49,6 +52,7 @@ struct HUDSettingsView: View {
                                 }
                             }
                         }
+                        .animation(DashboardMotion.animation(DashboardMotion.tab, reduceMotion: reduceMotion), value: preferences.matchedPlacement)
                     }
                 }
             }
@@ -60,27 +64,30 @@ struct HUDSettingsView: View {
 private struct HUDPlacementButton: View {
     let label: String
     let selected: Bool
+    let namespace: Namespace.ID
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Text(label).frame(width: 96, height: 28)
         }
-        .buttonStyle(HUDPlacementButtonStyle(selected: selected))
+        .buttonStyle(HUDPlacementButtonStyle(selected: selected, namespace: namespace))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
 private struct HUDPlacementButtonStyle: ButtonStyle {
     let selected: Bool
+    let namespace: Namespace.ID
 
     func makeBody(configuration: Configuration) -> some View {
-        StyledButton(configuration: configuration, selected: selected)
+        StyledButton(configuration: configuration, selected: selected, namespace: namespace)
     }
 
     private struct StyledButton: View {
         let configuration: Configuration
         let selected: Bool
+        let namespace: Namespace.ID
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @State private var hovered = false
 
@@ -93,13 +100,20 @@ private struct HUDPlacementButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .background(fill, in: RoundedRectangle(cornerRadius: 6))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6)
-                        .strokeBorder(selected ? WorkspaceStyle.selection : .clear, lineWidth: 1.5)
+                .background {
+                    if !selected {
+                        RoundedRectangle(cornerRadius: 6).fill(fill)
+                    } else {
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(fill)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 6)
+                                    .strokeBorder(WorkspaceStyle.selection, lineWidth: 1.5)
+                            }
+                            .matchedGeometryEffect(id: "hud-placement", in: namespace)
+                    }
                 }
                 .contentShape(RoundedRectangle(cornerRadius: 6))
-                .animation(DashboardMotion.animation(DashboardMotion.state, reduceMotion: reduceMotion), value: selected)
                 .animation(DashboardMotion.animation(DashboardMotion.hover, reduceMotion: reduceMotion), value: hovered)
                 .animation(DashboardMotion.animation(DashboardMotion.press, reduceMotion: reduceMotion), value: configuration.isPressed)
                 .onHover { hovered = $0 }
@@ -146,7 +160,7 @@ struct HUDAudioControls: View {
                             .transition(.opacity)
                     }
                 }
-                .transition(.opacity)
+                .transition(DashboardMotion.inlineRevealTransition(reduceMotion: reduceMotion))
             }
         }
         .clipped()

@@ -34,7 +34,7 @@ struct DeviceSyncSettings: View {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(alignment: .top, spacing: 16) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(L("settings.cloud")).font(.callout)
+                            Text(L("settings.cloud")).font(.callout.weight(.semibold))
                             Text(L("cloud.scope"))
                                 .font(.callout).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -59,7 +59,7 @@ struct DeviceSyncSettings: View {
                                     .settingsActionForeground().disabled(sync.busy || sync.managing)
                             }
                         }
-                        .transition(.opacity)
+                        .transition(DashboardMotion.inlineRevealTransition(reduceMotion: reduceMotion))
                     }
                     if sync.pausing {
                         Text(L("cloud.pausing")).font(.callout).foregroundStyle(.secondary)
@@ -84,6 +84,7 @@ struct DeviceSyncSettings: View {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(alignment: .top, spacing: 16) {
                         VStack(alignment: .leading, spacing: 6) {
+                            Text(L("cloud.storage")).font(.callout.weight(.semibold))
                             Text(L("cloud.pauseNote"))
                                 .font(.callout).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)

@@ -1,5 +1,5 @@
 // [INPUT]: Local session work time within the selected date and filters.
-// [OUTPUT]: A fixed-slot insight with a tool distribution and a scrollable legend when the full list exceeds the available height.
+// [OUTPUT]: A fixed-slot insight with a tool distribution and up to three compact legend rows with hover details for remaining tools.
 // [POS]: One card inside the overview insights grid.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -56,16 +56,20 @@ struct AgentWorkTimeView: View {
             .frame(height: 6)
             .accessibilityHidden(true)
 
-            ViewThatFits(in: .vertical) {
-                legend.fixedSize(horizontal: false, vertical: true)
-                ScrollView { legend }
-            }
+            legend
         }
     }
 
     private var legend: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(report.tools) { tool in
+        let visibleTools = report.tools.count <= 3 ? report.tools : Array(report.tools.prefix(2))
+        let remainingTools = report.tools.count <= 3 ? [] : Array(report.tools.dropFirst(2))
+        let remainingMs = remainingTools.reduce(Int64(0)) { $0 + $1.workMs }
+        let remainingSummary = remainingTools
+            .map { "\(clientName($0.id)) \(AgentWorkReport.duration($0.workMs))" }
+            .joined(separator: " · ")
+
+        return VStack(alignment: .leading, spacing: 4) {
+            ForEach(visibleTools) { tool in
                 HStack(spacing: 4) {
                     Circle().fill(WorkspaceStyle.toolColor(tool.id)).frame(width: 6, height: 6)
                     Text(clientName(tool.id)).lineLimit(1)
@@ -75,6 +79,19 @@ struct AgentWorkTimeView: View {
                 .font(.caption)
                 .foregroundStyle(WorkspaceStyle.subtext)
                 .insightReading(clientName(tool.id), AgentWorkReport.duration(tool.workMs))
+                .accessibilityElement(children: .combine)
+            }
+            if !remainingTools.isEmpty {
+                let title = LF("work.more_tools", remainingTools.count)
+                HStack(spacing: 4) {
+                    Circle().fill(WorkspaceStyle.subtext.opacity(0.45)).frame(width: 6, height: 6)
+                    Text(title).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(AgentWorkReport.duration(remainingMs)).monospacedDigit().fixedSize()
+                }
+                .font(.caption)
+                .foregroundStyle(WorkspaceStyle.subtext)
+                .insightReading(title, remainingSummary)
                 .accessibilityElement(children: .combine)
             }
         }

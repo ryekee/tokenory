@@ -171,28 +171,37 @@ struct SettingsView: View {
                 Spacer()
             }.frame(width: 212).workspaceColumnBackground(.sidebar)
             VStack(alignment: .leading, spacing: 0) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        ErrorBanner()
-                            .transition(.opacity)
-                        switch tab {
-                        case .general:
-                            generalSettings
-                            AboutSettingsView()
-                        case .hud: HUDSettingsView()
-                        case .prices: priceSettings
-                        case .collection:
-                            SourcesView(exportState: exportState, exportAllowed: !busy, loadOnEntry: loadCollectionPage) {
-                                collectionSettings
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Color.clear.frame(height: 0).id("settings-top")
+                            ErrorBanner()
+                                .transition(.opacity)
+                            Group {
+                                switch tab {
+                                case .general:
+                                    generalSettings
+                                    AboutSettingsView()
+                                case .hud: HUDSettingsView()
+                                case .prices: priceSettings
+                                case .collection:
+                                    SourcesView(exportState: exportState, exportAllowed: !busy, loadOnEntry: loadCollectionPage) {
+                                        collectionSettings
+                                    }
+                                case .data:
+                                    DeviceSyncSettings()
+                                    dataSettings
+                                }
                             }
-                        case .data:
-                            DeviceSyncSettings()
-                            dataSettings
-                        }
-                    }.padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 24)
-                        .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: store.error != nil)
+                            .transition(.opacity)
+                        }.padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 24)
+                            .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: store.error != nil)
+                            .animation(DashboardMotion.animation(DashboardMotion.load, reduceMotion: reduceMotion), value: tab)
+                    }
+                    .onChange(of: tab) { _, _ in
+                        scroll.scrollTo("settings-top", anchor: .top)
+                    }
                 }
-                .id(tab)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .workspaceColumnBackground(.detail)
@@ -255,7 +264,7 @@ struct SettingsView: View {
                 HStack {
                     Text(L("currency.title"))
                     Spacer()
-                    Text(L("currency.usd")).foregroundStyle(.secondary).frame(width: 180, alignment: .trailing)
+                    Text(L("currency.usd")).foregroundStyle(.secondary)
                 }
                 Divider()
                 HStack {
@@ -270,7 +279,7 @@ struct SettingsView: View {
                         Button(L("settings.open_login")) { SMAppService.openSystemSettingsLoginItems() }
                             .settingsActionForeground()
                     }
-                    .transition(.opacity)
+                    .transition(DashboardMotion.inlineRevealTransition(reduceMotion: reduceMotion))
                 }
             }
             .clipped()
@@ -283,7 +292,8 @@ struct SettingsView: View {
             WorkspacePanel {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(alignment: .top, spacing: 20) {
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(L("price.automatic")).font(.callout.weight(.semibold))
                             Text(L("price.explanation")).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -299,7 +309,7 @@ struct SettingsView: View {
                             Divider()
                             priceReviewContent(priceReview)
                         }
-                        .transition(.opacity)
+                        .transition(DashboardMotion.inlineRevealTransition(reduceMotion: reduceMotion))
                     }
                     if let priceFailure {
                         WorkspaceErrorMessage(title: priceFailure.title, detail: priceFailure.detail) {}
@@ -576,6 +586,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .top, spacing: 20) {
                         VStack(alignment: .leading, spacing: 6) {
+                            Text(L("data.backups")).font(.callout.weight(.semibold))
                             Text(L("data.backup_note")).font(.callout).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -597,8 +608,9 @@ struct SettingsView: View {
                 .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: ledgerStatus?.phase.stateKey ?? 0)
             }
             WorkspacePanel {
-                HStack(spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 6) {
+                        Text(L("data.location")).font(.callout.weight(.semibold))
                         Text(store.dataDirectory.path).font(.callout).foregroundStyle(.secondary)
                             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }
@@ -786,7 +798,7 @@ private struct AboutSettingsView: View {
                                 )
                             }
                         }
-                        .transition(.opacity)
+                        .transition(DashboardMotion.inlineRevealTransition(reduceMotion: reduceMotion))
                     }
                     if let error = updates.startupError {
                         WorkspaceErrorMessage(title: error) {}

@@ -72,9 +72,11 @@ enum OverviewQueryState<Value> {
             WorkspacePanel(surface: WorkspaceStyle.warningSurface) {
                 VStack(alignment: .leading, spacing: 12) {
                     InsightTileTitle(title: title, symbol: symbol)
-                    Text(message).font(.callout).lineLimit(4).help(message)
+                    Text(message).font(.callout).lineLimit(4).help(message).textSelection(.enabled)
                     Button(L("action.retry"), action: retry)
-                        .buttonStyle(WorkspaceHoverStyle()).foregroundStyle(WorkspaceStyle.selection)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .foregroundStyle(WorkspaceStyle.selection)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }

@@ -7,6 +7,7 @@ import SwiftUI
 struct DashboardFilterButton: View {
     @Environment(UsageStore.self) private var store
     @State private var showing = false
+    let sectionKey: String
     let isSpeed: Bool
     let deviceScope: Binding<OverviewDeviceScope>?
 
@@ -31,6 +32,7 @@ struct DashboardFilterButton: View {
         .accessibilityIdentifier("dashboard-filters")
         .accessibilityLabel(L("filter.title"))
         .accessibilityValue(String(filterCount))
+        .onChange(of: sectionKey) { _, _ in showing = false }
         .popover(isPresented: $showing, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 12) {
                 if isSpeed {

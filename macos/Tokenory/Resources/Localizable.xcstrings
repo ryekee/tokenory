@@ -443,6 +443,23 @@
         }
       }
     },
+    "work.more_tools": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+%lld more"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其余 %lld 个"
+          }
+        }
+      }
+    },
     "insight.revision_changed": {
       "extractionState": "manual",
       "localizations": {

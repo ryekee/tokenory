@@ -21,6 +21,7 @@ struct DashboardView: View {
         UserDefaults.standard.bool(forKey: "overviewLocalOnly") ? .local : .all
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @SceneStorage("dashboard.sidebarWidth") private var sidebarWidth: Double = 200
+    private var clampedSidebarWidth: Double { min(240, max(145, sidebarWidth)) }
     @State private var datePickerDraft: DateRangeDraft?
     @State private var visited: Set<DashboardSection> = [.overview]
     @State private var progress: ReportProgress?
@@ -57,9 +58,10 @@ struct DashboardView: View {
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-                .frame(width: sidebarWidth)
+                .frame(width: clampedSidebarWidth)
                 .workspaceColumnBackground(.sidebar)
-                .overlay(alignment: .trailing) { SidebarResizeHandle(width: $sidebarWidth) }
+                .overlay(alignment: .trailing) { SidebarResizeHandle(width: $sidebarWidth).offset(x: 4) }
+                .zIndex(1)
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .workspaceColumnBackground(.detail)
@@ -152,12 +154,14 @@ struct DashboardView: View {
                     }
                 }
                 .opacity(section == .overview ? 1 : 0)
+                .offset(y: section == .overview || reduceMotion ? 0 : 4)
                 .allowsHitTesting(section == .overview)
                 .disabled(section != .overview)
                 .accessibilityHidden(section != .overview)
                 if section == .turns || visited.contains(.turns) {
                     TurnsView(isActive: section == .turns, openDatePicker: openDatePicker)
                         .opacity(section == .turns ? 1 : 0)
+                        .offset(y: section == .turns || reduceMotion ? 0 : 4)
                         .allowsHitTesting(section == .turns)
                         .disabled(section != .turns)
                         .accessibilityHidden(section != .turns)
@@ -169,18 +173,20 @@ struct DashboardView: View {
                         }
                     }
                     .opacity(section == .details ? 1 : 0)
+                    .offset(y: section == .details || reduceMotion ? 0 : 4)
                     .allowsHitTesting(section == .details)
                     .disabled(section != .details)
                     .accessibilityHidden(section != .details)
                 }
             }
+            .animation(DashboardMotion.animation(DashboardMotion.load, reduceMotion: reduceMotion), value: section)
         }
         .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion),
                    value: store.error != nil && (dashboardSelection == nil || store.connected || activeReportError == nil))
     }
 
     private var toolbarSidebarSpace: some View {
-        Color.clear.frame(width: max(0, sidebarWidth - 84), height: 1)
+        Color.clear.frame(width: max(0, clampedSidebarWidth - 84), height: 1)
             .accessibilityHidden(true)
     }
 
@@ -194,8 +200,7 @@ struct DashboardView: View {
             ToolbarItem(placement: .navigation) { toolbarSidebarSpace }
         }
         ToolbarItem(placement: .navigation) {
-            DashboardFilterButton(isSpeed: section == .turns, deviceScope: section == .overview ? scopeBinding : nil)
-                .id(section)
+            DashboardFilterButton(sectionKey: section.rawValue, isSpeed: section == .turns, deviceScope: section == .overview ? scopeBinding : nil)
         }
         if section == .details {
             if #available(macOS 26, *) {
@@ -326,16 +331,18 @@ private struct SidebarResizeHandle: View {
     @Binding var width: Double
     @State private var startingWidth: Double?
     @Environment(\.layoutDirection) private var direction
-    private let limits = 145.0...200.0
+    private let limits = 145.0...240.0
 
     var body: some View {
         Color.clear
             .frame(width: 8)
+            .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .pointerStyle(.columnResize)
             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
                 .onChanged { value in
-                    let start = startingWidth ?? width
+                    let clamped = min(limits.upperBound, max(limits.lowerBound, width))
+                    let start = startingWidth ?? clamped
                     startingWidth = start
                     let delta = direction == .leftToRight ? value.translation.width : -value.translation.width
                     width = min(limits.upperBound, max(limits.lowerBound, start + delta))

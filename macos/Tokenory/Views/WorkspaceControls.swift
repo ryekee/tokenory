@@ -369,16 +369,21 @@ struct WorkspaceDisclosureStyle: DisclosureGroupStyle {
                 }
             } label: {
                 HStack {
-                    configuration.label
+                    if showsChevron {
+                        configuration.label.font(.callout.weight(.semibold))
+                    } else {
+                        configuration.label
+                    }
                     if showsChevron {
                         Spacer()
-                        Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
+                        Image(systemName: "chevron.right")
                             .font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+                            .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12).padding(.vertical, 12)
-                .frame(minHeight: 36).contentShape(Rectangle())
+                .padding(.horizontal, 12).padding(.vertical, showsChevron ? 4 : 12)
+                .frame(minHeight: showsChevron ? 28 : 36).contentShape(Rectangle())
             }
             .buttonStyle(WorkspaceHoverStyle())
             .padding(.horizontal, -12)
@@ -387,9 +392,10 @@ struct WorkspaceDisclosureStyle: DisclosureGroupStyle {
                 configuration.content.frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.leading, showsChevron ? 0 : 16)
                     .padding(.top, 8)
-                    .transition(.opacity)
+                    .transition(DashboardMotion.inlineRevealTransition(reduceMotion: reduceMotion))
             }
         }
+        .clipped()
     }
 }
 

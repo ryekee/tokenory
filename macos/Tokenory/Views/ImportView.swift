@@ -69,7 +69,7 @@ struct ImportView: View {
         WorkspacePanel {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text(L("nav.imports")).font(.callout)
+                    Text(L("nav.imports")).font(.callout.weight(.semibold))
                     Spacer()
                     SettingsProgressIndicator(active: draft.operation == .preview || draft.operation == .undo)
                     Button(L("import.choose"), action: choose).settingsActionForeground().fixedSize()
@@ -316,7 +316,7 @@ struct SourcesView<CollectionSettings: View>: View {
     }
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 16) {
+        LazyVStack(alignment: .leading, spacing: 14) {
             collectionSettings()
             localDevice
             ForEach(store.cloud.sources) { remoteDevice($0) }
@@ -340,8 +340,9 @@ struct SourcesView<CollectionSettings: View>: View {
         let groups = localGroups
         return WorkspacePanel {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
                     deviceLabel(name: store.localDeviceName, detail: L("cloud.overview.local"))
+                    Spacer(minLength: 8)
                     Button {
                         store.scan()
                     } label: {
@@ -398,9 +399,8 @@ struct SourcesView<CollectionSettings: View>: View {
 
     private func deviceLabel(name: String, detail: String) -> some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Label { Text(name) } icon: { DesktopSymbol(.device, size: 18) }.font(.callout.weight(.semibold)).lineLimit(1)
-                Spacer(minLength: 8)
                 Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             VStack(alignment: .leading, spacing: 4) {
