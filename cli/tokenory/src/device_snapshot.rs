@@ -18,6 +18,7 @@ const REPORTING_TIMEZONE: &str = "Asia/Shanghai";
 #[serde(rename_all = "camelCase")]
 pub struct DeviceUsageSnapshot {
     pub schema_version: u32,
+    pub complete_request_counts_only: bool,
     pub revision: i64,
     pub timezone: String,
     pub buckets: Vec<Bucket>,
@@ -270,6 +271,7 @@ pub fn export(db: &mut Database, timezone: &str) -> Result<DeviceUsageSnapshot> 
     let starts = starts(&tx, timezone)?;
     let snapshot = DeviceUsageSnapshot {
         schema_version: 1,
+        complete_request_counts_only: true,
         revision: revision(&tx)?,
         timezone: REPORTING_TIMEZONE.to_owned(),
         buckets: buckets(&tx, timezone)?,

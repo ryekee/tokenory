@@ -1,5 +1,5 @@
 // [INPUT]: Ledger records, turn and subagent activity evidence, and SQLite backups.
-// [OUTPUT]: Migrated analytics schema, local hour conversion, monotonic revisions across restore and bounded transient storage.
+// [OUTPUT]: Migrated analytics schema, local hour conversion, monotonic revisions across restore and bounded transient storage and revision-scoped insight aggregates.
 // [POS]: SQLite persistence and backup boundary.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::usage::UsageRecord;
@@ -11,6 +11,8 @@ use std::{
 };
 
 pub struct Database {
+    pub(crate) overview_rollup_revision: Option<i64>,
+    pub(crate) daily_insights: Option<crate::queries::DailyInsightCache>,
     pub connection: Connection,
     pub directory: PathBuf,
 }
@@ -33,6 +35,8 @@ impl Database {
             connection.execute_batch(include_str!("../migrations/002_pricing.sql"))?;
         }
         let mut db = Self {
+            daily_insights: None,
+            overview_rollup_revision: None,
             connection,
             directory: directory.to_owned(),
         };
@@ -58,6 +62,7 @@ impl Database {
             db.connection
                 .execute_batch(include_str!("../migrations/007_antigravity_subagents.sql"))?;
         }
+        index_tool_usage(&db.connection)?;
         crate::cache_savings::install(&db.connection)?;
         next_preview_id(&db.connection)?;
         prune_previews(&db.connection)?;
@@ -191,6 +196,7 @@ impl Database {
             self.connection
                 .execute_batch(include_str!("../migrations/007_antigravity_subagents.sql"))?;
         }
+        index_tool_usage(&self.connection)?;
         crate::cache_savings::install(&self.connection)?;
         next_preview_id(&self.connection)?;
         prune_previews(&self.connection)?;
@@ -274,6 +280,13 @@ pub fn prune_previews(connection: &Connection) -> Result<()> {
     for table in ["import_previews", "reprice_previews"] {
         connection.execute(&format!("DELETE FROM {table} WHERE COALESCE(json_extract(body,'$.created_at'),0) < unixepoch()-86400 OR id NOT IN (SELECT id FROM {table} ORDER BY id DESC LIMIT 3)"), [])?;
     }
+    Ok(())
+}
+
+// Subagent queries select local rows for one tool, sometimes across all dates
+// to find the first observed request. The date-first index cannot serve this lookup.
+fn index_tool_usage(connection: &Connection) -> Result<()> {
+    connection.execute_batch("CREATE INDEX IF NOT EXISTS usage_tool_source_date ON usage_records(client,source,date)")?;
     Ok(())
 }
 

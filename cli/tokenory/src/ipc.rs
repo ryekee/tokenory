@@ -274,6 +274,8 @@ fn execute(db: &mut Database, config: &mut Config, op: &str, v: Value) -> Result
             &config.home_dir,
             config.extra_scan_paths.get("claude").map_or(&[], Vec::as_slice),
         )?)?),
+        "liveUsage" => Ok(serde_json::to_value(queries::live_usage(db, &payload(v)?)?)?),
+        "insightContext" => Ok(serde_json::to_value(queries::insight_context(db, &payload(v)?)?)?),
         "detailPage" => Ok(serde_json::to_value(queries::detail_page(db, &payload(v)?)?)?),
         "conversations" => Ok(serde_json::to_value(queries::conversations(
             db,
@@ -283,6 +285,9 @@ fn execute(db: &mut Database, config: &mut Config, op: &str, v: Value) -> Result
         "conversationTitle" => Ok(json!({
             "title": queries::conversation_title(&config.home_dir, &payload(v)?)
         })),
+        "agentWorkTime" => Ok(serde_json::to_value(crate::agent_work_time::query(
+            db, &config.home_dir, payload(v)?,
+        )?)?),
         "turnAnalytics" => {
             let filter: Filter = payload(v)?;
             let mut report = crate::turn_analytics::query(db, &filter)?;

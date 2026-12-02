@@ -273,6 +273,7 @@ fn activity_hourly_patterns_combine_days_and_exclude_daily_imports() {
         let row: UsageRecord = serde_json::from_value(json!({
             "key": key, "date": date, "client": "codex", "provider": "test", "model": "m",
             "timestampMs": timestamp, "metadata": {"granularity": granularity},
+            "requests": if key == "daily" { None } else { Some(1) },
             "tokens": {"input": tokens, "output": 0, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0}
         })).unwrap();
         put_record(&db.connection, "local", "", &row).unwrap();
@@ -286,6 +287,101 @@ fn activity_hourly_patterns_combine_days_and_exclude_daily_imports() {
     assert_eq!(report.hourly.buckets[1].key, "23");
     assert_eq!(report.hourly.buckets[1].summary.tokens, 40);
     assert_eq!(report.hourly.unallocated.tokens, 300);
+    let second_day = Filter { from: Some("2026-11-02".into()), ..filter.clone() };
+    let insights = tokenory::queries::insight_context(&mut db, &second_day).unwrap();
+    assert_eq!(insights.history.len(), 2);
+    assert_eq!(insights.history[0].summary.requests, Some(1));
+    assert_eq!(insights.history[1].summary.requests, None);
+    let sample = insights.history[1].summary.request_sample.as_ref().unwrap();
+    assert_eq!((sample.records, sample.requests, sample.tokens), (3, 3, 260));
+    assert_eq!(sample.estimated_cost_usd, None);
+    assert_eq!(insights.hourly_tokens[9], 20);
+    assert_eq!(insights.hourly_tokens[23], 40);
+    assert_eq!(insights.hourly_tokens.iter().sum::<i64>(), 60);
+    let first_day = Filter { to: Some("2026-11-01".into()), ..filter.clone() };
+    let first = tokenory::queries::insight_context(&mut db, &first_day).unwrap();
+    assert_eq!(first.history.len(), 1);
+    assert_eq!(first.hourly_tokens[9], 10);
+
+    let absent = Filter { model: Some("absent".into()), ..filter.clone() };
+    assert!(tokenory::queries::insight_context(&mut db, &absent).unwrap().history.is_empty());
+    let before = overview(&mut db, &filter, root.path()).unwrap();
+    let raw = tokenory::queries::report(&mut db, &filter).unwrap();
+    for summary in [&before.summary, &raw.summary] {
+        let sample = summary.request_sample.as_ref().unwrap();
+        assert_eq!((sample.records, sample.requests, sample.tokens), (4, 4, 270));
+    }
+    assert_eq!(serde_json::to_value(before.daily).unwrap(), serde_json::to_value(raw.daily).unwrap());
+
+    db.connection.execute("DELETE FROM coverage_choices WHERE date='2026-11-01'", []).unwrap();
+    advance_revision(&db.connection).unwrap();
+    let after = overview(&mut db, &filter, root.path()).unwrap();
+    assert_eq!(after.daily.len(), 1);
+    let updated = tokenory::queries::insight_context(&mut db, &filter).unwrap();
+    assert_eq!(updated.history.len(), 1);
+    assert_eq!(updated.hourly_tokens[9], 20);
     let filtered = activity(&mut db, &Filter { model: Some("absent".into()), ..filter }).unwrap();
     assert!(filtered.hourly.buckets.is_empty());
+}
+
+#[test]
+fn matched_request_volume_excludes_unknown_and_zero_count_tokens_from_snapshot_and_rollup() {
+    let root = tempfile::tempdir().unwrap();
+    let mut db = Database::open(root.path()).unwrap();
+    for (key, tokens, requests, price) in [
+        ("measured", 120, Some(2), Some(1.25)),
+        ("empty-request", 0, Some(1), Some(0.0)),
+        ("zero-count", 500, Some(0), Some(3.0)),
+        ("unknown", 900, None, None),
+        ("unknown-empty", 0, None, None),
+    ] {
+        let row: UsageRecord = serde_json::from_value(json!({
+            "key": key, "date": "2026-11-01", "client": "test", "provider": "test", "model": "m",
+            "requests": requests, "estimatedCostUsd": price,
+            "tokens": {"input": tokens, "output": 0, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0}
+        })).unwrap();
+        put_record(&db.connection, "local", "", &row).unwrap();
+    }
+    db.connection.execute("INSERT INTO coverage_choices VALUES ('2026-11-01','test','local','')", []).unwrap();
+    let filter = Filter { from: Some("2026-11-01".into()), to: Some("2026-11-01".into()), ..Default::default() };
+    let local = overview(&mut db, &filter, root.path()).unwrap();
+    let snapshot = tokenory::device_snapshot::export(&mut db, "Asia/Shanghai").unwrap();
+    assert_eq!(snapshot.buckets.len(), 1);
+    for summary in [&local.summary, &local.daily[0].summary, &snapshot.buckets[0].summary] {
+        assert_eq!(summary.tokens, 1520);
+        assert_eq!(summary.requests, None);
+        let sample = summary.request_sample.as_ref().unwrap();
+        assert_eq!((sample.records, sample.requests, sample.tokens), (2, 3, 120));
+        assert_eq!(sample.estimated_cost_usd, Some(1.25));
+    }
+}
+
+#[test]
+fn unpriced_zero_token_request_keeps_the_same_sample_cost_across_projections() {
+    let root = tempfile::tempdir().unwrap();
+    let mut db = Database::open(root.path()).unwrap();
+    let filter = Filter { from: Some("2026-11-01".into()), to: Some("2026-11-01".into()), ..Default::default() };
+    db.connection.execute("INSERT INTO coverage_choices VALUES ('2026-11-01','test','local','')", []).unwrap();
+    for (key, tokens, requests, price) in [
+        ("priced", 120, Some(2), Some(1.25)),
+        ("unpriced-empty-request", 0, Some(1), None),
+        ("outside-sample", 300, None, None),
+    ] {
+        let row: UsageRecord = serde_json::from_value(json!({
+            "key": key, "date": "2026-11-01", "client": "test", "provider": "test", "model": "m",
+            "requests": requests, "estimatedCostUsd": price,
+            "tokens": {"input": tokens, "output": 0, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0}
+        })).unwrap();
+        put_record(&db.connection, "local", "", &row).unwrap();
+        advance_revision(&db.connection).unwrap();
+        if key == "priced" { continue; }
+        let local = overview(&mut db, &filter, root.path()).unwrap();
+        let full = report(&mut db, &filter).unwrap();
+        let snapshot = tokenory::device_snapshot::export(&mut db, "Asia/Shanghai").unwrap();
+        for summary in [&local.summary, &local.daily[0].summary, &full.summary, &snapshot.buckets[0].summary] {
+            let sample = summary.request_sample.as_ref().unwrap();
+            assert_eq!((sample.records, sample.tokens, sample.requests), (2, 120, 3));
+            assert_eq!(sample.estimated_cost_usd, None);
+        }
+    }
 }

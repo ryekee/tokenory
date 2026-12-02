@@ -1,4 +1,4 @@
-// [INPUT]: Verified Codex rollout metadata, user-turn starts, and effective ledger records.
+// [INPUT]: Verified Codex rollout metadata, user-turn starts, and revision-scoped effective ledger totals per session and day.
 // [OUTPUT]: Scoped spawn counts, Tokens and available ledger estimates, grouped under verified parent conversations.
 // [POS]: Stores evidence separately from pricing and completed-turn speed data.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -7,9 +7,9 @@ mod logs;
 use logs::ThreadKind;
 pub(crate) use logs::{Cache, ThreadActivity};
 
-use crate::queries::{Filter, SESSION_SQL, WHERE_SQL};
+use crate::queries::Filter;
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, params_from_iter, Connection};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -266,17 +266,16 @@ pub(crate) fn query(db: &Connection, filter: &Filter) -> Result<Option<Report>> 
     let aliases = db.prepare_cached(UNIQUE_ALIASES_SQL)?
         .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<HashMap<_, _>>>()?;
-    let mut scoped = filter.clone();
-    scoped.client = Some("codex".into());
-    scoped.source = Some("local".into());
     let mut usage = HashMap::<String, BTreeMap<String, Usage>>::new();
-    let mut statement = db.prepare_cached(&format!(
-        "SELECT {SESSION_SQL},model,sum(tokens),sum(estimated_cost),
-                sum(CASE WHEN estimated_cost IS NULL THEN tokens ELSE 0 END)
-         FROM effective_usage{WHERE_SQL}
-         AND {SESSION_SQL} IS NOT NULL GROUP BY {SESSION_SQL},model"
-    ))?;
-    let mut rows = statement.query(params_from_iter(scoped.sql_parameters()))?;
+    // Ordinary overview queries prepare these per-session totals at the same
+    // ledger revision. Alias resolution and thread attribution still happen below.
+    let mut statement = db.prepare_cached(
+        "SELECT session,model,sum(tokens),sum(estimated_cost),sum(unpriced) FROM temp.overview_codex_days
+         WHERE (?1 IS NULL OR date>=?1) AND (?2 IS NULL OR date<=?2)
+         AND (?3 IS NULL OR model=?3) AND (?4 IS NULL OR provider=?4)
+         GROUP BY session,model"
+    )?;
+    let mut rows = statement.query(params![filter.from, filter.to, filter.model, filter.provider])?;
     while let Some(row) = rows.next()? {
         let session: String = row.get(0)?;
         let id = aliases.get(&session).unwrap_or(&session);

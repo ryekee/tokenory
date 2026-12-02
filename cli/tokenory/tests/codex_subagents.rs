@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 use tokenory::{
     collector::{collect_once, persist, DiagnosticCache},
     config::Config,
-    db::{put_record, Database},
+    db::{advance_revision, put_record, Database},
     queries::{overview, report, Filter},
     usage::UsageRecord,
 };
@@ -213,6 +213,7 @@ async fn codex_starts_and_effective_usage_are_independent_of_the_main_total() {
             [],
         )
         .unwrap();
+    advance_revision(&db.connection).unwrap();
     let no_activity = Filter {
         from: Some("2026-11-22".into()),
         to: Some("2026-11-22".into()),
@@ -226,6 +227,7 @@ async fn codex_starts_and_effective_usage_are_independent_of_the_main_total() {
     let backup = data.path().join("subagent-history.sqlite3");
     db.backup(&backup).unwrap();
     db.connection.execute("UPDATE coverage_choices SET source='import', batch_id='chosen' WHERE date='2026-11-21' AND client='codex'", []).unwrap();
+    advance_revision(&db.connection).unwrap();
     let raw = serde_json::to_value(overview(&mut db, &today, home.path()).unwrap()).unwrap();
     assert_eq!(raw["codexSubagents"]["starts"], 1);
     assert_eq!(raw["codexSubagents"]["tokens"], 0);

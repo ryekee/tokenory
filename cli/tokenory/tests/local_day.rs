@@ -1,7 +1,7 @@
 use serde_json::json;
 use tokenory::{
     db::{put_record, Database},
-    queries::{report, Filter},
+    queries::{live_usage, report, Filter},
     usage::UsageRecord,
 };
 
@@ -46,6 +46,12 @@ fn local_day_selects_timestamp_window_across_stored_dates_and_keeps_daily_import
     assert!((result.summary.known_estimated_cost_usd.unwrap() - 0.37).abs() < 1e-9);
     assert_eq!(result.clients[0].summary.tokens, 37);
     assert_eq!(result.details.len(), 3);
+    let live = live_usage(&mut db, &filter).unwrap();
+    assert_eq!(serde_json::to_value(live).unwrap(), json!({
+        "revision": result.revision,
+        "summary": result.summary,
+        "clients": result.clients,
+    }));
     let old = report(
         &mut db,
         &Filter {
