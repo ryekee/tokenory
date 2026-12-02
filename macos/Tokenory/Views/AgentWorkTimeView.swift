@@ -1,5 +1,5 @@
 // [INPUT]: Local session work time within the selected date and filters.
-// [OUTPUT]: A fixed-slot insight with a tool distribution and up to three compact legend rows with hover details for remaining tools.
+// [OUTPUT]: A fixed-slot insight with a tool distribution and up to three compact legend rows with linked segment highlights and accessible per-tool details.
 // [POS]: One card inside the overview insights grid.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -37,17 +37,37 @@ struct AgentWorkTimeView: View {
         .insightHover(title: L("work.title"), explanation: L("work.basis"))
     }
 
+    private static let remainingMarkID = "work.remaining"
+
+    private struct Segment: Identifiable {
+        let id: String
+        let milliseconds: Int64
+        let reading: InsightReading
+        let color: Color
+        let grouped: Bool
+    }
+
     private var distribution: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let visibleCount = report.tools.count > 3 ? 2 : report.tools.count
+        let segments = report.tools.enumerated().map { index, tool in
+            Segment(id: tool.id, milliseconds: tool.workMs,
+                    reading: InsightReading(title: clientName(tool.id), value: AgentWorkReport.duration(tool.workMs),
+                                            markID: "tool.\(tool.id)"),
+                    color: WorkspaceStyle.toolColor(tool.id), grouped: index >= visibleCount)
+        }
+        let remaining = segments.dropFirst(visibleCount)
+
+        return VStack(alignment: .leading, spacing: 4) {
             InsightPlot { tint in
                 GeometryReader { geometry in
                     HStack(spacing: 0) {
-                        ForEach(report.tools) { tool in
+                        ForEach(segments) { segment in
+                            let highlightGroup = segment.grouped && tint.focused == Self.remainingMarkID
                             Rectangle()
-                                .fill(tint(WorkspaceStyle.toolColor(tool.id), clientName(tool.id)))
+                                .fill(tint(segment.color, highlightGroup ? Self.remainingMarkID : segment.reading.markID))
                                 .frame(width: report.totalMs > 0
-                                       ? geometry.size.width * CGFloat(tool.workMs) / CGFloat(report.totalMs) : 0)
-                                .insightReading(clientName(tool.id), AgentWorkReport.duration(tool.workMs))
+                                       ? geometry.size.width * CGFloat(segment.milliseconds) / CGFloat(report.totalMs) : 0)
+                                .insightReading(segment.reading)
                         }
                     }
                     .clipShape(Capsule())
@@ -56,44 +76,33 @@ struct AgentWorkTimeView: View {
             .frame(height: 6)
             .accessibilityHidden(true)
 
-            legend
+            ForEach(segments.prefix(visibleCount)) { segment in
+                legendRow(segment.reading, duration: segment.reading.value, color: segment.color)
+            }
+            if !remaining.isEmpty {
+                let duration = AgentWorkReport.duration(remaining.reduce(0) { $0 + $1.milliseconds })
+                let details = remaining.map { "\($0.reading.title) \($0.reading.value)" }.joined(separator: " · ")
+                let reading = InsightReading(title: LF("work.more_tools", remaining.count), value: details,
+                                             markID: Self.remainingMarkID)
+                legendRow(reading, duration: duration, color: WorkspaceStyle.subtext.opacity(0.45),
+                          accessibilityValue: "\(duration) · \(details)")
+            }
         }
     }
 
-    private var legend: some View {
-        let visibleTools = report.tools.count <= 3 ? report.tools : Array(report.tools.prefix(2))
-        let remainingTools = report.tools.count <= 3 ? [] : Array(report.tools.dropFirst(2))
-        let remainingMs = remainingTools.reduce(Int64(0)) { $0 + $1.workMs }
-        let remainingSummary = remainingTools
-            .map { "\(clientName($0.id)) \(AgentWorkReport.duration($0.workMs))" }
-            .joined(separator: " · ")
-
-        return VStack(alignment: .leading, spacing: 4) {
-            ForEach(visibleTools) { tool in
-                HStack(spacing: 4) {
-                    Circle().fill(WorkspaceStyle.toolColor(tool.id)).frame(width: 6, height: 6)
-                    Text(clientName(tool.id)).lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(AgentWorkReport.duration(tool.workMs)).monospacedDigit().fixedSize()
-                }
-                .font(.caption)
-                .foregroundStyle(WorkspaceStyle.subtext)
-                .insightReading(clientName(tool.id), AgentWorkReport.duration(tool.workMs))
-                .accessibilityElement(children: .combine)
-            }
-            if !remainingTools.isEmpty {
-                let title = LF("work.more_tools", remainingTools.count)
-                HStack(spacing: 4) {
-                    Circle().fill(WorkspaceStyle.subtext.opacity(0.45)).frame(width: 6, height: 6)
-                    Text(title).lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(AgentWorkReport.duration(remainingMs)).monospacedDigit().fixedSize()
-                }
-                .font(.caption)
-                .foregroundStyle(WorkspaceStyle.subtext)
-                .insightReading(title, remainingSummary)
-                .accessibilityElement(children: .combine)
-            }
+    private func legendRow(_ reading: InsightReading, duration: String, color: Color,
+                           accessibilityValue: String? = nil) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(reading.title).lineLimit(1)
+            Spacer(minLength: 4)
+            Text(duration).monospacedDigit().fixedSize()
         }
+        .font(.caption)
+        .foregroundStyle(WorkspaceStyle.subtext)
+        .insightReading(reading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: reading.title))
+        .accessibilityValue(Text(verbatim: accessibilityValue ?? duration))
     }
 }
