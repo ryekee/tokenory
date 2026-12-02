@@ -1,5 +1,5 @@
 // [INPUT]: Lazy turn report, shared dates and toolbar tool/model selection.
-// [OUTPUT]: Turn analytics with search-preserving chart selection, shared chronological row storage, grouped agent labels and retryable errors.
+// [OUTPUT]: Turn analytics with saved conversation names in both the list and selected turn heading. The project folder is identified in the detail popover.
 // [POS]: Native speed analysis. The chart and list share turn selection across filters and pages.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -46,7 +46,7 @@ struct TurnsView: View {
                 .transition(.opacity)
             } else {
                 ContentUnavailableView {
-                    Label(L("turns.empty"), systemImage: "stopwatch")
+                    Label { Text(L("turns.empty")) } icon: { DesktopSymbol(.speed, size: 30) }
                 } actions: {
                     if query.client != nil || query.model != nil {
                         Button(L("record.clear_filters")) {
@@ -234,22 +234,20 @@ private struct TurnsContent: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     WorkspacePanel { TurnSummary(data: data, range: range, isActive: isActive) }
-                    WorkspacePanel {
+                    WorkspacePanel(header: {
+                        HStack {
+                            OverviewCardTitle(title: L("turns.trend"), symbol: .speedTrend)
+                            Spacer()
+                            Text("tokens/s").font(.caption).foregroundStyle(WorkspaceStyle.subtext)
+                        }
+                    }) {
                         if data.speedTimeline?.buckets.isEmpty == false {
                             TurnSpeedChart(data: data, range: range, animateRangeChanges: isActive,
                                            selected: selected, selectedBucketStart: selectedBucket?.start,
                                            hasChartSelection: chartTurn != nil || selectedBucket != nil,
                                            onSelect: select, onClearSelection: clearChartSelection)
                         } else {
-                            VStack(alignment: .leading, spacing: 12) {
-                                HStack {
-                                    Text(L("turns.trend")).font(.headline).foregroundStyle(WorkspaceStyle.text)
-                                        .accessibilityAddTraits(.isHeader)
-                                    Spacer()
-                                    Text("tokens/s").font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-                                }
-                                Color.clear.frame(height: 210)
-                            }
+                            Color.clear.frame(height: 210)
                         }
                     }
                     let wide = geometry.size.width - 44 >= 720
@@ -262,8 +260,18 @@ private struct TurnsContent: View {
                             selectedID = sorted[next * pageSize].id
                         }
                         if let selected {
-                            WorkspacePanel {
-                                TurnDetail(turn: selected, title: data.title(for: selected))
+                            WorkspacePanel(header: {
+                                HStack(alignment: .top, spacing: 8) {
+                                    DesktopSymbol(.turnDetail, size: 22)
+                                    Text(data.displayName(for: selected))
+                                        .lineLimit(2).truncationMode(.tail)
+                                        .textSelection(.enabled)
+                                        .font(.headline).foregroundStyle(WorkspaceStyle.text)
+                                        .frame(minHeight: 24, alignment: .leading)
+                                        .accessibilityAddTraits(.isHeader)
+                                }
+                            }) {
+                                TurnDetail(turn: selected)
                                     .frame(maxWidth: .infinity, maxHeight: wide ? .infinity : nil, alignment: .topLeading)
                             }
                         } else if wide {
@@ -314,15 +322,18 @@ private struct TurnsContent: View {
 
     private func turnList(count: Int, visible: Slice<TurnListRows>, selected: AgentTurn?,
                           page: Int, pageCount: Int, wide: Bool, updating: Bool, changePage: @escaping (Int) -> Void) -> some View {
-        WorkspacePanel {
+        WorkspacePanel(header: {
+            HStack(spacing: 8) {
+                DesktopSymbol(.turnList, size: 22)
+                listTitle(count: count).frame(maxWidth: .infinity, alignment: .leading)
+                sortPicker.fixedSize()
+            }
+            .frame(minHeight: 24)
+        }) {
             VStack(spacing: 0) {
                 VStack(spacing: 12) {
-                    HStack(spacing: 8) {
-                        listTitle(count: count).frame(maxWidth: .infinity, alignment: .leading)
-                        sortPicker.fixedSize()
-                    }
                     turnRowColumns {
-                        Text(L("turns.project")); Text(L("turns.duration")); Text(L("token.reasoning")); Text("tokens/s")
+                        Text(L("turns.turn")); Text(L("turns.duration")); Text(L("token.reasoning")); Text("tokens/s")
                     }.font(.caption2).foregroundStyle(WorkspaceStyle.subtext).padding(.horizontal, 5)
                     Divider()
                 }
@@ -339,7 +350,7 @@ private struct TurnsContent: View {
                             chartSelection = nil
                             selectedID = turn.id
                         } label: {
-                            TurnRowLabel(turn: turn, subtitle: data.matchingSubtitle(for: turn, search: search.trimmingCharacters(in: .whitespacesAndNewlines)), timeZone: timeZone)
+                            TurnRowLabel(turn: turn, name: data.displayName(for: turn), subtitle: data.matchingSubtitle(for: turn, search: search.trimmingCharacters(in: .whitespacesAndNewlines)), timeZone: timeZone)
                                 .equatable()
                                 .padding(.horizontal, 5)
                                 .frame(height: rowHeight)
@@ -377,11 +388,13 @@ private struct TurnsContent: View {
         if let selectedBucket, let granularity = data.speedTimeline?.granularity {
             HStack(spacing: 8) {
                 Text("\(TurnFormat.speedBucket(selectedBucket, granularity: granularity)) · \(LF("turns.count", count))").font(.headline)
+                    .accessibilityAddTraits(.isHeader)
                 Button(L("turns.show_all"), action: clearBucket).controlSize(.small)
             }
         } else {
             DashboardRollingValue(text: LF("turns.count", count), value: Double(count),
                                   range: isActive ? range : nil, style: .headline)
+                .accessibilityAddTraits(.isHeader)
         }
     }
     private var sortPicker: some View {
@@ -438,6 +451,7 @@ private struct TurnsContent: View {
 
 private struct TurnRowLabel: View, Equatable {
     let turn: AgentTurn
+    let name: String
     let subtitle: String?
     let timeZone: TimeZone
 
@@ -446,7 +460,7 @@ private struct TurnRowLabel: View, Equatable {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 5) {
                     BrandIcon(name: turn.client, kind: .tool)
-                    Text(turn.project).fontWeight(.medium).foregroundStyle(WorkspaceStyle.text).lineLimit(1).truncationMode(.middle)
+                    Text(name).fontWeight(.medium).foregroundStyle(WorkspaceStyle.text).lineLimit(1).truncationMode(.middle)
                     if let mode = turn.inferenceSpeed, mode.isFast {
                         FastModeMark(helpText: mode.fastHelp)
                     }
@@ -537,7 +551,6 @@ private struct TurnListPicker: View {
 
 private struct TurnDetail: View {
     let turn: AgentTurn
-    let title: String?
 
     private var basis: String {
         turn.durationEstimated ? L("turns.basis_summary") + " " + L("turns.basis_estimate") : L("turns.basis_summary")
@@ -552,18 +565,13 @@ private struct TurnDetail: View {
                     WorkspaceInfoPopover(title: L("turns.basis")) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(basis)
+                            if !turn.project.isEmpty {
+                                LabeledContent(L("turns.project_folder"), value: turn.project)
+                            }
                             LabeledContent(L("turns.session"), value: turn.sessionId)
                             LabeledContent(L("turns.turn"), value: turn.turnId)
                         }.font(.caption).textSelection(.enabled).padding(14).frame(width: 320)
                     }.accessibilityHint(basis)
-                }
-                Text(turn.project).font(.title3.weight(.semibold)).foregroundStyle(WorkspaceStyle.text).textSelection(.enabled)
-                if let title {
-                    Text(title)
-                        .font(.callout).foregroundStyle(WorkspaceStyle.subtext).lineLimit(2)
-                        .textSelection(.enabled)
-                        .accessibilityLabel(L("record.conversation"))
-                        .accessibilityValue(title)
                 }
                 HStack(spacing: 12) {
                     BrandLabel(name: turn.client, kind: .tool, title: clientName(turn.client))
@@ -579,9 +587,11 @@ private struct TurnDetail: View {
                 }.font(.caption)
             }
             VStack(alignment: .leading, spacing: 5) {
-                Text(L("turns.duration")).font(.caption).foregroundStyle(WorkspaceStyle.subtext)
+                Text(L("turns.duration")).font(.caption).hidden().accessibilityHidden(true)
                 Text((turn.durationEstimated ? "≈ " : "") + TurnFormat.duration(turn.durationMs))
                     .font(DisplayNumberFont.font(size: 32)).foregroundStyle(WorkspaceStyle.text)
+                    .accessibilityLabel(L("turns.duration"))
+                    .accessibilityValue(TurnFormat.duration(turn.durationMs))
             }
             if let wait = turn.toolWaitMs {
                 VStack(spacing: 8) {

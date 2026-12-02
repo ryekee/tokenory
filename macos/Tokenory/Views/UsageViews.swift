@@ -67,10 +67,14 @@ struct MenuBarSummary: View {
                 metric(L("menubar.speed"), (turns?.containsEstimates == true ? "≈ " : "") + TurnFormat.number(turns?.averageSpeed), unit: turns?.averageSpeed == nil ? "" : "tokens/s")
             }
             if let partial = summary.partialDays, partial > 0 {
-                Label(LF("usage.partial_days", partial), systemImage: "clock.badge.exclamationmark").font(.caption).foregroundStyle(.secondary)
+                Label { Text(LF("usage.partial_days", partial)) } icon: {
+                    DesktopLineSymbol(.partialDay, size: 12)
+                }.font(.caption).foregroundStyle(.secondary)
             }
             if summary.unpricedTokens > 0 {
-                Label(LF("usage.unpriced", compactTokens(summary.unpricedTokens)), systemImage: "circle.dotted").font(.caption).foregroundStyle(.secondary)
+                Label { Text(LF("usage.unpriced", compactTokens(summary.unpricedTokens))) } icon: {
+                    DesktopLineSymbol(.unpriced, size: 12)
+                }.font(.caption).foregroundStyle(.secondary)
             }
         }.accessibilityElement(children: .contain)
     }
@@ -154,7 +158,7 @@ struct OverviewDeviceReadout: View {
     }
 
     var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
+        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
             GridRow {
                 Color.clear.frame(width: 1, height: 1)
                 Text("Tokens").gridColumnAlignment(.trailing)

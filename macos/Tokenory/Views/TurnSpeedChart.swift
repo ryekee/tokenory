@@ -1,7 +1,7 @@
 // From Uiverse.io by NK2552003 - https://uiverse.io/NK2552003/silly-moth-73
 // MIT License, Copyright (c) NK2552003 (Nitish)
 // [INPUT]: Committed range, calendar-based turn distributions, and selected turn identity.
-// [OUTPUT]: Immediate chart emphasis, delayed pointer readouts, instant keyboard readouts and reversible time-bucket selection.
+// [OUTPUT]: Bucket-centered speed marks and date labels, with pointer and keyboard inspection of original turn times.
 // [POS]: Tracks replacement reports by identity and uses the reporting calendar's time axis.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -46,11 +46,6 @@ struct TurnSpeedChart: View {
     var body: some View {
         let presence = DashboardPlotPresence(range: range, hasData: data.speedTimeline?.buckets.isEmpty == false)
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(L("turns.trend")).font(.headline).foregroundStyle(WorkspaceStyle.text)
-                Spacer()
-                Text("tokens/s").font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-            }
             if let timeline = data.speedTimeline, let domain = timeline.domain, !timeline.buckets.isEmpty {
                 plot(timeline, domain: domain)
                     .frame(height: 190)
@@ -125,8 +120,6 @@ struct TurnSpeedChart: View {
             } else {
                 labelFormat = axisFormat.month(.twoDigits).day(.twoDigits)
             }
-            let axisValues: AxisMarkValues = timeline.granularity == .day
-                ? .stride(by: .day, calendar: calendar) : .automatic(desiredCount: 4)
             return Chart {
                 RuleMark(y: .value("tokens/s", 0.0)).foregroundStyle(.clear).accessibilityHidden(true)
             }
@@ -134,12 +127,11 @@ struct TurnSpeedChart: View {
             .chartYScale(domain: 0...max(10, ceil(timeline.maxSpeed / 10) * 10),
                          range: .plotDimension(startPadding: 6, endPadding: 5))
             .chartXAxis {
-                AxisMarks(preset: .aligned, values: axisValues) { value in
-                    if let date = value.as(Date.self), hourly || date < domain.upperBound {
-                        let nearEnd = domain.upperBound.timeIntervalSince(date)
-                            < domain.upperBound.timeIntervalSince(domain.lowerBound) * 0.06
-                        AxisValueLabel(anchor: nearEnd ? .topTrailing : nil, collisionResolution: .greedy) {
-                            Text(date.formatted(labelFormat))
+                AxisMarks(preset: .aligned, values: timeline.axisTicks.map(\.position)) { value in
+                    if let position = value.as(Date.self),
+                       let tick = timeline.axisTicks.first(where: { $0.position == position }) {
+                        AxisValueLabel(centered: false, anchor: .top, collisionResolution: .greedy) {
+                            Text(tick.labelDate.formatted(labelFormat))
                                 .font(.system(size: 10)).monospacedDigit()
                         }
                     }
@@ -236,8 +228,8 @@ struct TurnSpeedChart: View {
             path.addLine(to: CGPoint(x: x2, y: y2))
             context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: width, lineCap: .round))
         }
-        func dot(_ turn: AgentTurn, radius: CGFloat, hollow: Bool) {
-            let x = x(timeline.plotTime(for: turn)), y = y(turn.speed)
+        func dot(_ turn: AgentTurn, at time: Date, radius: CGFloat, hollow: Bool) {
+            let x = x(time), y = y(turn.speed)
             let path = Path(ellipseIn: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2))
             context.fill(path, with: .color(hollow ? surface : accent))
             if hollow { context.stroke(path, with: .color(accent), lineWidth: 1.25) }
@@ -257,12 +249,16 @@ struct TurnSpeedChart: View {
                 context.fill(box, with: .color(accent.opacity(bucket.start == highlightedBucket ? 0.68 : 0.38)))
                 line(rect.minX + inset, median, rect.maxX - inset, median, color: WorkspaceStyle.text.opacity(0.88), width: 1.5)
             }
-            for turn in bucket.visiblePoints { dot(turn, radius: 2.5, hollow: bucket.distribution != nil) }
+            for turn in bucket.visiblePoints { dot(turn, at: bucket.center, radius: 2.5, hollow: bucket.distribution != nil) }
         }
-        if let selected { dot(selected, radius: 5, hollow: true); dot(selected, radius: 2, hollow: false) }
+        func highlight(_ turn: AgentTurn) {
+            let time = timeline.plotTime(for: turn)
+            dot(turn, at: time, radius: 5, hollow: true)
+            dot(turn, at: time, radius: 2, hollow: false)
+        }
+        if let selected { highlight(selected) }
         if case .turn(let turn) = preview, turn.id != selected?.id {
-            dot(turn, radius: 5, hollow: true)
-            dot(turn, radius: 2, hollow: false)
+            highlight(turn)
         }
     }
 
@@ -275,14 +271,16 @@ struct TurnSpeedChart: View {
         let last: Date = proxy.value(atX: min(frame.width, point.x + radius)) ?? date
         var closest: AgentTurn?
         var distance = radius
-        for turn in timeline.points(in: first..<last) {
-            guard let x = proxy.position(forX: timeline.plotTime(for: turn)), let y = proxy.position(forY: turn.speed) else { continue }
+        func consider(_ turn: AgentTurn) {
+            guard let x = proxy.position(forX: timeline.plotTime(for: turn)), let y = proxy.position(forY: turn.speed) else { return }
             let next = hypot(x - point.x, y - point.y)
             if next < distance {
                 closest = turn
                 distance = next
             }
         }
+        if selectedBucketStart == nil, let selected { consider(selected) }
+        for turn in timeline.points(in: first..<last) { consider(turn) }
         if let closest { return .turn(closest) }
         guard let bucket = timeline.bucket(at: date), bucket.distribution != nil else { return nil }
         return .bucket(start: bucket.start, center: bucket.center)
@@ -335,7 +333,7 @@ struct TurnSpeedChart: View {
                 }
             case .turn(let turn):
                 HStack(spacing: 6) {
-                    Text(clientName(turn.client) + " · " + turn.project).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                    Text(clientName(turn.client) + " · " + data.displayName(for: turn)).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
                     if let mode = turn.inferenceSpeed, mode.isFast {
                         FastModeMark(title: L("fast.title"), helpText: mode.fastHelp)
                     }

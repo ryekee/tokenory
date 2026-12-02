@@ -25,14 +25,15 @@ struct UsageActivityView: View {
         }
     }
     var body: some View {
-        WorkspacePanel {
+        WorkspacePanel(headerSpacing: OverviewSpacing.titleToCard, header: {
+            HStack {
+                OverviewCardTitle(title: L("activity.title"), symbol: .activityCalendar)
+                Text(L("activity.year")).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Text(LF("activity.days", activity.activeDays)).font(.caption).foregroundStyle(.secondary)
+            }
+        }) {
             VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    OverviewCardTitle(title: L("activity.title"), symbol: "calendar")
-                    Text(L("activity.year")).font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Text(LF("activity.days", activity.activeDays)).font(.caption).foregroundStyle(.secondary)
-                }
                 calendar(activity).zIndex(1)
                 HStack(spacing: 4) {
                     Text(Localization.dateRange(report.from, report.to))
@@ -213,12 +214,12 @@ struct UsageActivityView: View {
             if let summary = day.summary {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 22) { dayMetrics(day, summary: summary) }.fixedSize(horizontal: true, vertical: false)
-                    VStack(alignment: .leading, spacing: 5) { dayMetrics(day, summary: summary) }
+                    VStack(alignment: .leading, spacing: 4) { dayMetrics(day, summary: summary) }
                 }
                 if !topTools.isEmpty {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 18) { toolMetrics(Array(topTools)) }.fixedSize(horizontal: true, vertical: false)
-                        VStack(alignment: .leading, spacing: 5) { toolMetrics(Array(topTools)) }
+                        VStack(alignment: .leading, spacing: 4) { toolMetrics(Array(topTools)) }
                     }
                 }
             } else {
@@ -241,7 +242,7 @@ struct UsageActivityView: View {
 
     @ViewBuilder private func toolMetrics(_ tools: [(key: String, value: Int64)]) -> some View {
         ForEach(tools, id: \.key) { tool in
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 BrandIcon(name: tool.key, kind: .tool, size: 14).accessibilityHidden(true)
                 Text(clientName(tool.key))
                 Text(compactTokens(tool.value)).monospacedDigit()
@@ -252,7 +253,7 @@ struct UsageActivityView: View {
     }
 
     private func dayMetric(_ title: String, _ value: String) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 4) {
             Text(L(title)).foregroundStyle(WorkspaceStyle.subtext)
             Text(value).foregroundStyle(WorkspaceStyle.text).monospacedDigit()
         }
@@ -271,7 +272,7 @@ struct ActivityCalendarLayout {
     static let weekdayGap: CGFloat = 8
     static let monthHeight: CGFloat = 16
     static let cellHeight: CGFloat = 11
-    static let rowGap: CGFloat = 3
+    static let rowGap: CGFloat = 4
     private static let expansionRatio: CGFloat = 0.4 // Six points on the iOS 15-point cell.
     static let verticalExpansion = cellHeight * expansionRatio
     private static let rowStride = cellHeight + rowGap
@@ -478,7 +479,7 @@ enum ActivityMonthLabelLayout {
         return resolve(candidates, weeks: weeks, cell: cell, columnGap: columnGap)
     }
 
-    static func resolve(_ candidates: [Candidate], weeks: Int, cell: CGFloat, columnGap: CGFloat = 3) -> [Int: Label] {
+    static func resolve(_ candidates: [Candidate], weeks: Int, cell: CGFloat, columnGap: CGFloat = ActivityCalendarLayout.rowGap) -> [Int: Label] {
         let stride = cell + columnGap
         let availableWidth = CGFloat(weeks) * stride - columnGap
         let gap: CGFloat = 4

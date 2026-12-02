@@ -1,5 +1,5 @@
 // [INPUT]: 接收 worker 的 JSON 数据流和协议字段。
-// [OUTPUT]: 类型化报告与分页记录、设备快照分块、Antigravity 本机和多设备日期口径的子代理明细、模型和用量汇总、对话身份与标题。
+// [OUTPUT]: 实时用量、类型化报告与分页记录、设备快照分块、Antigravity 本机和多设备日期口径的子代理明细、模型、用量汇总和可核实的请求样本、对话身份与标题。
 // [POS]: 原生 IPC 的解析边界；已扫描的数据不重复遍历。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -106,6 +106,21 @@ struct InferenceSpeed: Codable, Equatable, Sendable {
     var isFast: Bool { speed == "fast" && (source == "selected" || source == "reported") }
 }
 
+/// Tokens, requests and prices from the same positive-count ledger records.
+struct UsageRequestSample: Codable, Equatable, Sendable {
+    var requests: Int64
+    var tokens: Int64
+    var records: Int64
+    var estimatedCostUsd: Double?
+
+    mutating func add(_ other: Self) {
+        requests += other.requests
+        tokens += other.tokens
+        records += other.records
+        estimatedCostUsd = estimatedCostUsd.flatMap { subtotal in other.estimatedCostUsd.map { subtotal + $0 } }
+    }
+}
+
 struct UsageSummary: Codable, Sendable {
     let tokens: Int64; let tokenBreakdown: TokenBreakdown; let knownEstimatedCostUsd: Double?; let unpricedTokens: Int64
     let costStatus: String; let recordCount: Int64; let activeDays: Int64; let partialDays: Int64?; let requests: Int64?
@@ -113,6 +128,19 @@ struct UsageSummary: Codable, Sendable {
     var fastEstimatedCostUsd: Double? = nil
     var knownCacheSavingsUsd: Double? = nil
     var pricedCacheTokens: Int64? = nil
+    var requestSample: UsageRequestSample? = nil
+
+    func measuredRequests(verifiedCount: Bool = true) -> UsageRequestSample? {
+        if let sample = requestSample {
+            guard sample.requests > 0, sample.records > 0, sample.records <= recordCount,
+                  sample.tokens >= 0, sample.tokens <= tokens else { return nil }
+            return sample
+        }
+        guard verifiedCount, let requests, requests > 0 else { return nil }
+        let completePrice = costStatus == "complete" && unpricedTokens == 0 && (partialDays ?? 0) == 0
+        return UsageRequestSample(requests: requests, tokens: tokens, records: recordCount,
+                                  estimatedCostUsd: completePrice ? knownEstimatedCostUsd : nil)
+    }
 }
 struct UsageGroup: Decodable, Identifiable, Sendable { let key: String; let summary: UsageSummary; var id: String { key } }
 struct UsageDetail: Decodable, Identifiable, Sendable {

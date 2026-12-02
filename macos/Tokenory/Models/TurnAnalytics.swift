@@ -1,5 +1,5 @@
 // [INPUT]: Multi-agent completed main-turn analytics and support capabilities from the Rust worker.
-// [OUTPUT]: Validated turns, searchable projects, titles and IDs, whole-range summaries and speed distributions with bucket-aligned outliers; groups chronological turns once per occupied calendar interval and shares time-ordered list storage.
+// [OUTPUT]: Saved conversation names for the speed list, detail heading and chart, whole-range summaries and speed distributions. Axis ticks, observations and selections share calendar bucket centers.
 // [POS]: Turn analytics presentation boundary; independent of priced usage pagination.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -133,6 +133,10 @@ enum TurnSpeedGranularity: Sendable {
     }
 }
 
+private extension Range<Date> {
+    var center: Date { lowerBound + upperBound.timeIntervalSince(lowerBound) / 2 }
+}
+
 struct TurnSpeedBucket: Sendable {
     struct Distribution: Sendable {
         let middle: ClosedRange<Double>
@@ -149,7 +153,7 @@ struct TurnSpeedBucket: Sendable {
 
     var start: Date { interval.lowerBound }
     var end: Date { interval.upperBound }
-    var center: Date { start + end.timeIntervalSince(start) / 2 }
+    var center: Date { interval.center }
     var visiblePoints: [AgentTurn] { distribution?.outliers ?? turns }
 
     init(interval: Range<Date>, turns: [AgentTurn]) {
@@ -186,13 +190,18 @@ struct TurnSpeedBucket: Sendable {
 }
 
 struct TurnSpeedTimeline: Sendable {
+    struct AxisTick: Sendable {
+        let position: Date
+        let labelDate: Date
+    }
+
     let calendar: Calendar
     let granularity: TurnSpeedGranularity
     let domain: ClosedRange<Date>?
     let buckets: [TurnSpeedBucket]
+    let axisTicks: [AxisTick]
     let maxSpeed: Double
     private let visiblePoints: [AgentTurn]
-    private let outlierCenters: [AgentTurn.ID: Date]
 
     fileprivate init(chronologicalPoints points: [AgentTurn], query: TurnQuery) {
         var calendar = Localization.reportingCalendar
@@ -211,11 +220,12 @@ struct TurnSpeedTimeline: Sendable {
         let end = to.flatMap { calendar.date(byAdding: .day, value: 1, to: $0) }
             ?? points.last.flatMap { calendar.dateInterval(of: component, for: $0.start)?.end }
         guard let start, let end, start < end else {
-            domain = nil; buckets = []; visiblePoints = []; outlierCenters = [:]; maxSpeed = 0
+            domain = nil; buckets = []; visiblePoints = []; axisTicks = []; maxSpeed = 0
             return
         }
 
         domain = start...end
+        axisTicks = Self.ticks(in: start..<end, granularity: granularity, calendar: calendar)
         // Turns already follow (startMs, id). Resolve the calendar boundary once per
         // occupied interval, including the clipped first/last week and DST transitions.
         var buckets: [TurnSpeedBucket] = []
@@ -235,13 +245,7 @@ struct TurnSpeedTimeline: Sendable {
             buckets.append(TurnSpeedBucket(interval: clipped, turns: Array(points[first..<index])))
         }
         self.buckets = buckets
-        var centers: [AgentTurn.ID: Date] = [:]
-        for bucket in buckets {
-            for turn in bucket.distribution?.outliers ?? [] { centers[turn.id] = bucket.center }
-        }
-        outlierCenters = centers
-        // Buckets are chronological. Within each bucket, sparse turns are chronological
-        // and all outliers share a single plotted time.
+        // The search index follows the plotted positions, including coincident points.
         visiblePoints = buckets.flatMap(\.visiblePoints)
         maxSpeed = maximum
     }
@@ -256,7 +260,25 @@ struct TurnSpeedTimeline: Sendable {
         return buckets[low]
     }
 
-    func plotTime(for turn: AgentTurn) -> Date { outlierCenters[turn.id] ?? turn.start }
+    func plotTime(for turn: AgentTurn) -> Date { bucket(at: turn.start)?.center ?? turn.start }
+
+    private static func ticks(in range: Range<Date>, granularity: TurnSpeedGranularity, calendar: Calendar) -> [AxisTick] {
+        let component = granularity.component
+        guard let first = calendar.dateInterval(of: component, for: range.lowerBound),
+              let last = calendar.dateInterval(of: component, for: range.upperBound - 0.001) else { return [] }
+        let intervals = calendar.dateComponents([component], from: first.start, to: last.end).value(for: component) ?? 1
+        let step = max(1, (intervals + 6) / 7)
+        var result: [AxisTick] = []
+        var current = first
+        while current.start < range.upperBound {
+            let clipped = max(current.start, range.lowerBound)..<min(current.end, range.upperBound)
+            result.append(AxisTick(position: clipped.center, labelDate: clipped.lowerBound))
+            guard let next = calendar.date(byAdding: component, value: step, to: current.start),
+                  let interval = calendar.dateInterval(of: component, for: next), interval.start > current.start else { break }
+            current = interval
+        }
+        return result
+    }
 
     func points(in interval: Range<Date>) -> ArraySlice<AgentTurn> {
         visiblePoints[lowerBound(interval.lowerBound)..<lowerBound(interval.upperBound)]
@@ -324,18 +346,19 @@ final class TurnPresentation: Sendable {
         reasoningShare = knownGenerated > 0 ? reasoning / knownGenerated : nil
     }
 
-    func title(for turn: AgentTurn) -> String? {
-        conversationTitles[turn.client]?[turn.sessionId]
+    func displayName(for turn: AgentTurn) -> String {
+        if let title = conversationTitles[turn.client]?[turn.sessionId], !title.isEmpty { return title }
+        return L("turns.untitled")
     }
 
     func matches(_ turn: AgentTurn, search: String) -> Bool {
-        search.isEmpty || turn.project.localizedCaseInsensitiveContains(search)
+        search.isEmpty || conversationTitles[turn.client]?[turn.sessionId]?.localizedCaseInsensitiveContains(search) == true
             || matchingSubtitle(for: turn, search: search) != nil
     }
 
     func matchingSubtitle(for turn: AgentTurn, search: String) -> String? {
         guard !search.isEmpty else { return nil }
-        if let title = title(for: turn), title.localizedCaseInsensitiveContains(search) { return title }
+        if turn.project.localizedCaseInsensitiveContains(search) { return turn.project }
         if turn.turnId.localizedCaseInsensitiveContains(search) { return turn.turnId }
         return turn.id.localizedCaseInsensitiveContains(search) ? turn.id : nil
     }

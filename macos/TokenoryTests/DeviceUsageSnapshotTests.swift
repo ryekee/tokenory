@@ -1,5 +1,5 @@
 // [INPUT]: Versioned aggregate snapshots for two devices.
-// [OUTPUT]: Checks replacement, additive totals, scoped model and subagent totals, and unique day/model counts.
+// [OUTPUT]: Checks replacement, additive totals, mixed-generation request samples, scoped model and subagent totals, and unique day/model counts.
 // [POS]: Snapshot wire format and shared Overview calculations.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import XCTest
@@ -10,11 +10,12 @@ final class DeviceUsageSnapshotTests: XCTestCase {
     private let secondDay = "2026-11-22"
 
     private func bucket(_ date: String, hour: Int?, tokens: Int64, cost: Double?,
-                        client: String = "codex", child: Bool = false) -> DeviceUsageSnapshot.Bucket {
+                        client: String = "codex", child: Bool = false, requests: Int64? = nil,
+                        records: Int64 = 1) -> DeviceUsageSnapshot.Bucket {
         let breakdown = TokenBreakdown(input: tokens - 1, output: 1, cacheRead: 0, cacheWrite: 0, reasoning: 0)
         let summary = UsageSummary(tokens: tokens, tokenBreakdown: breakdown, knownEstimatedCostUsd: cost,
                                    unpricedTokens: cost == nil ? tokens : 0, costStatus: cost == nil ? "unknown" : "complete",
-                                   recordCount: 1, activeDays: 1, partialDays: 1, requests: nil,
+                                   recordCount: records, activeDays: 1, partialDays: 1, requests: requests,
                                    fastTokens: child ? tokens : nil, fastEstimatedCostUsd: child ? cost : nil)
         return .init(date: date, hour: hour, client: client, provider: "provider", model: "model",
                      source: hour == nil ? "tokens-ci" : "local", isSubagent: child, summary: summary)
@@ -22,6 +23,89 @@ final class DeviceUsageSnapshotTests: XCTestCase {
 
     private func snapshot(_ rows: [DeviceUsageSnapshot.Bucket], starts: [DeviceUsageSnapshot.StartCount] = []) -> DeviceUsageSnapshot {
         DeviceUsageSnapshot(schemaVersion: 1, revision: 4, timezone: "Asia/Shanghai", buckets: rows, subagentStarts: starts)
+    }
+
+    func testInsightHistoryAndHoursRespectDifferentDateWindowsAndLegacyRequestCounts() throws {
+        let legacy = snapshot([bucket(firstDay, hour: 18, tokens: 24, cost: 1),
+                               bucket(secondDay, hour: 22, tokens: 48, cost: 1, requests: 2, records: 2)])
+        let other = snapshot([bucket(secondDay, hour: nil, tokens: 10, cost: nil, client: "claude")])
+        let filter = UsageFilter(from: secondDay, to: secondDay, client: "codex")
+        let devices = ["a": legacy, "b": other]
+        let context = DeviceUsageSnapshot.insightContext(devices: devices, filter: filter)
+        let report = DeviceUsageSnapshot.overview(devices: devices, filter: filter)
+        XCTAssertEqual(context.revision, report.revision)
+        XCTAssertEqual(context.history.map(\.key), [firstDay, secondDay])
+        XCTAssertEqual(context.hourlyTokens[22], 48)
+        XCTAssertEqual(context.hourlyTokens.reduce(0, +), 48)
+        XCTAssertNil(report.summary.requests)
+        var current = legacy
+        current.completeRequestCountsOnly = true
+        let roundTrip = try JSONDecoder().decode(DeviceUsageSnapshot.self, from: JSONEncoder().encode(current))
+        XCTAssertEqual(DeviceUsageSnapshot.overview(devices: ["a": roundTrip], filter: filter).summary.requests, 2)
+        XCTAssertNil(DeviceUsageSnapshot.overview(devices: ["a": roundTrip, "b": other],
+                                                  filter: UsageFilter(from: secondDay, to: secondDay)).summary.requests)
+    }
+
+    func testRequestVolumeCombinesOnlyMatchedRecordsAcrossSnapshotGenerations() throws {
+        var local = snapshot([
+            bucket(firstDay, hour: 11, tokens: 20, cost: 1, requests: 2, records: 2),
+            bucket(secondDay, hour: 10, tokens: 60, cost: 2, requests: 3, records: 3)
+        ])
+        local.completeRequestCountsOnly = true
+        let remote = snapshot([
+            bucket(firstDay, hour: 11, tokens: 1000, cost: 10, requests: 2, records: 2),
+            bucket(secondDay, hour: 10, tokens: 40, cost: 1, requests: 1),
+            bucket(secondDay, hour: 12, tokens: 700, cost: nil, requests: 0)
+        ])
+        let devices = ["local": local, "remote": remote]
+        let filter = UsageFilter(from: firstDay, to: secondDay)
+        let report = DeviceUsageSnapshot.overview(devices: devices, filter: filter)
+        let history = DeviceUsageSnapshot.insightContext(devices: devices, filter: filter)
+        let insights = DesktopUsageInsights(report: report, filter: filter, calendar: Localization.reportingCalendar,
+                                           history: history.history, hourlyTokens: history.hourlyTokens,
+                                           now: try XCTUnwrap(Localization.date(secondDay)))
+        XCTAssertNil(report.summary.requests)
+        XCTAssertEqual(report.summary.tokens, 1820)
+        XCTAssertEqual(insights.requestCount, 6)
+        XCTAssertEqual(insights.tokensPerRequest, 20)
+        XCTAssertTrue(insights.requestCoveragePartial)
+        XCTAssertEqual(insights.dailyTokensPerRequest.map(\.averageTokens), [10, 25])
+        XCTAssertNil(insights.costPerRequest)
+        let localOnly = DeviceUsageSnapshot.overview(devices: ["local": local], filter: filter)
+        XCTAssertEqual(localOnly.summary.measuredRequests()?.requests, 5)
+        XCTAssertNil(localOnly.summary.requestSample)
+    }
+
+    func testUnpricedZeroTokenRequestKeepsItsUnknownCostAcrossDevices() {
+        func row(tokens: Int64, cost: Double?, requests: Int64?, records: Int64 = 1,
+                 sample: UsageRequestSample? = nil) -> DeviceUsageSnapshot.Bucket {
+            let summary = UsageSummary(tokens: tokens,
+                                       tokenBreakdown: .init(input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),
+                                       knownEstimatedCostUsd: cost, unpricedTokens: cost == nil ? tokens : 0,
+                                       costStatus: cost == nil ? "unknown" : "complete", recordCount: records,
+                                       activeDays: tokens > 0 ? 1 : 0, partialDays: 0, requests: requests, requestSample: sample)
+            return .init(date: firstDay, hour: 12, client: "codex", provider: "p", model: "m",
+                         source: "local", isSubagent: false, summary: summary)
+        }
+
+        let expected = UsageRequestSample(requests: 3, tokens: 120, records: 2, estimatedCostUsd: nil)
+        let filter = UsageFilter(from: firstDay, to: firstDay)
+        let priced = snapshot([row(tokens: 120, cost: 1.25, requests: 2)])
+        let unpriced = snapshot([row(tokens: 0, cost: nil, requests: 1)])
+        var grouped = snapshot([row(tokens: 120, cost: 1.25, requests: 3, records: 2, sample: expected)])
+        grouped.completeRequestCountsOnly = true
+        // A legacy multi-record bucket has no verified counts to add to the sample.
+        let legacy = snapshot([row(tokens: 300, cost: 5, requests: 2, records: 3)])
+        for devices in [["a": priced, "b": unpriced], ["a": grouped], ["a": grouped, "legacy": legacy]] {
+            let report = DeviceUsageSnapshot.overview(devices: devices, filter: filter)
+            let context = DeviceUsageSnapshot.insightContext(devices: devices, filter: filter)
+            XCTAssertEqual(report.summary.measuredRequests(), expected)
+            XCTAssertEqual(context.history.first?.summary.measuredRequests(), expected)
+            let insights = DesktopUsageInsights(report: report, filter: filter, calendar: Localization.reportingCalendar,
+                                               history: context.history, hourlyTokens: context.hourlyTokens)
+            XCTAssertEqual(insights.tokensPerRequest, 40)
+            XCTAssertNil(insights.costPerRequest)
+        }
     }
 
     func testCacheSavingsMergeIncludesLegacyTotalsAndTracksMissingRates() throws {

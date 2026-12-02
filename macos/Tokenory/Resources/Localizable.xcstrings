@@ -1,6 +1,703 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "turns.untitled": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Untitled turn" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未命名回合" } }
+      }
+    },
+    "insight.other_models": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Other models" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "其他模型" } }
+      }
+    },
+    "insight.other_input": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Regular input and cache writes" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "普通输入与缓存写入" } }
+      }
+    },
+    "insight.streak_active": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "You're on fire!" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "火力全开！" } }
+      }
+    },
+    "insight.streak_help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Consecutive days with recorded usage, counted back from the end of the selected period." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "从所选范围的截止日向前计算连续有用量的天数。" } }
+      }
+    },
+    "insight.monthly_pace_help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Estimated cost for the selected period divided by its calendar days, then projected to 30 days." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用所选范围内的估算费用除以日历天数，再折算为 30 天。" } }
+      }
+    },
+    "insight.active_day_help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Average tokens on days with recorded usage. Days without usage are excluded." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "所选范围的总用量除以有用量的天数。" } }
+      }
+    },
+    "insight.extra_cost": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Approx. extra %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "约多花 %@" } }
+      }
+    },
+    "insight.savings": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Approx. saved %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "约省 %@" } }
+      }
+    },
+    "insight.savings_partial_help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This amount only includes usage with known archived rates." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此金额仅包含已知归档费率的用量。" } }
+      }
+    },
+    "insight.savings_unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Savings estimate unavailable" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂无节省金额估算" } }
+      }
+    },
+    "insight.reasoning_share_help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Reasoning tokens as a share of reasoning and visible output tokens combined." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "思考 Tokens 占思考与可见输出总量的比例。" } }
+      }
+    },
+    "insight.peak_window_help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The three consecutive hours with the most tokens, summed across the selected days." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "将所选日期按小时汇总，找出用量最高的连续三小时。" } }
+      }
+    },
+    "insight.model_focus_help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The leading model’s share of all tokens in the selected period." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "所选范围内，用量最高的模型占总 Tokens 的比例。" } }
+      }
+    },
+    "insight.per_request_help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Average tokens per request across records with a known request count. Hover over a bar for the daily average." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按有请求数的记录计算每次请求的平均 Tokens。悬停在柱上可查看当天均值。" } }
+      }
+    },
+    "insight.week_rhythm_help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Average daily tokens on weekdays divided by the weekend average, including days with zero usage." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "工作日日均用量除以周末日均用量，均计入零用量日期。" } }
+      }
+    },
+    "insight.cached_input_help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Share of input tokens served from cache. Net savings compare regular input with the cost of cache reads and writes at each request’s archived rates." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "缓存读取占全部输入的比例。按每次请求的归档费率，用普通输入的估算费用减去缓存读取和写入费用，得到净节省金额。" } }
+      }
+    },
+    "turns.project_folder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Project folder" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "项目目录" } }
+      }
+    },
+    "insight.days_one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld day" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 天" } }
+      }
+    },
+    "insight.longest_history_one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Longest %lld day"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "历史最长 %lld 天"
+          }
+        }
+      }
+    },
+    "insight.active_days_basis_one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld of %lld day active"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 天活跃，共 %lld 天"
+          }
+        }
+      }
+    },
+    "insight.model_count_one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld model"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个模型"
+          }
+        }
+      }
+    },
+    "insight.average_days_one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · %lld day"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · %lld 天"
+          }
+        }
+      }
+    },
+    "insight.longest_history": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Longest %lld days"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "历史最长 %lld 天"
+          }
+        }
+      }
+    },
+    "insight.active_days_basis": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld of %lld days active"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 天活跃，共 %lld 天"
+          }
+        }
+      }
+    },
+    "insight.timed_share": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ of tokens have hourly records"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有小时记录的用量占 %@"
+          }
+        }
+      }
+    },
+    "insight.daily_only": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only daily records available"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅有按日记录"
+          }
+        }
+      }
+    },
+    "work.estimated": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld estimated"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个回合用时为估算"
+          }
+        }
+      }
+    },
+    "work.session_count": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld session"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld sessions"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个会话"
+          }
+        }
+      }
+    },
+    "work.collapse": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show fewer sessions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起会话"
+          }
+        }
+      }
+    },
+    "work.expand": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show all sessions (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看全部 %lld 个会话"
+          }
+        }
+      }
+    },
+    "work.empty": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No timed turns match this selection."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选范围内没有可计时的已完成回合。"
+          }
+        }
+      }
+    },
+    "work.basis": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Work time covers completed turns recorded on this Mac, including tool execution and waits within each turn. Each session counts overlapping time once. Sessions running in parallel accrue time separately. A provider filter includes turns with a confirmed provider."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按本机已完成回合与所选日期重合的时长统计，包含回合内的工具执行和等待。同一会话的重叠时段计一次，并行会话分别累计。筛选提供方时，仅计入能确认归属的回合。"
+          }
+        }
+      }
+    },
+    "work.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Work time"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工时"
+          }
+        }
+      }
+    },
+    "insight.revision_changed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The ledger changed while loading these insights. Refresh to read the updated report."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "读取洞察时账本已更新。请重试以查看最新数据。"
+          }
+        }
+      }
+    },
+    "insight.model_count": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld models"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个模型"
+          }
+        }
+      }
+    },
+    "insight.reasoning_share": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reasoning share"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "思考深度比"
+          }
+        }
+      }
+    },
+    "insight.reasoning_amount": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reasoning %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "思考 %@"
+          }
+        }
+      }
+    },
+    "insight.output_amount": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Output %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输出 %@"
+          }
+        }
+      }
+    },
+    "insight.per_request": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avg per request"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单次请求体量"
+          }
+        }
+      }
+    },
+    "insight.request_count": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld request" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld requests" } }
+            }
+          }
+        },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 次请求" } }
+      }
+    },
+    "insight.counted_requests": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld measured request" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld measured requests" } }
+            }
+          }
+        },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已计数 %lld 次请求" } }
+      }
+    },
+    "insight.request_count_unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No measured requests in this period" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "所选时段暂无可计数的请求" } }
+      }
+    },
+    "insight.daily_request_average": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Daily average per request" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "每日单次请求均值" } }
+      }
+    },
+    "insight.cost_per_request": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ per request"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每次 %@"
+          }
+        }
+      }
+    },
+    "insight.model_focus": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model focus"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型集中度"
+          }
+        }
+      }
+    },
+    "insight.peak_window": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vibe moment"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "心流时刻"
+          }
+        }
+      }
+    },
+    "insight.peak_share": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ of total tokens"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "占总用量 %@"
+          }
+        }
+      }
+    },
+    "insight.week_rhythm": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Week rhythm"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "周节律"
+          }
+        }
+      }
+    },
+    "insight.weekday": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weekday daily average"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作日日均"
+          }
+        }
+      }
+    },
+    "insight.weekend": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weekend daily average"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "周末日均"
+          }
+        }
+      }
+    },
+    "insight.average_days": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · %lld days"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · %lld 天"
+          }
+        }
+      }
+    },
+    "insight.previous_change": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ vs previous period"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 相比上一周期"
+          }
+        }
+      }
+    },
     "cloud.pausing": {
       "extractionState": "manual",
       "localizations": {
@@ -7338,7 +8035,7 @@
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Current streak" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "连续活跃" } }
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "当前连续" } }
       }
     },
     "insight.days": {
@@ -7358,15 +8055,15 @@
     "insight.monthly_pace": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "30-day cost estimate" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "30 天费用折算" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Monthly cost estimate" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "月度费用估算" } }
       }
     },
     "insight.pace_basis": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Based on %lld days" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按所选范围的 %lld 天折算" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Projected from %lld days to 30" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按所选 %lld 天折算为 30 天" } }
       }
     },
     "insight.active_day": {
@@ -7386,22 +8083,8 @@
     "insight.cached_input": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Cached input share" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "输入缓存读取占比" } }
-      }
-    },
-    "insight.cached_input_help": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Cache reads divided by input, cache reads and cache writes." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "缓存读取量除以普通输入、缓存读取和缓存写入的合计。" } }
-      }
-    },
-    "insight.cost_per_million": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%@ per 1M Tokens" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ / 百万 Tokens" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Cache efficiency" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "缓存效率" } }
       }
     },
     "activity.close_day": {

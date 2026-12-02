@@ -1,5 +1,5 @@
 // [INPUT]: A hovered SwiftUI value or selected chart bucket, and its compact readout.
-// [OUTPUT]: Immediate chart focus and readouts built only after their hover delay.
+// [OUTPUT]: Delayed chart readouts measured at their rendered width and placed beside the pointer.
 // [POS]: Dashboard tooltips share one placement rule across scroll views and charts.
 import AppKit
 import Observation
@@ -19,6 +19,17 @@ extension View {
         background {
             if let mark {
                 CursorTooltipAnchor(mark: mark, pointer: pointer, keyboardAnchor: keyboardAnchor, readout: readout())
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+    /// A large hover surface avoids its selected chart mark, or only the pointer for a card explanation.
+    func pointerTooltip<Readout: View>(visible: Bool, avoiding mark: CGRect?, pointer: TooltipPointer,
+                                       @ViewBuilder readout: () -> Readout) -> some View {
+        background {
+            if visible {
+                CursorTooltipAnchor(mark: mark ?? .null, pointer: pointer, keyboardAnchor: nil, readout: readout())
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -216,6 +227,22 @@ enum CursorTooltipLayout {
     }
 }
 
+/// AppKit requests an ideal size before assigning the host a frame. Measure
+/// the height at the resolved width so wrapping text and its panel agree.
+private struct TooltipReadoutLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let readout = subviews[0]
+        let width = min(readout.sizeThatFits(.unspecified).width, proposal.width ?? .infinity, 420)
+        let wrapped = readout.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        return CGSize(width: width, height: wrapped.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, anchor: .topLeading,
+                          proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}
+
 private struct CursorTooltipAnchor<Readout: View>: NSViewRepresentable {
     @EnvironmentObject private var surface: TooltipSurface
     let mark: CGRect?
@@ -227,7 +254,8 @@ private struct CursorTooltipAnchor<Readout: View>: NSViewRepresentable {
 
     func updateNSView(_ view: TooltipAnchorView, context: Context) {
         guard context.environment.isEnabled else { view.dismiss(); return }
-        let panel = readout.frame(maxWidth: 420).padding(.horizontal, 10).padding(.vertical, 8)
+        let panel = TooltipReadoutLayout { VStack(spacing: 0) { readout } }
+            .padding(.horizontal, 10).padding(.vertical, 8)
             .background(WorkspaceStyle.surface(context.environment.colorScheme), in: RoundedRectangle(cornerRadius: 7))
             .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(.primary.opacity(0.16), lineWidth: 0.75) }
             .fixedSize()
@@ -296,7 +324,7 @@ private final class TooltipAnchorView: NSView {
     func position() {
         guard let host, let window, let parent = surface, parent.window === window, size.width > 0 else { return }
         let pointer = (keyboardAnchor ?? pointer?.location).map { convert($0, to: nil) } ?? window.mouseLocationOutsideOfEventStream
-        let exclusion = convert(mark ?? bounds, to: nil)
+        let exclusion = mark == .null ? CGRect(origin: pointer, size: .zero) : convert(mark ?? bounds, to: nil)
         let bounds = parent.convert(parent.bounds, to: nil).intersection(window.contentLayoutRect)
         guard !bounds.isEmpty else { return }
         let frame = CursorTooltipLayout.frame(size: size, pointer: pointer, mark: exclusion, bounds: bounds)

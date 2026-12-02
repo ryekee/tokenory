@@ -1,5 +1,5 @@
 // [INPUT]: 接收导航项、选项、说明、错误信息和折叠内容。
-// [OUTPUT]: 统一总览卡片标题、下拉选择和搜索，以及设置、导航、悬停、折叠和错误反馈。设置操作只在进行时创建进度指示器。
+// [OUTPUT]: 统一标题、下拉、搜索、导航、悬停、折叠和错误反馈，菜单栏错误支持单色图标。
 // [POS]: 共享控件保持同一前缘。设置操作和下拉使用系统失焦颜色，保留原生交互反馈。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -7,28 +7,18 @@ import SwiftUI
 
 struct OverviewCardTitle: View {
     let title: String
-    let symbol: String
-    var subtitle: String? = nil
+    let symbol: DesktopGlyph
+    var trailingNote: String? = nil
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(WorkspaceStyle.selection)
-                .frame(width: 22, height: 22)
-                .background(WorkspaceStyle.selection.opacity(0.11), in: RoundedRectangle(cornerRadius: 6))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6)
-                        .strokeBorder(WorkspaceStyle.selection.opacity(0.32), lineWidth: 1)
-                }
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.headline).foregroundStyle(WorkspaceStyle.text)
-                    .frame(minHeight: 22, alignment: .leading)
-                    .accessibilityAddTraits(.isHeader)
-                if let subtitle {
-                    Text(subtitle).font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-                }
+        HStack(spacing: 8) {
+            DesktopSymbol(symbol, size: 22)
+            Text(title).font(.headline).foregroundStyle(WorkspaceStyle.text)
+                .frame(minHeight: 22, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+            if let trailingNote {
+                Spacer()
+                Text(trailingNote).font(.caption).foregroundStyle(WorkspaceStyle.subtext)
             }
         }
     }
@@ -149,7 +139,7 @@ struct WorkspaceDropdownSearchField: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            DesktopSymbol(.search, size: 16)
             TextField(prompt, text: $text).textFieldStyle(.plain).focused(focus).onSubmit(submit)
             if !text.isEmpty {
                 Button {
@@ -296,7 +286,7 @@ struct WorkspaceDropdown<Value: Hashable>: View {
 struct WorkspaceTab<ID: Hashable>: Identifiable {
     let id: ID
     let title: String
-    let icon: String
+    let icon: DesktopGlyph
 }
 
 struct WorkspaceTabs<ID: Hashable>: View {
@@ -312,7 +302,7 @@ struct WorkspaceTabs<ID: Hashable>: View {
                     selection = item.id
                 } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: item.icon).frame(width: 18)
+                        DesktopSymbol(item.icon, size: 18)
                         Text(item.title).fontWeight(selection == item.id ? .semibold : .regular)
                         Spacer(minLength: 0)
                     }
@@ -368,6 +358,7 @@ struct SettingsProgressIndicator: View {
 
 struct WorkspaceDisclosureStyle: DisclosureGroupStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var isPanelHeader = false
 
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -376,17 +367,26 @@ struct WorkspaceDisclosureStyle: DisclosureGroupStyle {
                     configuration.isExpanded.toggle()
                 }
             } label: {
-                configuration.label
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12).padding(.vertical, 12)
-                    .frame(minHeight: 36).contentShape(Rectangle())
+                HStack {
+                    if isPanelHeader {
+                        configuration.label.font(.headline)
+                        Spacer()
+                        Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+                    } else {
+                        configuration.label
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12).padding(.vertical, 12)
+                .frame(minHeight: 36).contentShape(Rectangle())
             }
             .buttonStyle(WorkspaceHoverStyle())
             .padding(.horizontal, -12)
             .accessibilityValue(L(configuration.isExpanded ? "state.expanded" : "state.collapsed"))
             if configuration.isExpanded {
                 configuration.content.frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 16)
+                    .padding(.leading, isPanelHeader ? 0 : 16)
                     .padding(.top, 8)
                     .transition(.opacity)
             }

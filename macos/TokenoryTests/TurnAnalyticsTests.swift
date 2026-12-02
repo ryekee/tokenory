@@ -1,5 +1,5 @@
 // [INPUT]: Typed turn fixtures and IPC-shaped JSON.
-// [OUTPUT]: Verifies summary definitions, search, chronological pagination, isolated search results, speed distributions and lookup at the plotted positions of outliers and sparse turns.
+// [OUTPUT]: Verifies summary definitions, search, chronological pagination, speed distributions and alignment of labels, sparse turns, outliers and selections.
 // [POS]: Native turn analytics contract; no synthetic observations in gaps.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import XCTest
@@ -13,6 +13,24 @@ final class TurnAnalyticsTests: XCTestCase {
                   ttftMs: ttft, generatedTokens: tokens, reasoningTokens: reasoning,
                   requests: 1, toolCalls: 0, toolWaitMs: 0)
     }
+    func testWorkQueryUsesLocalMidnightsAcrossDaylightSavingChanges() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        for (day, hours) in [("2026-03-08", 23), ("2026-11-01", 25)] {
+            let query = AgentWorkQuery(filter: .init(from: day, to: day, client: "codex", provider: "openai",
+                                                      model: "gpt"), calendar: calendar)
+            let start = try XCTUnwrap(query.fromMs)
+            let end = try XCTUnwrap(query.toMs)
+            XCTAssertEqual(end - start, Int64(hours * 3_600_000))
+            XCTAssertEqual(query.client, "codex")
+            XCTAssertEqual(query.provider, "openai")
+            XCTAssertEqual(query.model, "gpt")
+        }
+        let all = AgentWorkQuery(filter: .init(), calendar: calendar)
+        XCTAssertNil(all.fromMs)
+        XCTAssertNil(all.toMs)
+    }
+
     func testFullRangeWeightedSpeedAndMissingMeasurements() {
         let rows = [turn("a", start: 1000, duration: 10000, tokens: 100, reasoning: 20, ttft: 1000),
                     turn("b", start: 20000, duration: 4000, tokens: 200, reasoning: 80, ttft: 3000),
@@ -51,6 +69,8 @@ final class TurnAnalyticsTests: XCTestCase {
             "codex": ["named": "Review sync"], "antigravity": ["other": "Review sync"]
         ])
         let data = TurnPresentation(report: report, query: TurnQuery(from: "2026-11-18", to: "2026-11-18"))
+        XCTAssertEqual(data.displayName(for: rows[0]), "Review sync")
+        XCTAssertEqual(data.displayName(for: rows[1]), L("turns.untitled"))
         XCTAssertEqual(data.sorted(by: .newest, search: " review SYNC ").map(\.id), ["row-0"])
         XCTAssertEqual(data.sorted(by: .newest, search: "TOKENORY").map(\.id), ["row-0"])
         XCTAssertEqual(data.sorted(by: .newest, search: "turn-11").map(\.id), ["row-11"])
@@ -133,8 +153,11 @@ final class TurnAnalyticsTests: XCTestCase {
         XCTAssertNil(first.distribution)
         XCTAssertEqual(first.visiblePoints.map(\.id), ["first", "last"])
         XCTAssertEqual(first.visiblePoints.map(\.speed), [0, 10])
-        XCTAssertEqual(timeline.points(in: start..<(start + 1)).map(\.id), ["first"])
-        XCTAssertEqual(timeline.plotTime(for: first.visiblePoints[1]), first.visiblePoints[1].start)
+        XCTAssertTrue(timeline.points(in: start..<(start + 1)).isEmpty)
+        XCTAssertEqual(timeline.points(in: first.center..<(first.center + 1)).map(\.id), ["first", "last"])
+        XCTAssertEqual(timeline.plotTime(for: first.visiblePoints[1]), first.center)
+        XCTAssertEqual(timeline.axisTicks.first?.labelDate, start)
+        XCTAssertEqual(timeline.axisTicks.first?.position, first.center)
     }
 
     func testHourlyDistributionKeepsOutliersAndSelectsAnObservedTurnForTheMedian() throws {
@@ -157,7 +180,7 @@ final class TurnAnalyticsTests: XCTestCase {
         XCTAssertEqual(hour.visiblePoints.map(\.startMs), [midnight, midnight + 3_500_000])
         XCTAssertEqual(timeline.points(in: center..<(center + 1)).map(\.id), ["0", "7"])
         XCTAssertTrue(timeline.points(in: day..<(day + 1)).isEmpty)
-        XCTAssertEqual(timeline.plotTime(for: stats.representative), stats.representative.start)
+        XCTAssertEqual(timeline.plotTime(for: stats.representative), center)
         XCTAssertEqual(stats.representative.id, "3")
     }
 
@@ -183,6 +206,12 @@ final class TurnAnalyticsTests: XCTestCase {
         XCTAssertEqual(bucket.turns.map(\.id), ["first", "median", "last"])
         XCTAssertEqual(data.sorted(by: .newest, in: bucket).map(\.id), ["last", "median", "first"])
         XCTAssertEqual(bucket.distribution?.representative.id, "median")
+        XCTAssertEqual(timeline.axisTicks.count, 7)
+        for bucket in timeline.buckets {
+            let tick = try XCTUnwrap(timeline.axisTicks.first { $0.labelDate == bucket.start })
+            XCTAssertEqual(tick.position, bucket.center)
+            XCTAssertTrue(bucket.turns.allSatisfy { timeline.plotTime(for: $0) == tick.position })
+        }
         XCTAssertEqual(timeline.bucket(at: tuesday)?.visiblePoints.map(\.id), ["next-day"])
         XCTAssertEqual(timeline.points(in: monday..<end).map(\.id), ["next-day"])
     }
@@ -210,6 +239,11 @@ final class TurnAnalyticsTests: XCTestCase {
         XCTAssertEqual(custom.bucket(at: lastDay)?.end, lastEnd)
         XCTAssertNil(custom.bucket(at: lastEnd))
         XCTAssertEqual(all.buckets.map(\.start), [firstMonday, monday, lastMonday])
+        for bucket in custom.buckets {
+            let tick = try XCTUnwrap(custom.axisTicks.first { $0.labelDate == bucket.start })
+            XCTAssertEqual(tick.position, bucket.center)
+            XCTAssertTrue(bucket.turns.allSatisfy { custom.plotTime(for: $0) == tick.position })
+        }
     }
     func testMixedAgentsPreserveEstimateAndUnknownMetrics() throws {
         let estimated = AgentTurn(id: "claude-1", sessionId: "s", turnId: "t", project: "p", model: "m",

@@ -1,5 +1,5 @@
 // [INPUT]: 接收引擎报告、目录和设置协议。
-// [OUTPUT]: 按设备读取活动日历与历史趋势；后台整理回合与价格目录，按设置分区取数。
+// [OUTPUT]: 当日实时刷新只读取用量和工具分组。复用后台设备快照投影，按设备读取洞察、活动日历与历史趋势；后台整理回合与价格目录，按设置分区取数。
 // [POS]: 原生界面与 worker 的状态边界。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -88,6 +88,30 @@ final class UsageStore {
         case .local: activityCalendar
         case .remote(let id): remoteActivityCalendars[id]
         }
+    }
+
+    func insights(for report: UsageReport, filter: UsageFilter, calendar: Calendar,
+                  snapshotScope: OverviewDeviceScope?) async throws -> DesktopUsageInsights {
+        let context: InsightContext
+        if let snapshotScope {
+            let devices = cloud.insightSnapshots(for: snapshotScope)
+            context = await Task.detached(priority: .utility) {
+                DeviceUsageSnapshot.insightContext(devices: devices, filter: filter)
+            }.value
+        } else {
+            context = try await engine.request("insightContext", payload: .encode(filter), as: InsightContext.self)
+        }
+        try Task.checkCancellation()
+        guard context.revision == report.revision else {
+            if snapshotScope == nil, requestedReportFilter == nil, filter == reportSelection {
+                await refreshReport(filter, now: .now, force: true)
+            }
+            throw EngineError(code: "revision", message: L("insight.revision_changed"))
+        }
+        return await Task.detached(priority: .utility) {
+            DesktopUsageInsights(report: report, filter: filter, calendar: calendar,
+                                 history: context.history, hourlyTokens: context.hourlyTokens)
+        }.value
     }
 
     private struct HistorySelection: Hashable {
@@ -418,11 +442,11 @@ final class UsageStore {
         }
         loading = true
         if !force, allowsProvisional, !recordsAreActive, reportFilter != selection,
-           let instantLocal = cloud.instantLocalOverview(for: selection) {
+           selection.conversation == nil, selection.source == nil, cloud.hasLocalSnapshot {
             await cloud.select(selection, from: year.from, to: year.to, whileCurrent: isCurrent) {
                 // Snapshot days use the shared device time zone and have no record rows.
-                guard self.cloud.overview(for: selection) != nil else { return }
-                self.publishReport(instantLocal, for: selection, provisional: true)
+                guard self.cloud.overview(for: selection) != nil, let local = self.cloud.local(for: selection) else { return }
+                self.publishReport(local, for: selection, provisional: true)
                 self.loading = false
             }
         }

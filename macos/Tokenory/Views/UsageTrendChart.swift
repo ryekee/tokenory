@@ -355,7 +355,7 @@ struct PinnedChartReadout<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 8) {
             Divider()
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "pin.fill").foregroundStyle(WorkspaceStyle.selection).accessibilityHidden(true)
@@ -382,7 +382,7 @@ struct UsageBucketReadout: View {
     let reservesPendingLine: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title).fontWeight(.medium)
             if rows.isEmpty {
                 HStack { Text("Tokens").foregroundStyle(.secondary); Spacer(); Text(tokens.formatted(.number.locale(Localization.locale))).monospacedDigit() }

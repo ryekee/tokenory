@@ -1,5 +1,5 @@
 // [INPUT]: A local worker, the signed private CloudKit store and the selected reporting period.
-// [OUTPUT]: Named device scopes, per-device filter catalogs and reports, and combined reports when the local snapshot is available.
+// [OUTPUT]: Range-scoped insight inputs, named device scopes, per-device filter catalogs and reports, and background-built local and combined reports.
 // [POS]: Keeps remote summaries outside the local ledger, HUD, records and speed queries.
 import CloudKit
 import Foundation
@@ -109,15 +109,18 @@ final class DeviceSyncStore {
     }
 
     var hasLocalSnapshot: Bool { snapshots[service.deviceID] != nil }
-    func instantLocalOverview(for filter: UsageFilter) -> UsageReport? {
-        guard filter.conversation == nil, filter.source == nil,
-              let localSnapshot = snapshots[service.deviceID] else { return nil }
-        return DeviceUsageSnapshot.overview(devices: [service.deviceID: localSnapshot], filter: filter)
-    }
     func name(_ id: String) -> String { sources.first { $0.id == id }?.name ?? id }
     func overview(for filter: UsageFilter?) -> UsageReport? { projection?.filter == filter ? projection?.overview : nil }
     func remote(for filter: UsageFilter?) -> [String: UsageReport] { projection?.filter == filter ? projection?.remote ?? [:] : [:] }
     func local(for filter: UsageFilter?) -> UsageReport? { projection?.filter == filter ? projection?.local : nil }
+    func insightSnapshots(for scope: OverviewDeviceScope) -> [String: DeviceUsageSnapshot] {
+        switch scope {
+        case .local: [:]
+        case .all: snapshots
+        case .remote(let id): snapshots.filter { $0.key == id }
+        }
+    }
+
     func localRevision(for filter: UsageFilter) -> Int64? {
         projection?.filter == filter ? projection?.localRevision : nil
     }

@@ -1,5 +1,5 @@
 // [INPUT]: 接收统计报告、筛选状态和记录详情。
-// [OUTPUT]: 统计窗口按当前设备范围加载报告，明细只显示完整本机结果，失败时提供重试。
+// [OUTPUT]: 按设备范围加载统计报告，远端日期随窗口恢复更新，工具栏显示扫描进度。
 // [POS]: 常驻侧栏与统计页共用窗口材质，工具按钮浮在内容区上方。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -7,7 +7,7 @@ import SwiftUI
 private enum DashboardSection: String, CaseIterable {
     case overview, details, turns
     var title: String { L("nav." + rawValue) }
-    var icon: String { switch self { case .overview: "chart.bar.xaxis"; case .details: "list.bullet.rectangle"; case .turns: "stopwatch" } }
+    var icon: DesktopGlyph { switch self { case .overview: .overview; case .details: .records; case .turns: .speed } }
 }
 struct DashboardView: View {
     private struct ReportProgress {
@@ -122,8 +122,7 @@ struct DashboardView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 SettingsLink {
-                    Image(systemName: "gearshape")
-                        .foregroundStyle(.secondary)
+                    DesktopSymbol(.globalSettings, size: 18)
                         .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
@@ -217,7 +216,7 @@ struct DashboardView: View {
                 Label {
                     Text(L("action.scan"))
                 } icon: {
-                    Image(systemName: "arrow.clockwise")
+                    DesktopLineSymbol(.refresh, size: 16)
                         .opacity(showsScanProgress ? 0 : 1)
                         .overlay {
                             if showsScanProgress { ProgressView().controlSize(.small).accessibilityHidden(true) }

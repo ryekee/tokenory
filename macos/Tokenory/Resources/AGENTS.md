@@ -1,10 +1,12 @@
 # macos/Tokenory/Resources/
 > L2 | Parent: ../../../AGENTS.md
 
-Localizable.xcstrings: 手工维护中英文 UI 文案，包括子代理支持范围和计数依据。
+Localizable.xcstrings: 手工维护中英文 UI 文案，包括子代理支持范围、计数依据和桌面洞察文案。
 Fonts/: 统计界面从 App 内加载 Maple Mono NF CN SemiBold，HUD 启动时注册 Saira Extra Condensed SemiBold。两款字体附原始 SIL Open Font License。
+Kubai-Icons-LICENSE.txt: Duo Tone 功能图标的 Kubai MIT 许可证。
+Kubai-Icons-Skill-LICENSE.txt: 本次 Kubai Line 菜单与工具栏图标、三枚速度页 Kubai 双色图标使用的原始授权。
 LobeHub-Icons-LICENSE.txt: 图标生成器复制的 LobeHub 许可证。
-Assets.xcassets/: 生成的品牌素材、应用图标，以及独立维护的 Tokyo Neon 深浅选中颜色。
+Assets.xcassets/: 生成的品牌素材、单色模板、双色功能图标、应用图标，以及独立维护的 Tokyo Neon 深浅选中颜色。
 AppIcon.icon/: Icon Composer 应用图标源。
 
 

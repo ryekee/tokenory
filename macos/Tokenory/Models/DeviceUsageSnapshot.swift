@@ -1,5 +1,5 @@
 // [INPUT]: One versioned, aggregate-only worker snapshot per selected Mac.
-// [OUTPUT]: Filtered per-tool models, subagent summaries and activity reports for one Mac or their sum.
+// [OUTPUT]: Filtered insight history, matched request samples, per-tool models, subagent summaries and activity reports for one Mac or their sum.
 // [POS]: Shared wire format carries per-tool work days and cache savings through CloudKit publication.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -46,6 +46,8 @@ struct DeviceUsageSnapshot: Codable, Sendable {
         let workMs: Int64
     }
 
+    var completeRequestCountsOnly: Bool? = nil
+
     struct Bucket: Codable, Sendable {
         let date: String
         let hour: Int?
@@ -83,6 +85,11 @@ struct DeviceUsageSnapshot: Codable, Sendable {
         }
     }
 
+    // Older snapshots could sum a mixture of known and missing counts inside a bucket.
+    private func hasReliableRequestCount(_ bucket: Bucket) -> Bool {
+        completeRequestCountsOnly == true || bucket.summary.recordCount <= 1
+    }
+
     // Input uniqueness is structural: the caller replaces the snapshot at the same device ID.
     static func overview(devices: [String: Self], filter: UsageFilter) -> UsageReport {
         var result = DeviceOverviewAccumulator()
@@ -95,7 +102,7 @@ struct DeviceUsageSnapshot: Codable, Sendable {
         for id in devices.keys.sorted() {
             guard let snapshot = devices[id] else { continue }
             for bucket in snapshot.buckets where bucket.matches(filter) {
-                result.add(bucket)
+                result.add(bucket, requestsVerified: snapshot.hasReliableRequestCount(bucket))
                 guard includeSubagents, bucket.source == "local" else { continue }
                 if bucket.client == "codex", bucket.isSubagent { codex.add(bucket.summary) }
                 if bucket.client == "claude", bucket.isClaudeSubagent == true { claude.add(bucket.summary) }
@@ -129,6 +136,22 @@ struct DeviceUsageSnapshot: Codable, Sendable {
         )
     }
 
+    static func insightContext(devices: [String: Self], filter: UsageFilter) -> InsightContext {
+        var historyFilter = filter
+        historyFilter.from = nil
+        var days: [String: DeviceUsageAccumulator] = [:]
+        var hours = Array(repeating: Int64(0), count: 24)
+        for snapshot in devices.values {
+            for bucket in snapshot.buckets where bucket.matches(historyFilter) {
+                days[bucket.date, default: .init()].add(bucket, requestsVerified: snapshot.hasReliableRequestCount(bucket))
+                if filter.includesDay(bucket.date), let hour = bucket.hour, hours.indices.contains(hour) {
+                    hours[hour] += bucket.summary.tokens
+                }
+            }
+        }
+        return InsightContext(revision: combinedRevision(devices), history: ordered(days), hourlyTokens: hours)
+    }
+
     private static func isAntigravity(_ client: String) -> Bool {
         client == "antigravity" || client == "antigravity-cli"
     }
@@ -144,13 +167,13 @@ struct DeviceUsageSnapshot: Codable, Sendable {
         for id in devices.keys.sorted() {
             guard let snapshot = devices[id] else { continue }
             for bucket in snapshot.buckets where bucket.matches(selected) {
-                days[bucket.date, default: .init()].add(bucket)
+                days[bucket.date, default: .init()].add(bucket, requestsVerified: snapshot.hasReliableRequestCount(bucket))
                 let key = DeviceModelDay(date: bucket.date, client: bucket.client, model: bucket.model)
-                models[key, default: .init()].add(bucket)
+                models[key, default: .init()].add(bucket, requestsVerified: snapshot.hasReliableRequestCount(bucket))
                 if let hour = bucket.hour {
-                    hours[String(format: "%02d", hour), default: .init()].add(bucket)
+                    hours[String(format: "%02d", hour), default: .init()].add(bucket, requestsVerified: snapshot.hasReliableRequestCount(bucket))
                 } else {
-                    unallocated.add(bucket)
+                    unallocated.add(bucket, requestsVerified: snapshot.hasReliableRequestCount(bucket))
                 }
             }
         }
@@ -174,6 +197,7 @@ struct DeviceUsageSnapshot: Codable, Sendable {
 extension DeviceUsageSnapshot {
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
+        completeRequestCountsOnly = try fields.decodeIfPresent(Bool.self, forKey: .completeRequestCountsOnly)
         schemaVersion = try fields.decode(Int.self, forKey: .schemaVersion)
         guard schemaVersion == 1 else {
             throw DecodingIssue.unsupportedVersion
@@ -240,18 +264,18 @@ private struct DeviceOverviewAccumulator {
     var unallocated = DeviceUsageAccumulator()
     var hourly: HourlyUsage { HourlyUsage(buckets: ordered(hours), unallocated: unallocated.summary) }
 
-    mutating func add(_ bucket: DeviceUsageSnapshot.Bucket) {
-        total.add(bucket)
-        days[bucket.date, default: .init()].add(bucket)
-        clients[bucket.client, default: .init()].add(bucket)
-        providers[bucket.provider, default: .init()].add(bucket)
-        models[bucket.model, default: .init()].add(bucket)
-        clientModels[bucket.client, default: [:]][bucket.model, default: .init()].add(bucket)
+    mutating func add(_ bucket: DeviceUsageSnapshot.Bucket, requestsVerified: Bool) {
+        total.add(bucket, requestsVerified: requestsVerified)
+        days[bucket.date, default: .init()].add(bucket, requestsVerified: requestsVerified)
+        clients[bucket.client, default: .init()].add(bucket, requestsVerified: requestsVerified)
+        providers[bucket.provider, default: .init()].add(bucket, requestsVerified: requestsVerified)
+        models[bucket.model, default: .init()].add(bucket, requestsVerified: requestsVerified)
+        clientModels[bucket.client, default: [:]][bucket.model, default: .init()].add(bucket, requestsVerified: requestsVerified)
         if let hour = bucket.hour {
             let key = "\(bucket.date)T\(String(format: "%02d", hour)):00:00+08:00"
-            hours[key, default: .init()].add(bucket)
+            hours[key, default: .init()].add(bucket, requestsVerified: requestsVerified)
         } else {
-            unallocated.add(bucket)
+            unallocated.add(bucket, requestsVerified: requestsVerified)
         }
     }
 }
@@ -267,6 +291,8 @@ private struct DeviceUsageAccumulator {
     var records: Int64 = 0
     var cost: Double?
     var requests: Int64?
+    var measured = UsageRequestSample(requests: 0, tokens: 0, records: 0, estimatedCostUsd: 0)
+    var hasMissingRequests = false
     var fastTokens: Int64?
     var fastCost: Double?
     var cacheSavings: Double?
@@ -274,7 +300,7 @@ private struct DeviceUsageAccumulator {
     var activeDates: Set<String> = []
     var partialDates: Set<String> = []
 
-    mutating func add(_ bucket: DeviceUsageSnapshot.Bucket) {
+    mutating func add(_ bucket: DeviceUsageSnapshot.Bucket, requestsVerified: Bool) {
         let value = bucket.summary
         tokens += value.tokens
         input += value.tokenBreakdown.input
@@ -285,7 +311,9 @@ private struct DeviceUsageAccumulator {
         records += value.recordCount
         unpriced += value.unpricedTokens
         if let n = value.knownEstimatedCostUsd { cost = (cost ?? 0) + n }
-        if let n = value.requests { requests = (requests ?? 0) + n }
+        if requestsVerified, let n = value.requests { requests = (requests ?? 0) + n }
+        else if value.recordCount > 0 || value.tokens > 0 { hasMissingRequests = true }
+        if let sample = value.measuredRequests(verifiedCount: requestsVerified) { measured.add(sample) }
         if let n = value.fastTokens { fastTokens = (fastTokens ?? 0) + n }
         if let n = value.fastEstimatedCostUsd { fastCost = (fastCost ?? 0) + n }
         if let amount = value.knownCacheSavingsUsd, let priced = value.pricedCacheTokens {
@@ -305,11 +333,15 @@ private struct DeviceUsageAccumulator {
         else if cost == nil { status = "unknown" }
         else if unpriced > 0 { status = "partial" }
         else { status = "complete" }
-        return UsageSummary(tokens: tokens, tokenBreakdown: TokenBreakdown(input: input, output: output,
+        var result = UsageSummary(tokens: tokens, tokenBreakdown: TokenBreakdown(input: input, output: output,
                               cacheRead: cacheRead, cacheWrite: cacheWrite, reasoning: reasoning),
                             knownEstimatedCostUsd: cost, unpricedTokens: unpriced, costStatus: status,
                             recordCount: records, activeDays: Int64(activeDates.count), partialDays: Int64(partialDates.count),
-                            requests: requests, fastTokens: fastTokens, fastEstimatedCostUsd: fastCost,
+                            requests: hasMissingRequests ? nil : requests, fastTokens: fastTokens, fastEstimatedCostUsd: fastCost,
                             knownCacheSavingsUsd: cacheSavings, pricedCacheTokens: pricedCacheTokens)
+        if measured.records > 0, result.measuredRequests() != measured {
+            result.requestSample = measured
+        }
+        return result
     }
 }

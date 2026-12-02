@@ -1,6 +1,6 @@
 // [INPUT]: The macOS appearance and the data role of each mark.
 // [OUTPUT]: Tokyo Neon and Tokyo Neon Light colors, dashboard window tints, warning and dropdown colors, chart highlights and layout metrics.
-// [POS]: Shared colors and panel surfaces for the statistics workspace.
+// [POS]: Shared card surfaces and exterior headers; OverviewSpacing defines the overview title and card gaps.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 
@@ -62,26 +62,57 @@ enum WorkspaceStyle {
         case "micode": outputTokens
         case "copilot": cacheRead
         case "cline": cacheWrite
+        case "antigravity": .purple
+        case "antigravity-cli": .indigo
+        case "devin-cli": .blue
+        case "gemini": .cyan
+        case "kilo": Color(yellow)
+        case "kimi": .teal
+        case "openclaw": .red
+        case "pi": .brown
+        case "qwen": .green
         default: reasoningTokens
         }
     }
 }
 
-struct WorkspacePanel<Content: View>: View {
+enum OverviewSpacing {
+    static let titleToCard: CGFloat = 14
+    static let sectionGap: CGFloat = 32
+    static let insightGridGap: CGFloat = 12
+}
+
+struct WorkspacePanel<Header: View, Content: View>: View {
     @Environment(\.colorScheme) private var scheme
-    var surface: Color? = nil
-    @ViewBuilder let content: Content
+    let surface: Color?
+    let headerSpacing: CGFloat
+    let header: Header
+    let content: Content
+
+    init(surface: Color? = nil, headerSpacing: CGFloat = 12, @ViewBuilder header: () -> Header, @ViewBuilder content: () -> Content) {
+        self.surface = surface
+        self.headerSpacing = headerSpacing
+        self.header = header()
+        self.content = content()
+    }
+
+    init(surface: Color? = nil, @ViewBuilder content: () -> Content) where Header == EmptyView {
+        self.init(surface: surface, header: { EmptyView() }, content: content)
+    }
 
     var body: some View {
-        // Native controls use inherited foreground styles to draw their inactive bezels.
-        content
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(surface ?? WorkspaceStyle.surface(scheme), in: RoundedRectangle(cornerRadius: WorkspaceStyle.panelRadius))
-            .overlay {
-                RoundedRectangle(cornerRadius: WorkspaceStyle.panelRadius)
-                    .strokeBorder(.primary.opacity(scheme == .dark ? 0.05 : 0.035), lineWidth: 0.5)
-            }
-            .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.04), radius: 3, y: 1)
+        VStack(alignment: .leading, spacing: headerSpacing) {
+            header
+            // Native controls use inherited foreground styles to draw their inactive bezels.
+            content
+                .padding(18)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(surface ?? WorkspaceStyle.surface(scheme), in: RoundedRectangle(cornerRadius: WorkspaceStyle.panelRadius))
+                .overlay {
+                    RoundedRectangle(cornerRadius: WorkspaceStyle.panelRadius)
+                        .strokeBorder(.primary.opacity(scheme == .dark ? 0.05 : 0.035), lineWidth: 0.5)
+                }
+                .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.04), radius: 3, y: 1)
+        }
     }
 }

@@ -10,13 +10,10 @@ struct UsageHabitsView: View {
     let activity: UsageActivity
     let horizontal: Bool
     var body: some View {
-        WorkspacePanel {
+        WorkspacePanel(headerSpacing: OverviewSpacing.titleToCard, header: {
+            OverviewCardTitle(title: L("habits.title"), symbol: .usageHabits, trailingNote: L("activity.year"))
+        }) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    OverviewCardTitle(title: L("habits.title"), symbol: "clock")
-                    Spacer()
-                    Text(L("activity.year")).font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-                }
                 if let peak = activity.peak, let weekday = activity.topWeekday {
                     let total = activity.weekdayTokens.reduce(0, +)
                     HStack(alignment: .top, spacing: 24) {
@@ -130,7 +127,7 @@ struct HabitsDistribution: View {
                             .onDisappear { hover.update(nil) }
                             .selectedTooltip(avoiding: mark, pointer: tooltipPointer) {
                                 if let selected = readoutTarget {
-                                    VStack(alignment: .leading, spacing: 5) {
+                                    VStack(alignment: .leading, spacing: 4) {
                                         Text(fullLabels[selected]).fontWeight(.medium)
                                         HStack(spacing: 8) {
                                             Text("Tokens").foregroundStyle(WorkspaceStyle.subtext)

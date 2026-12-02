@@ -209,7 +209,7 @@ struct RecordsView: View {
             ProgressView().controlSize(.small).accessibilityLabel(L("usage.loading"))
         } else {
             ContentUnavailableView {
-                Label(L(title), systemImage: hasDimensions ? "line.3.horizontal.decrease.circle" : "list.bullet.rectangle")
+                Label { Text(L(title)) } icon: { DesktopSymbol(hasDimensions ? .filter : .records, size: 30) }
             } actions: {
                 if displayedFilter == store.reportSelection && !store.loading {
                     if hasOtherPages {

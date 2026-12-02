@@ -66,33 +66,34 @@ struct ImportView: View {
     @State private var pendingUndo: PendingUndo?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                Text(L("nav.imports")).font(.headline)
-                Spacer()
-                SettingsProgressIndicator(active: draft.operation == .preview || draft.operation == .undo)
-                Button(L("import.choose"), action: choose).settingsActionForeground().fixedSize()
-            }
-            if let notice = draft.notice {
-                Label(notice, systemImage: "checkmark.circle").font(.callout).foregroundStyle(.secondary)
-                    .transition(.opacity)
-            }
-            if let failure = draft.failure, failure.operation != .apply {
-                WorkspaceErrorMessage(title: failure.operation.failureTitle,
-                                      note: failure.operation == .preview ? L("import.formats_hint") : nil,
-                                      detail: failure.detail) {}
-                    .transition(.opacity)
-            }
-            if let preview = draft.preview {
-                VStack(alignment: .leading, spacing: 14) {
-                    Divider()
-                    previewDetails(preview)
+        WorkspacePanel(header: { Text(L("nav.imports")).font(.headline) }) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Spacer()
+                    SettingsProgressIndicator(active: draft.operation == .preview || draft.operation == .undo)
+                    Button(L("import.choose"), action: choose).settingsActionForeground().fixedSize()
                 }
-                .transition(.opacity)
-            }
-            if !store.sources["batches"].array.isEmpty {
-                Divider()
-                DisclosureGroup(L("import.batches")) { batchHistory }
+                if let notice = draft.notice {
+                    Label(notice, systemImage: "checkmark.circle").font(.callout).foregroundStyle(.secondary)
+                        .transition(.opacity)
+                }
+                if let failure = draft.failure, failure.operation != .apply {
+                    WorkspaceErrorMessage(title: failure.operation.failureTitle,
+                                          note: failure.operation == .preview ? L("import.formats_hint") : nil,
+                                          detail: failure.detail) {}
+                        .transition(.opacity)
+                }
+                if let preview = draft.preview {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Divider()
+                        previewDetails(preview)
+                    }
+                    .transition(.opacity)
+                }
+                if !store.sources["batches"].array.isEmpty {
+                    Divider()
+                    DisclosureGroup(L("import.batches")) { batchHistory }
+                }
             }
         }
         .clipped()
@@ -324,7 +325,7 @@ struct SourcesView: View {
             } else if !store.cloud.enabled {
                 Text(L("source.sync_paused")).font(.caption).foregroundStyle(.secondary)
             }
-            if store.sources != .null { WorkspacePanel { supportedClients } }
+            if store.sources != .null { supportedClients }
             WorkspacePanel { exportControls }
         }
         .disclosureGroupStyle(WorkspaceDisclosureStyle())
@@ -333,15 +334,17 @@ struct SourcesView: View {
 
     private var localDevice: some View {
         let groups = localGroups
-        return WorkspacePanel {
+        return WorkspacePanel(header: {
+            deviceHeading(name: store.localDeviceName, detail: L("cloud.overview.local"))
+        }) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
-                    deviceHeading(name: store.localDeviceName, detail: L("cloud.overview.local"))
+                    Spacer()
                     Button {
                         store.scan()
                     } label: {
                         ZStack {
-                            Label(L("action.scan"), systemImage: "arrow.clockwise").hidden()
+                            Label { Text(L("action.scan")) } icon: { DesktopSymbol(.scan, size: 16) }.hidden()
                             HStack(spacing: 6) {
                                 ProgressView().controlSize(.small)
                                 Text(L("status.scanning"))
@@ -352,14 +355,13 @@ struct SourcesView: View {
                                     Text(L("status.scanning"))
                                 }
                             } else {
-                                Label(L("action.scan"), systemImage: "arrow.clockwise")
+                                Label { Text(L("action.scan")) } icon: { DesktopSymbol(.scan, size: 16) }
                             }
                         }
                         .animation(DashboardMotion.animation(DashboardMotion.state, reduceMotion: reduceMotion), value: store.scanInProgress)
                     }
                     .settingsActionForeground().disabled(!store.connected || store.scanInProgress)
                 }
-                Divider()
                 if let error = store.sourcesError {
                     WorkspaceErrorMessage(
                         title: L(store.sources == .null ? "source.load_failed" : "source.refresh_failed"),
@@ -398,12 +400,12 @@ struct SourcesView: View {
     private func deviceHeading(name: String, detail: String) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Label(name, systemImage: "desktopcomputer").font(.headline).lineLimit(1)
+                Label { Text(name) } icon: { DesktopSymbol(.device, size: 18) }.font(.headline).lineLimit(1)
                 Spacer(minLength: 8)
                 Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Label(name, systemImage: "desktopcomputer").font(.headline).lineLimit(2)
+                Label { Text(name) } icon: { DesktopSymbol(.device, size: 18) }.font(.headline).lineLimit(2)
                 Text(detail).font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -492,11 +494,11 @@ struct SourcesView: View {
     }
 
     private func remoteDevice(_ device: DeviceSourceSummary) -> some View {
-        WorkspacePanel {
+        WorkspacePanel(header: {
+            deviceHeading(name: device.name, detail: LF("source.updated", device.updatedAt.formatted(
+                Date.FormatStyle(date: .abbreviated, time: .shortened, locale: Localization.locale))))
+        }) {
             VStack(alignment: .leading, spacing: 14) {
-                deviceHeading(name: device.name, detail: LF("source.updated", device.updatedAt.formatted(
-                    Date.FormatStyle(date: .abbreviated, time: .shortened, locale: Localization.locale))))
-                Divider()
                 if device.clients.isEmpty {
                     Text(L("source.empty")).foregroundStyle(.secondary).padding(.vertical, 4)
                 } else {
@@ -530,16 +532,19 @@ struct SourcesView: View {
 
     private var supportedClients: some View {
         DisclosureGroup(LF("source.supported_clients", store.clients.count)) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(L("source.local_inputs")).font(.callout).foregroundStyle(.secondary)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), alignment: .leading)], alignment: .leading, spacing: 12) {
-                    ForEach(store.clients) { client in
-                        BrandLabel(name: client.id, kind: .tool, title: client.name)
+            WorkspacePanel {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(L("source.local_inputs")).font(.callout).foregroundStyle(.secondary)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), alignment: .leading)], alignment: .leading, spacing: 12) {
+                        ForEach(store.clients) { client in
+                            BrandLabel(name: client.id, kind: .tool, title: client.name)
+                        }
                     }
+                    Text(L("source.wrapper_clients")).font(.caption).foregroundStyle(.secondary)
                 }
-                Text(L("source.wrapper_clients")).font(.caption).foregroundStyle(.secondary)
             }
         }
+        .disclosureGroupStyle(WorkspaceDisclosureStyle(isPanelHeader: true))
     }
 
     private var exportControls: some View {

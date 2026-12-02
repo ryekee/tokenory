@@ -1,0 +1,167 @@
+// [INPUT]: Insight charts and revision-scoped queries hosted in a native window.
+// [OUTPUT]: Checks for edge bars, mark-only focus and correct query reuse, refresh and retry.
+// [POS]: Protects the overview's compact insight chart against clipping and focus overlays.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+import AppKit
+import SwiftUI
+import XCTest
+@testable import Tokenory
+
+@MainActor
+final class InsightMarkRenderingTests: XCTestCase {
+    func testOverviewQueryWaitsForDemandAndReplacesOldRevisions() async throws {
+        var calls = 0
+        var failures = 0
+        var seen: [String] = []
+        var retry: (() -> Void)?
+        var fail = false
+
+        func panel(_ key: String, _ version: Int, active: Bool = true) -> some View {
+            OverviewQueryPanel(key: key, version: version, isActive: active) {
+                calls += 1
+                try await Task.sleep(for: .milliseconds(25))
+                if fail {
+                    failures += 1
+                    throw CocoaError(.fileReadUnknown)
+                }
+                return "\(key)-\(version)"
+            } content: { result in
+                let value: String = {
+                    switch result {
+                    case .loading: return "loading"
+                    case .failed(_, let action): retry = action; return "failed"
+                    case .loaded(let text): return text
+                    }
+                }()
+                let _ = seen.append(value)
+                Text(value)
+            }
+        }
+        func wait(for value: String, failures expectedFailures: Int = 0) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while (seen.last != value || failures < expectedFailures), .now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertEqual(seen.last, value)
+            XCTAssertGreaterThanOrEqual(failures, expectedFailures)
+        }
+
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 160, height: 80),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingController(rootView: panel("local", 1, active: false))
+        window.contentViewController = host
+        window.orderBack(nil)
+        try await wait(for: "loading")
+        XCTAssertEqual(calls, 0)
+
+        host.rootView = panel("local", 1)
+        try await wait(for: "local-1")
+        host.rootView = panel("remote", 1)
+        try await wait(for: "remote-1")
+        host.rootView = panel("local", 1)
+        try await wait(for: "local-1")
+        XCTAssertEqual(calls, 2)
+
+        seen.removeAll()
+        fail = true
+        host.rootView = panel("local", 2)
+        try await wait(for: "failed")
+        XCTAssertFalse(seen.contains("local-1"))
+        host.rootView = panel("remote", 1)
+        try await wait(for: "remote-1")
+        XCTAssertEqual(calls, 3)
+        host.rootView = panel("local", 2)
+        try await wait(for: "failed", failures: 2)
+        fail = false
+        try XCTUnwrap(retry)()
+        try await wait(for: "local-2")
+        XCTAssertEqual(calls, 5)
+    }
+
+    func testHourlyEdgeBarsAndFocusedMark() throws {
+        let width = 240
+        let height = 56
+        var values = Array(repeating: Int64(0), count: 24)
+        values[0] = 45
+        values[23] = 100
+
+        func render(focused: String?) throws -> NSBitmapImageRep {
+            let chart = InsightHourlyChart(values: values, peakStart: nil)
+                .frame(width: CGFloat(width), height: CGFloat(height))
+                .background(Color.black)
+                .environment(\.colorScheme, .dark)
+                .environment(\.insightFocusedMark, focused)
+            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.contentViewController = NSHostingController(rootView: chart)
+            window.setContentSize(NSSize(width: CGFloat(width), height: CGFloat(height)))
+            window.orderBack(nil)
+            let content = try XCTUnwrap(window.contentView)
+            content.layoutSubtreeIfNeeded()
+            content.displayIfNeeded()
+            let bitmap = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+            content.cacheDisplay(in: content.bounds, to: bitmap)
+            return bitmap
+        }
+
+        let normal = try render(focused: nil)
+        let focused = try render(focused: "0")
+        XCTAssertEqual(normal.pixelsWide, focused.pixelsWide)
+        XCTAssertEqual(normal.pixelsHigh, focused.pixelsHigh)
+
+        for (name, bitmap) in [("hourly-normal", normal), ("hourly-focus-00", focused)] {
+            let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+                                          uniformTypeIdentifier: "public.png")
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        func components(_ bitmap: NSBitmapImageRep, x: Int, y: Int) throws -> [CGFloat] {
+            let color = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+            return [color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent]
+        }
+
+        var changed: [(x: Int, y: Int)] = []
+        var bluePixels = Set<Int>()
+        var clippedLabelPixels: [(x: Int, y: Int)] = []
+        for y in 0..<normal.pixelsHigh {
+            for x in 0..<normal.pixelsWide {
+                let before = try components(normal, x: x, y: y)
+                let after = try components(focused, x: x, y: y)
+                if zip(before, after).contains(where: { abs($0 - $1) > 0.025 }) {
+                    changed.append((x, y))
+                    // Every changed pixel must have been part of a blue mark.
+                    XCTAssertGreaterThan(before[2], before[0] + 0.003, "Focus changed background at (\(x), \(y))")
+                }
+                if (x == 0 || x == normal.pixelsWide - 1), y > normal.pixelsHigh * 3 / 4,
+                   before[0] > 0.15, abs(before[0] - before[2]) < 0.05 {
+                    clippedLabelPixels.append((x, y))
+                }
+                if before[2] > before[0] + 0.04 && before[2] > 0.08 {
+                    bluePixels.insert(x)
+                }
+            }
+        }
+        let scale = CGFloat(normal.pixelsWide) / CGFloat(width)
+        let leftEdge = try XCTUnwrap(bluePixels.min())
+        let rightEdge = try XCTUnwrap(bluePixels.max())
+        XCTAssertLessThan(leftEdge, Int(12 * scale), "The 00 bar is not near the start")
+        XCTAssertGreaterThan(rightEdge, normal.pixelsWide - Int(12 * scale), "The 23 bar is not near the end")
+        let leftColumns = bluePixels.filter { $0 < Int(12 * scale) }.count
+        let rightColumns = bluePixels.filter { $0 >= normal.pixelsWide - Int(12 * scale) }.count
+        XCTAssertGreaterThan(leftColumns, Int(2 * scale))
+        XCTAssertEqual(leftColumns, rightColumns, accuracy: Int(scale) + 1,
+                       "The edge bars must retain equal widths")
+        XCTAssertTrue(clippedLabelPixels.isEmpty, "An edge label is clipped at the chart boundary: \(clippedLabelPixels)")
+        XCTAssertFalse(changed.isEmpty, "Focusing hour 00 did not alter its bar")
+        for point in changed {
+            XCTAssertLessThan(point.x, Int(12 * scale), "Focus changed a different hour at (\(point.x), \(point.y))")
+        }
+    }
+}

@@ -5,6 +5,34 @@ import XCTest
 @testable import Tokenory
 
 final class PresentationDataTests: XCTestCase {
+    @MainActor func testLineControlIconsAreDistinctNativeTemplates() throws {
+        var artwork = Set<Data>()
+        for glyph in DesktopLineGlyph.allCases {
+            let icon = try XCTUnwrap(Bundle.main.image(forResource: NSImage.Name(glyph.assetName)), glyph.rawValue)
+            XCTAssertTrue(icon.isTemplate, glyph.rawValue)
+            let pixels = try XCTUnwrap(icon.tiffRepresentation, glyph.rawValue)
+            XCTAssertTrue(artwork.insert(pixels).inserted, "Duplicate control artwork: \(glyph.rawValue)")
+        }
+    }
+
+    @MainActor func testDesktopGlyphsHaveDistinctArtworkInBothAppearances() throws {
+        for appearanceName in [NSAppearance.Name.aqua, .darkAqua] {
+            let appearance = try XCTUnwrap(NSAppearance(named: appearanceName))
+            appearance.performAsCurrentDrawingAppearance {
+                var seen: [Data: DesktopGlyph] = [:]
+                for glyph in DesktopGlyph.allCases {
+                    guard let icon = Bundle.main.image(forResource: NSImage.Name(glyph.assetName)),
+                          let pixels = icon.tiffRepresentation else {
+                        XCTFail("Missing artwork for \(glyph) in \(appearanceName)")
+                        continue
+                    }
+                    let duplicate = seen.updateValue(glyph, forKey: pixels)
+                    XCTAssertNil(duplicate, "\(glyph) shares artwork with \(String(describing: duplicate)) in \(appearanceName)")
+                }
+            }
+        }
+    }
+
     @MainActor func testDisplayNumberFontLoadsBundledFaceAndChineseUnits() throws {
         let resource = try XCTUnwrap(Bundle.main.url(forResource: "MapleMono-NF-CN-SemiBold", withExtension: "ttf"))
         XCTAssertNotNil(Bundle.main.url(forResource: "MapleMono-NF-CN-OFL", withExtension: "txt"))

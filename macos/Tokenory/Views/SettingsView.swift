@@ -9,19 +9,18 @@ import ServiceManagement
 private enum SettingsSection: String, CaseIterable {
     case general, hud, prices, collection, sources, cloud, data, about
     var title: String { L(self == .sources ? "nav.sources" : "settings." + rawValue) }
-    var icon: String {
+    var icon: DesktopGlyph {
         switch self {
-        case .general: "gearshape"
-        case .hud: "rectangle.on.rectangle"
-        case .prices: "dollarsign.circle"
-        case .collection: "arrow.triangle.2.circlepath"
-        case .sources: "square.stack.3d.up"
-        case .cloud: "icloud"
-        case .data: "externaldrive"
-        case .about: "info.circle"
+        case .general: .generalSettings
+        case .hud: .hudSettings
+        case .prices: .pricing
+        case .collection: .collection
+        case .sources: .sources
+        case .cloud: .syncSettings
+        case .data: .dataSettings
+        case .about: .aboutSettings
         }
     }
-
 }
 
 private enum SettingsOperation {
@@ -261,11 +260,10 @@ struct SettingsView: View {
 
     private var priceSettings: some View {
         VStack(alignment: .leading, spacing: 14) {
-            WorkspacePanel {
+            WorkspacePanel(header: { Text(L("price.automatic")).font(.headline) }) {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(alignment: .top, spacing: 20) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(L("price.automatic")).font(.headline)
                             Text(L("price.explanation")).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -297,32 +295,34 @@ struct SettingsView: View {
                 .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: priceFailure != nil)
                 .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: priceNotice)
             }
-            WorkspacePanel {
-                VStack(alignment: .leading, spacing: 16) {
-                    DisclosureGroup(L("price.rates"), isExpanded: $ratesExpanded) {
-                        if let catalog = store.priceCatalog {
-                            PriceCatalogView(providers: catalog.providers, usedModels: catalog.usedModels)
-                        } else if store.error == nil {
-                            ProgressView(L("usage.loading")).controlSize(.small)
-                        }
+            DisclosureGroup(L("price.rates"), isExpanded: $ratesExpanded) {
+                WorkspacePanel {
+                    if let catalog = store.priceCatalog {
+                        PriceCatalogView(providers: catalog.providers, usedModels: catalog.usedModels)
+                            .disclosureGroupStyle(WorkspaceDisclosureStyle())
+                    } else if store.error == nil {
+                        ProgressView(L("usage.loading")).controlSize(.small)
                     }
-                    let missingModels = store.priceCatalog?.missing ?? []
-                    if !missingModels.isEmpty {
-                        Divider()
-                        DisclosureGroup(LF("price.missing_models", missingModels.count)) {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text(L("price.missing_reason")).font(.caption).foregroundStyle(.secondary)
-                                ForEach(missingModels, id: \.self) { missing in
-                                    HStack {
-                                        BrandLabel(name: missing["model"].string ?? "", kind: .model).lineLimit(1).truncationMode(.middle)
-                                        Spacer()
-                                        Text(compactTokens(missing["tokens"].int ?? 0)).monospacedDigit()
-                                    }.font(.callout)
-                                }
+                }
+            }
+            .disclosureGroupStyle(WorkspaceDisclosureStyle(isPanelHeader: true))
+            let missingModels = store.priceCatalog?.missing ?? []
+            if !missingModels.isEmpty {
+                DisclosureGroup(LF("price.missing_models", missingModels.count)) {
+                    WorkspacePanel {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(L("price.missing_reason")).font(.caption).foregroundStyle(.secondary)
+                            ForEach(missingModels, id: \.self) { missing in
+                                HStack {
+                                    BrandLabel(name: missing["model"].string ?? "", kind: .model).lineLimit(1).truncationMode(.middle)
+                                    Spacer()
+                                    Text(compactTokens(missing["tokens"].int ?? 0)).monospacedDigit()
+                                }.font(.callout)
                             }
                         }
                     }
                 }
+                .disclosureGroupStyle(WorkspaceDisclosureStyle(isPanelHeader: true))
             }
         }
     }
@@ -542,16 +542,13 @@ struct SettingsView: View {
     }
     private var dataSettings: some View {
         VStack(alignment: .leading, spacing: 14) {
-            WorkspacePanel {
-                ImportView(draft: importDraft)
-                    .disabled(exportState.inProgress || pricingBusy
-                              || collectionStatus?.isPending == true || ledgerStatus?.isPending == true)
-            }
-            WorkspacePanel {
+            ImportView(draft: importDraft)
+                .disabled(exportState.inProgress || pricingBusy
+                          || collectionStatus?.isPending == true || ledgerStatus?.isPending == true)
+            WorkspacePanel(header: { Text(L("data.backups")).font(.headline) }) {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .top, spacing: 20) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(L("data.backups")).font(.headline)
                             Text(L("data.backup_note")).font(.callout).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -572,10 +569,9 @@ struct SettingsView: View {
                 .clipped()
                 .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: ledgerStatus?.phase.stateKey ?? 0)
             }
-            WorkspacePanel {
+            WorkspacePanel(header: { Text(L("data.location")).font(.headline) }) {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(L("data.location")).font(.headline)
                         Text(store.dataDirectory.path).font(.callout).foregroundStyle(.secondary)
                             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }

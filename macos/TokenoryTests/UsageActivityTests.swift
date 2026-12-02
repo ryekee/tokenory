@@ -122,11 +122,15 @@ final class UsageActivityTests: XCTestCase {
         let day = 24 * 7 + 3
         let cell = layout.cellFrame(at: day)
         let below = layout.cellFrame(at: day + 1)
-        let expandedEdge = CGPoint(x: cell.midX, y: below.minY + 0.5)
+        let expanded = layout.focusFrame(at: day)
+        XCTAssertGreaterThan(expanded.maxY, below.minY)
+        let expandedEdge = CGPoint(x: cell.midX, y: (below.minY + expanded.maxY) / 2)
         XCTAssertEqual(layout.position(at: expandedEdge), day + 1)
         XCTAssertEqual(layout.position(at: expandedEdge, retaining: day), day)
 
-        let gap = CGPoint(x: cell.midX, y: below.minY + 2)
+        let compressed = layout.insets(at: day + 1, selected: day).frame(in: below)
+        XCTAssertGreaterThan(compressed.minY, expanded.maxY)
+        let gap = CGPoint(x: cell.midX, y: (expanded.maxY + compressed.minY) / 2)
         XCTAssertNil(layout.position(at: gap, retaining: day))
         XCTAssertEqual(layout.position(at: CGPoint(x: below.midX, y: below.midY), retaining: day), day + 1)
 
@@ -146,23 +150,26 @@ final class UsageActivityTests: XCTestCase {
     func testInsightsSeparateActiveDaysFromCalendarDaysAndRequireCompleteCosts() {
         let now = Localization.date("2026-11-04")!
         let filter = UsageFilter(from: "2026-11-01", to: "2026-11-30")
-        let known = OverviewInsights(summary: summary(30, 3), filter: filter,
-                                     calendar: Localization.reportingCalendar, now: now)
+        func insights(_ summary: UsageSummary, range: UsageFilter) -> DesktopUsageInsights {
+            let report = UsageReport(revision: 1, summary: summary, daily: [], clients: [],
+                                     providers: [], models: [], details: [], hourly: nil)
+            return DesktopUsageInsights(report: report, filter: range, calendar: Localization.reportingCalendar,
+                                        history: [], hourlyTokens: Array(repeating: 0, count: 24), now: now)
+        }
+        let known = insights(summary(30, 3), range: filter)
         XCTAssertEqual(known.activeDayTokens, 30)
         XCTAssertEqual(known.activeDayCost, 3)
         XCTAssertEqual(known.cachedInputShare, 0)
         XCTAssertEqual(known.periodDays, 4)
         XCTAssertEqual(known.monthlyPace, 22.5)
-        XCTAssertEqual(known.costPerMillion, 100_000)
+        XCTAssertEqual(known.cacheReadSavingsUSD, 0)
 
-        let unknown = OverviewInsights(summary: summary(60, nil), filter: filter,
-                                       calendar: Localization.reportingCalendar, now: now)
+        let unknown = insights(summary(60, nil), range: filter)
         XCTAssertEqual(unknown.activeDayTokens, 60)
         XCTAssertNil(unknown.activeDayCost)
         XCTAssertNil(unknown.monthlyPace)
-        XCTAssertNil(unknown.costPerMillion)
-        let singleDay = OverviewInsights(summary: summary(30, 3), filter: UsageFilter(from: "2026-11-04", to: "2026-11-04"),
-                                         calendar: Localization.reportingCalendar, now: now)
+        XCTAssertEqual(unknown.cacheReadSavingsUSD, 0)
+        let singleDay = insights(summary(30, 3), range: .init(from: "2026-11-04", to: "2026-11-04"))
         XCTAssertNil(singleDay.monthlyPace)
     }
 

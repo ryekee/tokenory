@@ -158,6 +158,60 @@ final class CursorTooltipTests: XCTestCase {
         }
     }
 
+    func testInsightExplanationsReserveWrappedHeightAndVerticalPadding() async throws {
+        let samples = ["insight.monthly_pace", "insight.cached_input", "insight.per_request", "insight.week_rhythm", "work.title"]
+        for (language, scheme, width) in [("zh-Hans", ColorScheme.dark, 640), ("en", .light, 1040)] {
+            let size = CGSize(width: CGFloat(width), height: 360)
+            let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled],
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            let pointer = TooltipPointer()
+            pointer.move(to: CGPoint(x: 100, y: 80))
+
+            let readings = samples.map { key in
+                let help = key == "work.title" ? "work.basis" : key + "_help"
+                var explanation = Localization.string(help, language: language)
+                if key == "insight.cached_input" {
+                    explanation += " " + Localization.string("insight.savings_partial_help", language: language)
+                }
+                return InsightReading(title: Localization.string(key, language: language), value: explanation)
+            } + [InsightReading(title: "15:00", value: "123 Tokens")]
+            var controller: NSHostingController<AnyView>?
+            for reading in readings {
+                let readout = InsightTooltipReadout(reading: reading)
+                let locale = Locale(identifier: language)
+                let root = Color.clear
+                    .pointerTooltip(visible: true, avoiding: nil, pointer: pointer) { readout }
+                    .cursorTooltipSurface()
+                    .environment(\.colorScheme, scheme)
+                    .environment(\.locale, locale)
+                if let controller {
+                    controller.rootView = AnyView(root)
+                } else {
+                    controller = NSHostingController(rootView: AnyView(root))
+                    window.contentViewController = controller
+                    window.setContentSize(size)
+                    window.orderBack(nil)
+                }
+                let content = try XCTUnwrap(window.contentView)
+                content.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(30))
+                func tooltip(in view: NSView) -> NSView? {
+                    if view.identifier?.rawValue == "Tokenory.cursorTooltip" { return view }
+                    return view.subviews.lazy.compactMap { tooltip(in: $0) }.first
+                }
+                let host = try XCTUnwrap(tooltip(in: content))
+                let contentWidth = host.frame.width - 20
+                let wrappedHeight = self.size(readout.frame(width: contentWidth)
+                    .environment(\.colorScheme, scheme).environment(\.locale, locale)).height
+                XCTAssertEqual(host.frame.height, wrappedHeight + 16, accuracy: 1, "\(language) \(reading.title)")
+                XCTAssertTrue(content.bounds.contains(host.convert(host.bounds, to: content)))
+                if reading.title == "15:00" { XCTAssertLessThan(contentWidth, 120) }
+            }
+        }
+    }
+
     func testReadoutIsPaintedAboveSplitViewAndPassesMouseEventsThrough() async throws {
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 760, height: 420),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)

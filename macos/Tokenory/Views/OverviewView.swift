@@ -1,6 +1,6 @@
 // [INPUT]: Selected-range and annual reports for all Macs, this Mac, or a specific synced Mac.
-// [OUTPUT]: Rolling totals with stable device-scope spacing and overview cards scoped to the active reporting calendar.
-// [POS]: Native overview composition; expanded subagent conversations load rows as they enter the scroll viewport.
+// [OUTPUT]: Device-scoped usage insights and local Agent session work time for the active reporting calendar.
+// [POS]: The overview owns data requests above its lazy cards. Insight and work-time reads begin at first visibility.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 
@@ -55,25 +55,26 @@ private struct SubagentsCardView: View {
     }
 
     var body: some View {
-        WorkspacePanel {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .center, spacing: 8) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        OverviewCardTitle(title: L("subagents.card_title"), symbol: "arrow.triangle.branch")
-                        Text(LF("subagents.started_value", totalStarts.formatted(.number.locale(Localization.locale))))
-                            .font(.caption)
-                            .foregroundStyle(WorkspaceStyle.subtext)
-                            .monospacedDigit()
-                    }
-                    Spacer()
-                    if hasRemote { OverviewDeviceLegend() }
-                    WorkspaceInfoPopover(title: L("subagents.basis")) {
-                        Text(L("subagents.supported_only_help"))
-                            .padding(14)
-                            .frame(width: 260, alignment: .leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+        WorkspacePanel(headerSpacing: OverviewSpacing.titleToCard, header: {
+            HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    OverviewCardTitle(title: L("subagents.card_title"), symbol: .subagents)
+                    Text(LF("subagents.started_value", totalStarts.formatted(.number.locale(Localization.locale))))
+                        .font(.caption)
+                        .foregroundStyle(WorkspaceStyle.subtext)
+                        .monospacedDigit()
                 }
+                Spacer()
+                if hasRemote { OverviewDeviceLegend() }
+                WorkspaceInfoPopover(title: L("subagents.basis")) {
+                    Text(L("subagents.supported_only_help"))
+                        .padding(14)
+                        .frame(width: 260, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }) {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .top, spacing: 24) {
                     shareMetric(
                         title: L("usage.tokens"),
@@ -282,14 +283,14 @@ private struct CodexSubagentConversationView: View {
 
     var body: some View {
         DisclosureGroup {
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(conversation.agents) { agent in
                     agentRows(agent)
                 }
             }
-            .padding(.vertical, 5)
+            .padding(.vertical, 4)
         } label: {
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(title).lineLimit(1).truncationMode(.middle)
                     if let mainContextSummary {
@@ -332,7 +333,7 @@ private struct CodexSubagentConversationView: View {
     }
 
     private func conversationMetric(title: String, value: String, share: Double?, partial: Bool, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(title).foregroundStyle(WorkspaceStyle.subtext)
                 Text(value).monospacedDigit()
@@ -385,6 +386,8 @@ struct OverviewView: View {
     @State private var rankingMetric: UsageMetric = .tokens
     @State private var previousRange: (UsageDateRange, String?, String?)?
     @State private var calendarDrillDown: String?
+    @State private var insightsRequested = false
+    @State private var workTimeRequested = false
 
     private var overview: UsageReport { scope == .all ? (store.combinedOverview ?? report) : report }
     private var localAtSync: UsageReport { scope == .all ? (store.cloudLocalOverview ?? report) : report }
@@ -424,6 +427,62 @@ struct OverviewView: View {
         return calendar
     }
 
+    private struct InsightSelection: Hashable {
+        let filter: UsageFilter
+        let scope: OverviewDeviceScope?
+        let timeZone: TimeZone
+    }
+
+    private struct InsightVersion: Hashable {
+        let revision: Int64
+        let projection: Int
+        let today: String?
+    }
+
+    private struct WorkVersion: Hashable {
+        let revision: Int64
+        let lastScan: String?
+    }
+
+    var body: some View {
+        let snapshotScope: OverviewDeviceScope? = selectedRemote || multiDevice ? scope : nil
+        let selection = InsightSelection(filter: reportFilter, scope: snapshotScope, timeZone: reportingCalendar.timeZone)
+        let version = InsightVersion(revision: overview.revision,
+                                     projection: snapshotScope == nil ? 0 : store.cloud.annualVersion,
+                                     today: store.todayDay)
+        let workQuery = AgentWorkQuery(filter: reportFilter, calendar: reportingCalendar)
+        let workVersion = WorkVersion(revision: report.revision, lastScan: store.status?.lastScan?.startedAt)
+        let visible = isActive && store.dashboardIsVisible
+        let hasUsage = overview.summary.tokens > 0 || (annualCalendar?.activeDays ?? 0) > 0
+
+        // The page owns each request, so recycling an offscreen tile cannot cancel or repeat it.
+        return OverviewQueryPanel(key: selection, version: version, isActive: visible && insightsRequested && hasUsage) {
+            try await store.insights(for: overview, filter: reportFilter, calendar: reportingCalendar, snapshotScope: snapshotScope)
+        } content: { insights in
+            OverviewQueryPanel(key: workQuery, version: workVersion, isActive: visible && workTimeRequested && !selectedRemote) {
+                try await store.engine.request("agentWorkTime", payload: .encode(workQuery), as: AgentWorkReport.self)
+            } content: { work in
+                dashboard(insights: insights, work: work, hasUsage: hasUsage)
+            }
+        }
+    }
+
+    private func insightsSection(wide: Bool, hasUsage: Bool, insights: OverviewQueryState<DesktopUsageInsights>,
+                                 work: OverviewQueryState<AgentWorkReport>) -> some View {
+        DesktopInsightsView(wide: wide) {
+            if hasUsage {
+                insights.tile(title: L("overview.insights"), symbol: .insights) { UsageInsightCards(insights: $0) }
+            }
+            if !selectedRemote {
+                work.tile(title: L("work.title"), symbol: .agentWork) {
+                    AgentWorkTimeView(report: $0, deviceName: multiDevice ? store.localDeviceName : nil)
+                }
+                .onAppear { if !workTimeRequested { workTimeRequested = true } }
+            }
+        }
+        .onAppear { if !insightsRequested { insightsRequested = true } }
+    }
+
     private var antigravityToolTokens: Int64 {
         overview.clients.filter { $0.key == "antigravity" || $0.key == "antigravity-cli" }
             .reduce(0) { $0 + $1.summary.tokens }
@@ -435,17 +494,18 @@ struct OverviewView: View {
         return report
     }
 
-    var body: some View {
+    private func dashboard(insights: OverviewQueryState<DesktopUsageInsights>, work: OverviewQueryState<AgentWorkReport>,
+                           hasUsage: Bool) -> some View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 0) {
                         Color.clear.frame(height: 0).id("overview-top")
-                        LazyVStack(alignment: .leading, spacing: 20) {
+                        LazyVStack(alignment: .leading, spacing: OverviewSpacing.sectionGap) {
                             if previousRange != nil {
                                 Button { restoreRange() } label: {
                                     Label(L("overview.back"), systemImage: "arrow.left")
-                                        .padding(.horizontal, 6).padding(.vertical, 3)
+                                        .padding(.horizontal, 6).padding(.vertical, 4)
                                 }
                                 .buttonStyle(WorkspaceHoverStyle()).foregroundStyle(WorkspaceStyle.selection).font(.caption)
                             }
@@ -471,9 +531,10 @@ struct OverviewView: View {
                             let layout = geometry.size.width >= 720
                                 ? AnyLayout(HStackLayout(alignment: .top, spacing: 18))
                                 : AnyLayout(VStackLayout(alignment: .leading, spacing: 18))
-                            WorkspacePanel {
+                            WorkspacePanel(headerSpacing: OverviewSpacing.titleToCard, header: {
+                                OverviewCardTitle(title: L("overview.tools_models"), symbol: .toolsAndModels)
+                            }) {
                                 VStack(alignment: .leading, spacing: 16) {
-                                    OverviewCardTitle(title: L("overview.tools_models"), symbol: "square.grid.2x2")
                                     HStack(spacing: 12) {
                                         Picker(L("overview.sort"), selection: $rankingMetric) {
                                             ForEach(UsageMetric.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -481,7 +542,7 @@ struct OverviewView: View {
                                         Spacer()
                                         if multiDevice { OverviewDeviceLegend() }
                                         if rankingMetric.fastAmount(in: overview.summary) > 0 {
-                                            HStack(spacing: 5) {
+                                            HStack(spacing: 4) {
                                                 Capsule().fill(WorkspaceStyle.fastUsage(colorScheme)).frame(width: 10, height: 3)
                                                     .accessibilityHidden(true)
                                                 Text(L("fast.title")).font(.caption).foregroundStyle(WorkspaceStyle.subtext)
@@ -558,12 +619,8 @@ struct OverviewView: View {
                                     store.filter = filter
                                 }
                             }
-                            if overview.summary.tokens > 0 || (annualCalendar?.activeDays ?? 0) > 0 {
-                                OverviewInsightsView(
-                                    insights: OverviewInsights(summary: overview.summary, filter: reportFilter, calendar: reportingCalendar),
-                                    streak: annualCalendar.flatMap { $0.activeDays > 0 ? $0.streak : nil },
-                                    wide: geometry.size.width >= 790
-                                )
+                            if hasUsage || !selectedRemote {
+                                insightsSection(wide: geometry.size.width >= 790, hasUsage: hasUsage, insights: insights, work: work)
                             }
                             if let activity, !activity.daily.isEmpty, let calendar = annualCalendar {
                                 UsageHabitsView(report: activity, activity: calendar, horizontal: geometry.size.width >= 760)
@@ -638,10 +695,10 @@ struct OverviewView: View {
     private func totalsGrid(_ fields: [TotalField]) -> some View {
         let fast = overview.summary.fastTokens ?? 0
         let showsFast = fast > 0
-        return Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 5) {
+        return Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 4) {
             GridRow(alignment: .firstTextBaseline) {
                 ForEach(fields) { field in
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(L(field.titleKey)).font(.subheadline).foregroundStyle(WorkspaceStyle.subtext)
                         if field.explainsCost { costInfo }
                     }
@@ -671,7 +728,7 @@ struct OverviewView: View {
                                     .accessibilityLabel(LF("cloud.overview.localValue", local))
                                     .accessibilityHidden(!multiDevice)
                             } else {
-                                totalDetail(icon: "desktopcomputer", label: L("cloud.overview.local"), value: local, showsDevices: multiDevice)
+                                totalDetail(icon: .local, label: L("cloud.overview.local"), value: local, showsDevices: multiDevice)
                                     .opacity(multiDevice ? 1 : 0)
                                     .allowsHitTesting(multiDevice)
                                     .accessibilityLabel(LF("cloud.overview.localValue", local))
@@ -683,7 +740,7 @@ struct OverviewView: View {
             }
             if fields.contains(where: { $0.id == "usage.tokens" }) {
                 GridRow(alignment: .firstTextBaseline) {
-                    totalDetail(icon: "bolt.fill", label: L("fast.title"), value: compactTokens(fast))
+                    totalDetail(icon: .fast, label: L("fast.title"), value: compactTokens(fast))
                         .opacity(showsFast ? 1 : 0)
                         .allowsHitTesting(showsFast)
                         .accessibilityLabel(LF("fast.value_accessibility", compactTokens(fast)))
@@ -697,9 +754,16 @@ struct OverviewView: View {
         }
     }
 
-    private func totalDetail(icon: String, label: String, value: String, showsDevices: Bool = false) -> some View {
+    private enum TotalDetailIcon { case local, fast }
+
+    private func totalDetail(icon: TotalDetailIcon, label: String, value: String, showsDevices: Bool = false) -> some View {
         HStack(spacing: 4) {
-            Image(systemName: icon).frame(width: 13, alignment: .center)
+            Group {
+                switch icon {
+                case .local: DesktopSymbol(.device, size: 13)
+                case .fast: Image(systemName: "bolt.fill")
+                }
+            }.frame(width: 13, alignment: .center)
             ZStack(alignment: .leading) {
                 Text(L("cloud.overview.local")).hidden().accessibilityHidden(true)
                 Text(L("fast.title")).hidden().accessibilityHidden(true)
@@ -728,52 +792,6 @@ struct OverviewView: View {
 
 }
 
-private struct OverviewInsightsView: View {
-    let insights: OverviewInsights
-    let streak: (current: Int, longest: Int)?
-    let wide: Bool
-
-    var body: some View {
-        let count = [streak != nil, insights.monthlyPace != nil, insights.activeDayTokens != nil, insights.cachedInputShare != nil]
-            .filter { $0 }.count
-        if count > 0 {
-            WorkspacePanel {
-                VStack(alignment: .leading, spacing: 14) {
-                    OverviewCardTitle(title: L("overview.insights"), symbol: "lightbulb")
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 18, alignment: .leading),
-                                             count: min(wide ? 4 : 2, count)), alignment: .leading, spacing: 16) {
-                        if let streak {
-                            metric("insight.streak", LF("insight.days", streak.current),
-                                   detail: LF("insight.longest", streak.longest))
-                        }
-                        if let pace = insights.monthlyPace, let days = insights.periodDays {
-                            metric("insight.monthly_pace", usd(pace), detail: LF("insight.pace_basis", days))
-                        }
-                        if let average = insights.activeDayTokens {
-                            metric("insight.active_day", compactTokens(average) + " Tokens",
-                                   detail: insights.activeDayCost.map { LF("insight.active_day_cost", usd($0)) })
-                        }
-                        if let share = insights.cachedInputShare {
-                            metric("insight.cached_input", share.formatted(.percent.precision(.fractionLength(0...1)).locale(Localization.locale)),
-                                   detail: insights.costPerMillion.map { LF("insight.cost_per_million", usd($0)) })
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func metric(_ title: String, _ reading: String, detail: String? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(L(title)).font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-            Text(reading).font(DisplayNumberFont.font(for: .title3)).foregroundStyle(WorkspaceStyle.text)
-            if let detail { Text(detail).font(.caption2).foregroundStyle(WorkspaceStyle.subtext) }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .accessibilityElement(children: .combine)
-    }
-}
-
 private struct TokenMixView: View {
     let tokens: TokenBreakdown
     let range: DashboardDateSpan?
@@ -798,9 +816,9 @@ private struct TokenMixView: View {
             .frame(height: 5)
             .clipShape(Capsule())
             .accessibilityHidden(true)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 142), alignment: .leading)], alignment: .leading, spacing: 7) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 142), alignment: .leading)], alignment: .leading, spacing: 8) {
                 ForEach(parts.indices, id: \.self) { i in
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Circle().fill(parts[i].2).frame(width: 5, height: 5)
                         Text(L(parts[i].0)).foregroundStyle(WorkspaceStyle.subtext)
                         DashboardRollingValue(text: compactTokens(parts[i].1), value: Double(parts[i].1),
@@ -1014,7 +1032,7 @@ private struct UsageRankingView: View {
                     }
                 } label: {
                     Text(L(expanded ? "action.show_less" : "action.show_all"))
-                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .padding(.horizontal, 6).padding(.vertical, 4)
                 }
                 .buttonStyle(WorkspaceHoverStyle()).font(.caption).foregroundStyle(WorkspaceStyle.selection)
             }
@@ -1035,7 +1053,7 @@ private struct UsageRankingView: View {
                 HStack(spacing: 8) {
                     BrandIcon(name: model.key, kind: .model, size: 14)
                     Text(model.key).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 5)
+                    Spacer(minLength: 4)
                     Text(text).monospacedDigit().fixedSize()
                 }
                 .font(.caption)
@@ -1052,8 +1070,8 @@ private struct UsageRankingView: View {
         let partial = metric == .cost && ((subagents.cost?.unpricedTokens ?? 0) > 0 || group.summary.unpricedTokens > 0)
         let label = share.map { subagentShareText($0, partial: partial) }
             ?? subagents.starts.formatted(.number.locale(Localization.locale))
-        return HStack(spacing: 3) {
-            Image(systemName: "arrow.triangle.branch").font(.system(size: 9, weight: .semibold))
+        return HStack(spacing: 4) {
+            DesktopSymbol(.subagents, size: 10)
             Text(label).monospacedDigit()
         }
         .font(.caption2.weight(.medium))
@@ -1062,9 +1080,9 @@ private struct UsageRankingView: View {
         .background(WorkspaceStyle.selection.opacity(0.11), in: Capsule())
         .fixedSize()
         .cursorTooltip(enabled: true) {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Image(systemName: "arrow.triangle.branch").foregroundStyle(WorkspaceStyle.selection)
+                    DesktopSymbol(.subagents, size: 14)
                     Text(title).fontWeight(.semibold).foregroundStyle(WorkspaceStyle.text)
                     Spacer(minLength: 10)
                     Text(LF("subagents.started_value", subagents.starts.formatted(.number.locale(Localization.locale))))
@@ -1091,16 +1109,14 @@ private struct UsageRankingView: View {
         let share = subagentShare(badge, in: group)
         let partial = metric == .cost && ((subagents.cost?.unpricedTokens ?? 0) > 0 || group.summary.unpricedTokens > 0)
         return HStack(spacing: 8) {
-            Image(systemName: "arrow.triangle.branch")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(WorkspaceStyle.selection)
+            DesktopSymbol(.subagents, size: 14)
                 .frame(width: 14, alignment: .center)
             Text(title)
                 .foregroundStyle(WorkspaceStyle.text)
                 .fontWeight(.medium)
             Text(LF("subagents.started_value", subagents.starts.formatted(.number.locale(Localization.locale))))
                 .foregroundStyle(WorkspaceStyle.subtext)
-            Spacer(minLength: 5)
+            Spacer(minLength: 4)
             Text(subagentMetricText(subagents)).monospacedDigit().fixedSize()
                 .foregroundStyle(WorkspaceStyle.text)
             if let share {
@@ -1123,7 +1139,7 @@ private struct UsageRankingView: View {
         let fastText = metric.fastReadout(in: summary)
         return HStack(spacing: 10) {
             BrandIcon(name: group.key, kind: kind, size: 18)
-            VStack(spacing: 7) {
+            VStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Text(kind == .tool ? clientName(group.key) : group.key).lineLimit(1).truncationMode(.middle)
                         .foregroundStyle(WorkspaceStyle.text)

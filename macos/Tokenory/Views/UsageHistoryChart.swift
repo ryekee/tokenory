@@ -24,21 +24,16 @@ struct UsageHistoryChart: View {
     }
     private func historyPanel(_ data: UsageHistory) -> some View {
         let legend = data.series.sorted { ($0.total ?? -1) > ($1.total ?? -1) }
-        return WorkspacePanel {
+        return WorkspacePanel(headerSpacing: OverviewSpacing.titleToCard, header: {
+            OverviewCardTitle(title: L("history.title"), symbol: .usageHistory, trailingNote: L("activity.year"))
+        }) {
             VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .top) {
-                    OverviewCardTitle(title: L("history.title"), symbol: "chart.xyaxis.line", subtitle: L("activity.year"))
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 5) {
-                        Text(L(metric == .tokens ? "history.total_tokens" : data.unpricedTokens > 0 ? "cost.known" : "cost.estimate"))
-                            .font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-                        Text(metric == .tokens ? compactTokens(Int64(data.total ?? 0)) : usd(data.total))
-                            .font(DisplayNumberFont.font(for: .title3))
-                    }
-                }.foregroundStyle(WorkspaceStyle.text)
                 ViewThatFits(in: .horizontal) {
-                    HStack { metricControls; Spacer(); filterControls }.frame(maxWidth: .infinity, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 10) { metricControls; filterControls }.frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 12) { metricControls; filterControls; Spacer(); total(data) }
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack { metricControls; Spacer(); total(data) }
+                        filterControls
+                    }
                 }
                 if data.series.isEmpty {
                     Text(L("usage.empty")).font(.callout).foregroundStyle(WorkspaceStyle.subtext)
@@ -60,13 +55,22 @@ struct UsageHistoryChart: View {
                             }
                         } label: {
                             Text(L(expandedLegend ? "action.show_less" : "action.show_all"))
-                                .padding(.horizontal, 6).padding(.vertical, 3)
+                                .padding(.horizontal, 6).padding(.vertical, 4)
                         }
                         .buttonStyle(WorkspaceHoverStyle()).font(.caption).foregroundStyle(WorkspaceStyle.selection)
                     }
                 }
             }
         }
+    }
+    private func total(_ data: UsageHistory) -> some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            Text(L(metric == .tokens ? "history.total_tokens" : data.unpricedTokens > 0 ? "cost.known" : "cost.estimate"))
+                .font(.caption).foregroundStyle(WorkspaceStyle.subtext)
+            Text(metric == .tokens ? compactTokens(Int64(data.total ?? 0)) : usd(data.total))
+                .font(DisplayNumberFont.font(for: .title3)).foregroundStyle(WorkspaceStyle.text)
+        }
+        .fixedSize(horizontal: true, vertical: false)
     }
     private var metricControls: some View {
         HStack(spacing: 10) {
@@ -195,7 +199,7 @@ private struct HistoryPlot: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 8) {
             plot.frame(height: 240)
             if let index = selectedIndex, inspection.pinned == data.days[index].key {
                 PinnedChartReadout(clear: {
@@ -378,7 +382,7 @@ struct HistoryDayReadout: View {
     let width: CGFloat
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption.weight(.semibold))
             if average { Text(L("history.average")).font(.caption2).foregroundStyle(WorkspaceStyle.subtext) }
             ForEach(0..<rowCount, id: \.self) { slot in
@@ -387,7 +391,7 @@ struct HistoryDayReadout: View {
                     .overlay(alignment: .leading) {
                         if slot < rows.count {
                             let row = rows[slot]
-                            HStack(spacing: 7) {
+                            HStack(spacing: 8) {
                                 Circle().fill(row.color).frame(width: 6, height: 6)
                                 Text(row.model).truncationMode(.middle)
                                 Spacer(minLength: 4)
