@@ -6,6 +6,7 @@ mod antigravity;
 mod cline;
 mod gemini;
 mod kimi;
+mod session_titles;
 mod qwen;
 
 use crate::{
@@ -1109,25 +1110,55 @@ pub struct Report {
 }
 
 impl Report {
-    pub(crate) fn add_conversation_titles(&mut self, home: &Path) {
-        for client in ["codex", "antigravity", "antigravity-cli"] {
-            let sessions: HashSet<_> = self.turns.iter().filter(|t| t.client == client)
-                .map(|t| t.session_id.as_str()).collect();
-            if sessions.is_empty() { continue; }
-            let index = if client == "codex" {
-                crate::queries::codex_titles(home)
-            } else {
-                crate::queries::antigravity_titles(home, client)
+    pub(crate) fn add_conversation_titles(
+        &mut self,
+        config: &crate::config::Config,
+        claude_titles: &mut crate::claude_subagents::CustomTitleCache,
+    ) {
+        let home = &config.home_dir;
+        let mut selected: HashMap<&str, HashSet<&str>> = HashMap::new();
+        for turn in &self.turns {
+            if matches!(
+                turn.client.as_str(),
+                "codex" | "antigravity" | "antigravity-cli" | "opencode" | "claude" | "devin-cli"
+            ) {
+                selected
+                    .entry(&turn.client)
+                    .or_default()
+                    .insert(&turn.session_id);
+            }
+        }
+        for (client, sessions) in selected {
+            let extra = config
+                .extra_scan_paths
+                .get(client)
+                .map_or(&[][..], Vec::as_slice);
+            let titles = match client {
+                "opencode" => session_titles::opencode(home, extra, sessions),
+                "devin-cli" => session_titles::devin(home, extra, sessions),
+                "claude" => claude_titles.selected(sessions, home, extra),
+                _ => {
+                    let index = if client == "codex" {
+                        crate::queries::codex_titles(home)
+                    } else {
+                        crate::queries::antigravity_titles(home, client)
+                    };
+                    sessions
+                        .into_iter()
+                        .filter_map(|id| {
+                            let title = if client == "codex" {
+                                crate::queries::codex_title(&index, id)
+                            } else {
+                                index.get(id)
+                            }?;
+                            Some((id.to_owned(), title.clone()))
+                        })
+                        .collect()
+                }
             };
-            let titles: HashMap<_, _> = sessions.into_iter().filter_map(|id| {
-                let title = if client == "codex" {
-                    crate::queries::codex_title(&index, id)
-                } else {
-                    index.get(id)
-                }?;
-                Some((id.to_owned(), title.clone()))
-            }).collect();
-            if !titles.is_empty() { self.conversation_titles.insert(client.to_owned(), titles); }
+            if !titles.is_empty() {
+                self.conversation_titles.insert(client.to_owned(), titles);
+            }
         }
     }
 }

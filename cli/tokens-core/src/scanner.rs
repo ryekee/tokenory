@@ -1240,7 +1240,7 @@ pub fn discover_openclaw_agent_dbs(agents_root: &Path) -> Vec<PathBuf> {
 /// and anything that does not end in `.db`.
 ///
 /// Returns a sorted, deterministic list for stable downstream behavior.
-pub(crate) fn discover_opencode_dbs(data_dir: &Path) -> Vec<PathBuf> {
+pub fn discover_opencode_dbs(data_dir: &Path) -> Vec<PathBuf> {
     let entries = match std::fs::read_dir(data_dir) {
         Ok(entries) => entries,
         Err(_) => return Vec::new(),
@@ -1365,7 +1365,7 @@ pub(crate) fn discover_micode_dbs_in_dirs(dirs: impl IntoIterator<Item = PathBuf
 /// configured extra scan roots. Extra roots preserve the generic scanner's
 /// behavior: a root may be the database itself or a directory containing one
 /// or more `sessions.db` files.
-fn discover_devin_cli_dbs(roots: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+pub fn discover_devin_cli_dbs(roots: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     dedup_dbs_by_canonical_path(
         roots
             .into_iter()

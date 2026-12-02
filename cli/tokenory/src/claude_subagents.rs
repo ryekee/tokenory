@@ -1,5 +1,5 @@
 // [INPUT]: Claude sidechain identities on locally scanned requests and parent transcript titles.
-// [OUTPUT]: Conversation and model totals from effective usage, with starts on the first observed request day.
+// [OUTPUT]: Conversation and model totals, plus selected transcript titles for the overview and speed report.
 // [POS]: Read-only aggregation shares identity and first-request rules with device snapshots.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -157,7 +157,7 @@ struct TranscriptTitle {
     custom_title: Option<String>,
 }
 
-fn read_parent_title(path: &Path, session_id: &str) -> Option<String> {
+fn read_parent_title(path: &Path, session_id: &str, include_ai_title: bool) -> Option<String> {
     let file = File::open(path).ok()?;
     let mut ai_title = None;
     let mut custom_title = None;
@@ -165,7 +165,7 @@ fn read_parent_title(path: &Path, session_id: &str) -> Option<String> {
         .lines()
         .map_while(std::result::Result::ok)
     {
-        if !line.contains(r#""ai-title""#) && !line.contains(r#""custom-title""#) {
+        if !line.contains(r#""custom-title""#) && !(include_ai_title && line.contains(r#""ai-title""#)) {
             continue;
         }
         let Ok(entry) = serde_json::from_str::<TranscriptTitle>(&line) else {
@@ -175,7 +175,7 @@ fn read_parent_title(path: &Path, session_id: &str) -> Option<String> {
             continue;
         }
         let (value, slot) = match entry.kind.as_str() {
-            "ai-title" => (entry.ai_title, &mut ai_title),
+            "ai-title" if include_ai_title => (entry.ai_title, &mut ai_title),
             "custom-title" => (entry.custom_title, &mut custom_title),
             _ => continue,
         };
@@ -190,18 +190,62 @@ fn read_parent_title(path: &Path, session_id: &str) -> Option<String> {
 }
 
 pub(crate) fn add_titles(reports: [&mut Option<Report>; 2], home: &Path, extra_paths: &[PathBuf]) {
-    let mut pending: HashSet<&str> = reports
+    let pending = reports
         .iter()
-        .filter_map(|report| report.as_ref())
-        .flat_map(|report| {
-            report
-                .conversations
+        .filter_map(|r| r.as_ref())
+        .flat_map(|r| {
+            r.conversations
                 .iter()
                 .map(|conversation| conversation.id.as_str())
         })
         .collect();
+    let titles = transcript_titles(pending, home, extra_paths, |path, id| {
+        read_parent_title(path, id, true)
+    });
+    for report in reports.into_iter().filter_map(Option::as_mut) {
+        for conversation in &mut report.conversations {
+            conversation.title = titles.get(&conversation.id).cloned();
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct CustomTitleCache {
+    files: HashMap<PathBuf, (std::time::SystemTime, u64, Option<String>)>,
+}
+
+impl CustomTitleCache {
+    pub(crate) fn selected(
+        &mut self,
+        sessions: HashSet<&str>,
+        home: &Path,
+        extra: &[PathBuf],
+    ) -> HashMap<String, String> {
+        // Keep only this selection. An unchanged transcript, including a titleless one,
+        // is opened at most once across repeated speed-page refreshes.
+        let mut previous = std::mem::take(&mut self.files);
+        transcript_titles(sessions, home, extra, |path, id| {
+            let meta = path.metadata().ok()?;
+            let modified = meta.modified().ok()?;
+            let title = match previous.remove(path) {
+                Some((time, len, value)) if time == modified && len == meta.len() => value,
+                _ => read_parent_title(path, id, false),
+            };
+            self.files
+                .insert(path.to_owned(), (modified, meta.len(), title.clone()));
+            title
+        })
+    }
+}
+
+fn transcript_titles(
+    mut pending: HashSet<&str>,
+    home: &Path,
+    extra_paths: &[PathBuf],
+    mut read: impl FnMut(&Path, &str) -> Option<String>,
+) -> HashMap<String, String> {
     if pending.is_empty() {
-        return;
+        return HashMap::new();
     }
     let roots = tokens_core::scanner::default_scan_roots(
         &home.to_string_lossy(),
@@ -223,7 +267,7 @@ pub(crate) fn add_titles(reports: [&mut Option<Report>; 2], home: &Path, extra_p
                 continue;
             };
             if pending.contains(id) {
-                if let Some(title) = read_parent_title(path, id) {
+                if let Some(title) = read(path, id) {
                     titles.insert(id.to_owned(), title);
                     pending.remove(id);
                     if pending.is_empty() {
@@ -233,9 +277,5 @@ pub(crate) fn add_titles(reports: [&mut Option<Report>; 2], home: &Path, extra_p
             }
         }
     }
-    for report in reports.into_iter().filter_map(Option::as_mut) {
-        for conversation in &mut report.conversations {
-            conversation.title = titles.get(&conversation.id).cloned();
-        }
-    }
+    titles
 }

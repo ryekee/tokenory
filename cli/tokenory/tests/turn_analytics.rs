@@ -822,3 +822,152 @@ async fn legacy_opencode_retracts_reopened_turn_except_when_sqlite_owns_it() {
         "the stale JSON must not retract SQLite's completed turn"
     );
 }
+
+#[test]
+fn speed_titles_use_selected_saved_names_and_skip_hud_queries() {
+    use std::{
+        fs,
+        io::{BufRead, BufReader, Write},
+        process::{Command, Stdio},
+    };
+    let home = tempfile::tempdir().unwrap();
+    let ledger = tempfile::tempdir().unwrap();
+    let open_dir = home.path().join(".local/share/opencode");
+    let old_dir = open_dir.join("storage/session/project");
+    fs::create_dir_all(&old_dir).unwrap();
+    let open = rusqlite::Connection::open(open_dir.join("opencode-stable.db")).unwrap();
+    open.execute_batch("CREATE TABLE session_v2(id TEXT PRIMARY KEY,title TEXT);
+                        CREATE TABLE session(id TEXT PRIMARY KEY,title TEXT);
+                        INSERT INTO session_v2 VALUES('modern','  Current   name '),('cleared',' ');
+                        INSERT INTO session VALUES('modern','Old'),('cleared','Old'),('v1','V1 name'),('absent','Private unrelated name');").unwrap();
+    for (id, title) in [
+        ("json", "Legacy name"),
+        ("modern", "Obsolete legacy name"),
+        ("cleared", "Obsolete"),
+    ] {
+        fs::write(
+            old_dir.join(format!("{id}.json")),
+            json!({"id":id,"title":title}).to_string(),
+        )
+        .unwrap();
+    }
+    let custom_dir = home.path().join("custom-projects");
+    fs::create_dir(&custom_dir).unwrap();
+    let custom = custom_dir.join("custom.jsonl");
+    let entries = [
+        json!({"type":"custom-title","sessionId":"other","customTitle":"Different user"}),
+        json!({"type":"custom-title","sessionId":"custom","customTitle":"Old"}),
+        json!({"type":"custom-title","sessionId":"custom","customTitle":"  Saved   Claude "}),
+    ];
+    fs::write(
+        &custom,
+        entries
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    fs::write(
+        custom_dir.join("auto.jsonl"),
+        json!({"type":"ai-title","sessionId":"auto","aiTitle":"custom-title"}).to_string(),
+    )
+    .unwrap();
+    let devin_dir = home.path().join(".local/share/devin/cli");
+    fs::create_dir_all(&devin_dir).unwrap();
+    let devin = rusqlite::Connection::open(devin_dir.join("sessions.db")).unwrap();
+    devin.execute_batch("CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT);
+                         INSERT INTO sessions VALUES('modern','  Devin   title '),('blank','  '),('unselected','Hidden');").unwrap();
+    let cline_dir = home.path().join(".cline/data/tasks");
+    fs::create_dir_all(&cline_dir).unwrap();
+    fs::write(cline_dir.join("taskHistory.json"), json!([{"id":"100","task":"First message is not a saved title"}]).to_string()).unwrap();
+    let config = tokenory::config::Config {
+        home_dir: home.path().into(),
+        timezone: "UTC".into(),
+        interval_seconds: 86400,
+        extra_scan_paths: [("claude".into(), vec![custom_dir])].into_iter().collect(),
+    };
+    config.save(ledger.path()).unwrap();
+    let db = Database::open(ledger.path()).unwrap();
+    let template = parsed(&claude()).remove(0);
+    let turns: Vec<_> = [
+        ("opencode", "modern"),
+        ("opencode", "modern"),
+        ("opencode", "v1"),
+        ("opencode", "cleared"),
+        ("opencode", "json"),
+        ("claude", "custom"),
+        ("claude", "auto"),
+        ("devin-cli", "modern"),
+        ("devin-cli", "blank"),
+        ("cline", "100"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (client, session))| {
+        let mut turn = template.clone();
+        turn.id = format!("{client}-{i}");
+        turn.client = client.into();
+        turn.session_id = session.into();
+        turn
+    })
+    .collect();
+    codex_turns::persist(&db.connection, &turns, "UTC").unwrap();
+    drop(db);
+    let mut child = Command::new(assert_cmd::cargo::cargo_bin!("tokenory"))
+        .args([
+            "--data-dir",
+            ledger.path().to_str().unwrap(),
+            "worker",
+            "--stdio",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut ask = |selector: Value| {
+        writeln!(
+            input,
+            "{}",
+            json!({"version":1,"id":"titles","operation":"turnAnalytics","payload":selector})
+        )
+        .unwrap();
+        loop {
+            let response: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+            if response["id"] == "titles" {
+                assert!(response.get("error").is_none(), "{response}");
+                break response["result"].clone();
+            }
+        }
+    };
+    let hud = ask(
+        json!({"from":"2026-11-14","to":"2026-11-14","timestampFromMs":template.start_ms,"timestampToMs":template.end_ms}),
+    );
+    assert_eq!(hud["turns"].as_array().unwrap().len(), turns.len());
+    assert!(hud.get("conversationTitles").is_none());
+    let selected = ask(json!({"client":"opencode"}));
+    assert_eq!(
+        selected["conversationTitles"],
+        json!({"opencode":{"modern":"Current name","v1":"V1 name","json":"Legacy name"}})
+    );
+    assert_eq!(ask(json!({"client":"devin-cli"}))["conversationTitles"], json!({"devin-cli":{"modern":"Devin title"}}));
+    assert!(ask(json!({"client":"cline"})).get("conversationTitles").is_none());
+    let claude_names = ask(json!({"client":"claude"}));
+    assert_eq!(
+        claude_names["conversationTitles"],
+        json!({"claude":{"custom":"Saved Claude"}})
+    );
+    fs::write(
+        &custom,
+        json!({"type":"custom-title","sessionId":"custom","customTitle":"Renamed"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        ask(json!({"client":"claude"}))["conversationTitles"],
+        json!({"claude":{"custom":"Renamed"}})
+    );
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}

@@ -1,5 +1,5 @@
 // [INPUT]: 接收原生应用的 JSON 请求，读取采集和价格数据。
-// [OUTPUT]: 输出协议响应、按需精简的设置费率目录、分页记录、系统时区设置、分块设备快照、有效来源、对话及回合查询、扫描状态和账本更新事件。
+// [OUTPUT]: 输出协议响应、HUD 与菜单栏使用的实时合计及工具分组、按需精简的设置费率目录、分页记录、系统时区设置、分块设备快照、有效来源、对话、回合及 Agent 工时查询、扫描状态和账本更新事件。
 // [POS]: 单写者 worker 合并日志事件与活跃文件检查，协调全量/增量采集、排队手动扫描、计价和查询。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -266,7 +266,7 @@ pub fn export(
     output.flush()?;
     Ok(())
 }
-fn execute(db: &mut Database, config: &mut Config, op: &str, v: Value) -> Result<Value> {
+fn execute(db: &mut Database, config: &mut Config, claude_titles: &mut crate::claude_subagents::CustomTitleCache, op: &str, v: Value) -> Result<Value> {
     match op {
         "overview" => Ok(serde_json::to_value(queries::overview_with_claude_paths(
             db,
@@ -292,7 +292,7 @@ fn execute(db: &mut Database, config: &mut Config, op: &str, v: Value) -> Result
             let filter: Filter = payload(v)?;
             let mut report = crate::turn_analytics::query(db, &filter)?;
             if filter.timestamp_from_ms.is_none() {
-                report.add_conversation_titles(&config.home_dir);
+                report.add_conversation_titles(config, claude_titles);
             }
             Ok(serde_json::to_value(report)?)
         }
@@ -404,6 +404,7 @@ fn start_scan(
 }
 pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut claude_titles = crate::claude_subagents::CustomTitleCache::default();
     let mut cache_savings = Some(crate::cache_savings::Backfill::default());
     let mut savings_due = Instant::now() + Duration::from_millis(250);
     let mut watcher = crate::codex_watch::start(&config)
@@ -474,7 +475,7 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
            "refreshPrices"=>{
             if price_task.is_some(){reply(&r.id,Err(anyhow!("price refresh already running")))?;}else{price_task=Some(tokio::spawn(fetch_prices(r.id)));}
            },
-           _=>{let result=execute(db,&mut config,&r.operation,r.payload);
+           _=>{let result=execute(db,&mut config,&mut claude_titles,&r.operation,r.payload);
                if r.operation == "updateSettings" && result.is_ok() {
                    watcher = crate::codex_watch::start(&config).map_err(|error| { eprintln!("Codex watch reconfiguration failed: {error}"); error }).ok();
                    active_files = crate::codex_watch::ActiveFiles::new(&config);
