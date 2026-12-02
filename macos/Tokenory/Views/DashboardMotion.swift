@@ -24,11 +24,10 @@ enum DashboardMotion {
     static let hudShowDuration: TimeInterval = 0.16
     static let hudHideDuration: TimeInterval = 0.14
 
-    static let tab = Animation.snappy(duration: 0.22, extraBounce: 0.04)
+    static let tab = Animation.snappy(duration: tabDuration, extraBounce: 0.04)
     static let disclosure = Animation.easeOut(duration: disclosureDuration)
     static let pagination = Animation.easeOut(duration: paginationDuration)
     static let panel = Animation.easeOut(duration: panelDuration)
-    static let inlineReveal = Animation.snappy(duration: 0.20, extraBounce: 0)
     static let hover = Animation.easeOut(duration: hoverDuration)
     static let calendarCell = Animation.spring(response: 0.36, dampingFraction: 0.82)
     static let press = Animation.easeOut(duration: pressDuration)
