@@ -2,12 +2,14 @@
 Swift 6 + SwiftUI + Rust + SQLite + Sparkle 2.10.1
 
 ## 模块地图
-- `macos/Tokenory/`：原生菜单栏和统计窗口。通过 IPC 调用 Rust worker。超时记录在 macOS 统一日志的 `ee.ryek.tokenory / EngineIPC`。后台读取保留可用读数和内部诊断，需要重试或确认的错误卡片使用警告底色和文字按钮。全年活动日历和回合统计在后台整理，记录按账本版本分页并显示归档时区的时分，详情按需加载价格快照。设置按分区取数。统计窗口侧栏常驻，分栏材质延伸至顶边，页面筛选悬浮在左上角，总览可按名称查看单台 Mac 或所有设备的合计，明细另设对话筛选，日期和扫描位于右上角。主窗口关闭后隐藏，HUD 的三击动作选为忽略时，第二击直接唤回窗口。总览包含洞察、原位日期检查、固定图表读数及工具下的模型聚合。历史导入由 worker 识别格式，保存与重估在原有卡片内反馈。
+- `macos/Tokenory/`：原生菜单栏和统计窗口。通过 IPC 调用 Rust worker。超时记录在 macOS 统一日志的 `ee.ryek.tokenory / EngineIPC`。后台读取保留可用读数和内部诊断，需要重试或确认的错误卡片使用警告底色和文字按钮。全年活动日历和回合统计在后台整理，记录按账本版本分页并显示归档时区的时分，详情按需加载价格快照。设置按分区取数。统计窗口侧栏常驻，分栏材质延伸至顶边，页面筛选悬浮在左上角，总览可按名称查看单台 Mac 或所有设备的合计，明细另设对话筛选，日期和扫描位于右上角。主窗口关闭后隐藏，HUD 的三击动作选为忽略时，第二击直接唤回窗口。总览按所选设备和日期显示九项用量洞察，另在同一网格的「工时」小卡中展示本机累计工时和各工具时长。支持原位日期检查、固定图表读数及工具下的模型聚合。历史导入由 worker 识别格式，保存与重估在原有卡片内反馈。
 - `macos/TokenoryTests/`：原生状态、展示和协议测试。
 - `cli/tokenory/`：本地账本、采集、导入、计价和 IPC。SQLite 实时监听跳过共享内存通知，手动扫描可在增量采集结束后执行。子代理查询在 `src/codex_subagents`、`src/antigravity_subagents.rs` 和 `src/claude_subagents.rs`；data 保存离线全量目录。
-- 手机洞察同步：设备快照按北京时间和工具传输已完成回合的 Agent 工时，按每笔记录的历史费率计算缓存净节省，并附已计价的缓存 token 数。旧版快照可省略这些字段。
+- 手机洞察同步：设备快照按北京时间和工具传输已完成回合的 Agent 工时，也传输按历史费率计算的缓存净节省及已计价的缓存 token 数。旧版快照可省略这些字段。
 - 多 Mac 同步：`cli/tokenory/src/device_snapshot.rs` 导出有效账本的用量及子代理汇总。原生代码位于 `macos/Tokenory/`，其中 `Models/DeviceUsageSnapshot.swift` 按设备计算总览与活动图，`Services/DeviceCloudSync.swift` 管理私有库的设备授权、快照替换和撤回，`Stores/DeviceSyncStore.swift` 对接本机 worker、云端和界面。
 - `cli/tokens-core/`：上游日志解析及价格数据适配。Codex 补计上下文压缩用量，采集 `.jsonl.zst` 历史归档并与文本副本去重。Pi 按日志条目及时间区分独立请求。Devin CLI 按会话内请求去重，Antigravity App、Insiders 与 CLI 直读本地 SQLite 并与旧缓存去重。Copilot 合并 SDK 日志与既有来源，Hermes 按助手消息时间分配累计用量，TRAE CLI 直接读取独立的本机日志。
+- `assets/line/`：菜单栏弹窗和 Liquid Glass 工具栏使用 Kubai 单色轮廓图标，模板跟随控件前景色。
+- `assets/duotone/`：与移动端共用图形的 Kubai 双色功能图标，由 `script/generate_duotone_icons.mjs` 生成桌面主题的明暗素材。
 - `assets/brand/`：产品图标和原生品牌资源的生成源；providers 为生成的全量供应商品牌源。
 - `script/`：构建、资源生成、签名和发布入口。
 - `DESIGN.md`：UI/UX 设计规范与验收清单。
@@ -20,20 +22,27 @@ Swift 6 + SwiftUI + Rust + SQLite + Sparkle 2.10.1
 ## 入口和约束
 - `macos/project.yml`：XcodeGen 项目源。不要手改生成的 Xcode 项目。
 - `cli/Cargo.toml`：Rust workspace。
-- `script/build_and_run.sh`：构建并启动原生应用。
+- 用户说「把最新的 build 开起来」时，运行 `./script/build_and_run.sh`。默认构建 Release，在临时目录完成 Developer ID 签名、严格验签及 CloudKit Production 权限核对。验证通过后退出旧版和本项目的 QA 实例，打开 `.build/trials/latest/Tokenory.app`。确认新窗口可见后，再将本项目的临时 QA 应用移到废纸篓。
+- 新建可丢弃的 QA 应用副本放在 `.build/qa-instances/`，使用 `ee.ryek.tokenory.qa.<name>` 标识。签名试用包放在 `.build/trials/`，账本和测试报告单独存放。
 - `script/generate_brand_icons.py`：由 `assets/brand/` 下的字形和供应商品牌素材生成原生资源。
 - `cargo test --manifest-path cli/Cargo.toml -p tokenory`：账本测试。
-- `xcodebuild test -project macos/Tokenory.xcodeproj -scheme Tokenory -derivedDataPath .build/xcode -destination 'platform=macOS'`：原生测试。
+- `xcodebuild test -project macos/Tokenory.xcodeproj -scheme Tokenory -derivedDataPath .build/xcode -destination 'platform=macOS'`：原生测试。改过 worker 或 IPC 时，先用 `cargo build --manifest-path cli/Cargo.toml -p tokenory` 重建 Debug helper。做 Release 对照时加 `--release`。Xcode 会把相应配置下已有的二进制复制进应用包。
 - 新记录按系统时区归档，已有归档日期及导入日期保留。多 Mac 汇总沿用共同交换时区。
 - 价格更新自动回填待计价记录并备份；已有金额重估先预览并备份。
 - 源成本、标准费率估算和订阅扣费保持独立。
 - 修改模块时更新文件契约、模块地图和对应使用说明。
 
-## 桌面交互性能防回退
+## 桌面交互性能目标
 
-改动总览卡片、图表、列表、设置、窗口生命周期或它们共用的 Store、IPC 时，先确定哪个用户操作会多做工作。改动前留一份该操作的基线，交付时复测同一路径。新增洞察或工时卡时，把全量计算放在对应页面的数据请求中，避免每次 HUD 刷新、滚动或鼠标移动都重新计算。
+所有桌面功能共用以下目标。设计新功能时，先确定用户做哪个动作、何时看到结果，以及该功能何时可以停止工作。
 
-| 交互 | 需要保留的行为 |
+- **输入及时得到反馈。** 滚动跟手，点击、展开和开窗后尽快显示可交互内容。扫描、聚合、排序和大对象解析放在交互路径之外。动效可打断，并遵循「减少动态效果」。
+- **工作量跟随实际需求。** 滚动一屏、移动指针或切换一个选中项，只更新受影响的内容。同一张卡片滚出再滚回，复用当前设备、筛选和账本版本的结果。HUD 和菜单栏的高频读取只取实际显示的字段。
+- **空闲时让出资源。** 离页、隐藏或最小化后暂停页面专用查询，继续独立提供菜单栏和 HUD 读数。复用窗口和缓存时，同时核对交互耗时、稳定内存和空闲 CPU。
+
+下表列出当前功能的验收样例。未来功能按同样目标选择有代表性的操作和数据量。
+
+| 交互 | 验收时观察的行为 |
 | --- | --- |
 | 总览滚动、悬停 | 全年日历按周用 Canvas 绘制，365 个日期仍能逐日点击、键盘导航和用读屏访问。图表悬停复用已有数据点和路径，只更新命中区域。停留达到展示延迟才构建提示内容。静止读数用普通文本，数值变化时才启动动效，并遵循「减少动态效果」。 |
 | 明细翻页、展开 | 筛选和账本修订相同时，翻页只取 `detailPage`，复用合计与设备汇总。修订变化时重取完整报告。行使用稳定身份和固定列布局，日期、时分按当前页、语言和时区复用。点击一行只更新所选详情。用户展开价格快照后才发起 IPC，并在后台排版 JSON。 |
@@ -41,18 +50,18 @@ Swift 6 + SwiftUI + Rust + SQLite + Sparkle 2.10.1
 | 设置 | 按当前分区取数。打开通用、HUD 或关于时，账本管理请求应为 **0**。进入价格页才请求展示所需的费率字段，后台解析和分组。输入搜索词时复用排好的模型选项。 |
 | HUD 唤回主窗口 | 红色关闭按钮和 `⌘W` 隐藏并保留同一窗口、滚动位置和选中详情。三击设为「忽略」时第二击直接显示。三击有动作时，第二击立即给出按压反馈，并等待系统连击判定。分别验证首次开窗、隐藏后恢复和最小化恢复。 |
 
-**怎样判断回退。** 在同一台 Mac 用 Release 构建、同一份隔离账本、相同窗口尺寸和操作顺序，交替运行改动前后版本。只测受影响的场景，保留各轮数据和中位数。功能测试核对交互语义。流畅度用真实窗口测量。
+**如何验收改动。** 选择新功能自身及受它影响的既有操作。在同一台 Mac 用 Release 构建、同一份隔离账本、相同窗口尺寸和操作顺序，交替运行改动前后版本。保留各轮数据和中位数。功能测试核对交互语义，真实窗口测量从输入到结果可见的耗时与滚动停顿。页面变长时，先对比相同滚动距离，再滚过整页检查新增内容的成本。
 
 - **滚动和点击**：可沿用 365 天、8 个工具、24 个模型的总览，或单页 200 行明细。检查中文深色宽窗和英文浅色窄窗。原对照按 60 Hz 上下往返两次，记录 240 个显示回调间隔的 P95、最长值和超过 25 ms 的次数，同时记录 CPU 用时和峰值内存。点击从输入计到详情可见，单独记录展开快照的耗时。
 - **查询和窗口**：用 2 万条记录翻 50 行一页，或用 1.2 万个回合切换选中项。分别记录 IPC 次数、查询耗时和窗口更新时间。HUD 从第二击计到窗口可见，按三击设置分组。内存比较各进程首次开窗前与关闭稳定后的 `phys_footprint` 差值，同时记录空闲 CPU。
 - **历史参照**：`e0404c0` 在 M2 Max 上，中文宽窗总览滚动的最长回调间隔从 161 ms 降到 50 ms，明细翻页查询从 593 ms 降到 46 ms，三击设为「忽略」时 HUD 热开从 778 ms 降到 59 ms。这些数值对应上述测试负载。评估新改动时，以同机前后对照为准。若稳定出现更长停顿、额外查询或更高资源占用，定位并修正后再验收。
 
-现有回归用例见 [UsageStoreTests.swift](macos/TokenoryTests/UsageStoreTests.swift)（分页与离页扫描）、[HUDTests.swift](macos/TokenoryTests/HUDTests.swift)（窗口复用与手势）和 [TurnAnalyticsTests.swift](macos/TokenoryTests/TurnAnalyticsTests.swift)（排序复用与失效）。
+按改动选择专项用例。分页与离页扫描见 [UsageStoreTests.swift](macos/TokenoryTests/UsageStoreTests.swift)，速度排序见 [TurnAnalyticsTests.swift](macos/TokenoryTests/TurnAnalyticsTests.swift)，窗口复用与手势见 [HUDTests.swift](macos/TokenoryTests/HUDTests.swift)。总览卡片的按需加载和版本切换见 [InsightMarkRenderingTests.swift](macos/TokenoryTests/InsightMarkRenderingTests.swift)，隐藏窗口期间的远端日期切换见 [DeviceCloudSyncTests.swift](macos/TokenoryTests/DeviceCloudSyncTests.swift)。
 
 ## 实机同步测试
 
 - 用户说「实机同步测试」「实机同步联调」或要用 iPhone 的 TestFlight／正式版核对 Mac 数据时，按以下步骤构建并验签测试包。默认使用 CloudKit Production。仅在明确指定 Development 环境时使用 `CloudDebug`。
-- 以当前工作区构建可区分的 Release 测试包，签名副本放在 `.build/trials/`。用 `script/cloudkit_release_profile.py prepare` 匹配 Developer ID 签名与 Production 描述文件，按 `script/package_release.sh` 中从内到外的顺序签名。验签使用 `codesign --verify --deep --strict` 与 `script/cloudkit_release_profile.py verify`。公证、上传和发布走单独授权的发布流程。
+- 运行 `./script/build_and_run.sh` 构建并打开 Production 签名包。需保留特定快照时，在 `.build/trials/` 使用单独目录保存副本。启动与发布共用 `script/sign_cloudkit_app.sh`，从内到外签名，再校验整个包及实际 CloudKit 权限。公证、上传和发布走单独授权的发布流程。
 - 启动测试包后核对实际进程路径和 build。让该 Mac 采集一笔新用量，确认接收端同一台 Mac 的快照已更新。分别报告签名权限、Mac 端云端访问和 iPhone 回读证据。
 
 ## 计价维护

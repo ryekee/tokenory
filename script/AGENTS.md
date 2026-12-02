@@ -2,15 +2,19 @@
 > L2 | Parent: ../AGENTS.md
 
 build.sh: 构建 Rust helper 与 Xcode 应用并验证签名。
-build_and_run.sh: 停止旧进程，构建并启动应用。
+build_and_run.sh: 「打开最新 build」的统一入口。默认准备 Developer ID 和 Production 描述文件，构建 Release，签名并验证后替换试用包。支持显式配置、LLDB、日志及启动验证。
+launch_latest.swift: 正常退出 Tokenory 和本项目的 QA 应用，安装已验签的 Release 试用包。核对新构建的运行路径和可见窗口后，将本项目的临时 QA 副本移到废纸篓。换包后启动失败时保留上一版签名包。
 generate_brand_icons.py: 从 `assets/brand/glyphs.json`、vendor 品牌素材和供应商图标生成原生资源，展开 CoreSVG 无法区分的紧凑弧线标志。
+generate_line_icons.mjs: 把 assets/line 中选用的轮廓 SVG 生成桌面模板图像资源。
+generate_duotone_icons.mjs: 从 assets/duotone/icons.json 生成适配明暗主题的 macOS 双色功能图标。
 generate_icons.py: 从品牌源图生成应用和菜单栏图标。强调色由原生资源目录独立维护。
 package_release.sh: 校验双语更新说明，核对 Developer ID 与 Production CloudKit 签名，公证并生成签名更新包。通过 TOKENORY_RELEASE_BUILD_SUFFIX=1 为同版本新构建生成独立目录和文件名。
-cloudkit_release_profile.py: 匹配 Hiko 的签名证书、正式 App ID 与 iCloud 容器，提取 XML 并核对签名权限。可用 TOKENORY_DEVELOPER_ID_PROFILE 指定描述文件。
+sign_cloudkit_app.sh: 本地试用及发布共用，从内到外签名并严格验证签名和 CloudKit 权限。
+cloudkit_release_profile.py: 匹配 Hiko 的签名证书、正式 App ID 与 iCloud 容器，提取 XML 并核对签名权限。可用 TOKENORY_DEVELOPER_ID_PROFILE 指定描述文件；本地启动也可从保留的试用包及发布包匹配。
 publish_pricing.py: 校验并独立发布 updates/pricing.json。
 publish_release.py: 核对草稿附件和公开下载地址，发布双语版本说明及三份 Sparkle 更新清单。
 release_notes.py: 校验更新说明 JSON，生成 GitHub Markdown 和 Sparkle 本地化说明。
-tests/: 发布脚本测试。
+tests/: 发布脚本和 QA 应用清理范围的测试。
 update-smoke/: 更新验收记录和工具。
 
 
