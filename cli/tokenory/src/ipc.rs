@@ -285,6 +285,7 @@ fn execute(db: &mut Database, config: &mut Config, claude_titles: &mut crate::cl
         "conversationTitle" => Ok(json!({
             "title": queries::conversation_title(&config.home_dir, &payload(v)?)
         })),
+        "agentWorkHistory" => Ok(serde_json::to_value(crate::agent_work_time::history(db, payload(v)?)?)?),
         "agentWorkTime" => Ok(serde_json::to_value(crate::agent_work_time::query(
             db, &config.home_dir, payload(v)?,
         )?)?),

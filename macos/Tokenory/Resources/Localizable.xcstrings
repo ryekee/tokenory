@@ -1,6 +1,20 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "insight.pace_basis_one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Based on this day’s cost × 30" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按当日费用折算为 30 天" } }
+      }
+    },
+    "nav.sidebar_width": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sidebar width" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "侧栏宽度" } }
+      }
+    },
     "turns.untitled": {
       "extractionState": "manual",
       "localizations": {
@@ -29,25 +43,53 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "火力全开！" } }
       }
     },
+    "insight.recent_streak_days": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Recent active days" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "近期活跃记录" } }
+      }
+    },
+    "insight.no_usage_day": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No usage" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无用量" } }
+      }
+    },
+    "insight.daily_cost": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Daily cost" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "每日费用" } }
+      }
+    },
+    "insight.unavailable_day_cost": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Pricing incomplete" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "计价不完整" } }
+      }
+    },
     "insight.streak_help": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Consecutive days with recorded usage, counted back from the end of the selected period." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "从所选范围的截止日向前计算连续有用量的天数。" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Consecutive days with usage through the selected end date. Brighter squares show the current streak over the latest 14 days." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "从所选截止日向前统计连续有用量的天数。方格显示最近 14 天，亮色标记当前连续。" } }
       }
     },
     "insight.monthly_pace_help": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Estimated cost for the selected period divided by its calendar days, then projected to 30 days." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用所选范围内的估算费用除以日历天数，再折算为 30 天。" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Selected cost divided by calendar days and projected to 30 days. The bars show actual daily estimates for up to 30 days." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按所选范围的日均费用折算为 30 天。柱形显示范围内最近 30 天各日的估算费用。" } }
       }
     },
     "insight.active_day_help": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Average tokens on days with recorded usage. Days without usage are excluded." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "所选范围的总用量除以有用量的天数。" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Average tokens across active days. The bars show up to 30 daily totals, and the dashed line marks the selected period’s active-day average." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "总用量除以有用量的天数。柱形显示范围内最近 30 天的用量，虚线是所选范围的活跃日平均值。" } }
       }
     },
     "insight.extra_cost": {
@@ -1258,6 +1300,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "设置"
+          }
+        }
+      }
+    },
+    "settings.collection_and_sources": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collection & Sources"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "采集与来源"
+          }
+        }
+      }
+    },
+    "settings.data_and_sync": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Data & Sync"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据与同步"
           }
         }
       }

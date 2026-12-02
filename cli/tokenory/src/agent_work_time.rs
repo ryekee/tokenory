@@ -1,12 +1,16 @@
 // [INPUT]: Validated completed local turns, optional absolute window and overview filters.
-// [OUTPUT]: Clipped work time ranked by tool for insights, or titled sessions for detail callers.
+// [OUTPUT]: Daily work time by tool and range totals for tool or session callers.
 // [POS]: Read-only worker aggregation; overlapping turns merge only inside their own session.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{db::Database, queries};
 use anyhow::{ensure, Context, Result};
+use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+};
 use tokens_core::sessions::codex::thread_id_from_rollout_path;
 
 #[derive(Deserialize)]
@@ -123,12 +127,7 @@ fn matches_provider(events: &ProviderEvents, turn: &Turn) -> bool {
     from < to && session[from..to].iter().all(|(_, matches)| *matches)
 }
 
-pub(crate) fn query(db: &mut Database, home: &Path, query: Query) -> Result<Report> {
-    let (start, end) = match (query.from_ms, query.to_ms) {
-        (Some(start), Some(end)) if start < end => (start, end),
-        (None, None) => (i64::MIN, i64::MAX),
-        _ => anyhow::bail!("agentWorkTime requires both ordered timestamp bounds"),
-    };
+fn selected_turns(db: &mut Database, query: &Query, start: i64, end: i64) -> Result<Vec<Turn>> {
     let tx = db.connection.transaction()?;
     let turns = {
         let mut stmt = tx.prepare(
@@ -158,10 +157,123 @@ pub(crate) fn query(db: &mut Database, home: &Path, query: Query) -> Result<Repo
     let providers = query
         .provider
         .as_deref()
-        .map(|provider| provider_events(&tx, &turns, &query, provider))
+        .map(|provider| provider_events(&tx, &turns, query, provider))
         .transpose()?;
     tx.commit()?;
+    Ok(match providers {
+        Some(events) => turns
+            .into_iter()
+            .filter(|turn| matches_provider(&events, turn))
+            .collect(),
+        None => turns,
+    })
+}
 
+fn same_session(a: &Turn, b: &Turn) -> bool {
+    a.key.client == b.key.client && a.key.session == b.key.session
+}
+
+fn uncovered_interval(
+    turn: &Turn,
+    start: i64,
+    end: i64,
+    right: &mut i64,
+) -> Result<Option<(i64, i64)>> {
+    let turn_start = start.max(turn.start);
+    let turn_end = end.min(turn.end);
+    ensure!(turn_start < turn_end, "invalid stored turn interval");
+    let left = (*right).max(turn_start);
+    if turn_end <= left {
+        return Ok(None);
+    }
+    *right = turn_end;
+    Ok(Some((left, turn_end)))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct HistoryQuery {
+    client: Option<String>,
+    model: Option<String>,
+    provider: Option<String>,
+    time_zone: String,
+    utc_offset_seconds: i32,
+}
+
+pub(crate) fn history(
+    db: &mut Database,
+    selection: HistoryQuery,
+) -> Result<BTreeMap<String, BTreeMap<NaiveDate, i64>>> {
+    let query = Query {
+        from_ms: None,
+        to_ms: None,
+        by_tool: true,
+        client: selection.client,
+        model: selection.model,
+        provider: selection.provider,
+    };
+    let turns = selected_turns(db, &query, i64::MIN, i64::MAX)?;
+    if let Ok(zone) = selection.time_zone.parse::<chrono_tz::Tz>() {
+        daily_totals(&turns, zone, |day| {
+            let midnight = day.and_time(chrono::NaiveTime::MIN);
+            zone.from_local_datetime(&midnight)
+                .earliest()
+                .or_else(|| chrono_tz::GapInfo::new(&midnight, &zone)?.end)
+        })
+    } else {
+        let zone = FixedOffset::east_opt(selection.utc_offset_seconds)
+            .context("invalid reporting offset")?;
+        daily_totals(&turns, zone, |day| {
+            zone.from_local_datetime(&day.and_time(chrono::NaiveTime::MIN))
+                .single()
+        })
+    }
+}
+
+fn daily_totals<Zone: TimeZone>(
+    turns: &[Turn],
+    zone: Zone,
+    midnight: impl Fn(NaiveDate) -> Option<DateTime<Zone>>,
+) -> Result<BTreeMap<String, BTreeMap<NaiveDate, i64>>> {
+    let mut tools = BTreeMap::<String, BTreeMap<NaiveDate, i64>>::new();
+    for session in turns.chunk_by(same_session) {
+        let days = tools.entry(session[0].key.client.clone()).or_default();
+        let mut right = i64::MIN;
+        for turn in session {
+            let Some((mut left, end)) = uncovered_interval(turn, i64::MIN, i64::MAX, &mut right)?
+            else {
+                continue;
+            };
+            while left < end {
+                let day = zone
+                    .timestamp_millis_opt(left)
+                    .single()
+                    .context("invalid turn timestamp")?
+                    .date_naive();
+                let next_day = day.succ_opt().context("invalid reporting date")?;
+                let boundary = midnight(next_day)
+                    .context("invalid reporting midnight")?
+                    .timestamp_millis();
+                ensure!(boundary > left, "reporting midnight did not advance");
+                let until = end.min(boundary);
+                let total = days.entry(day).or_default();
+                *total = total
+                    .checked_add(until - left)
+                    .context("agent work time overflow")?;
+                left = until;
+            }
+        }
+    }
+    Ok(tools)
+}
+
+pub(crate) fn query(db: &mut Database, home: &Path, query: Query) -> Result<Report> {
+    let (start, end) = match (query.from_ms, query.to_ms) {
+        (Some(start), Some(end)) if start < end => (start, end),
+        (None, None) => (i64::MIN, i64::MAX),
+        _ => anyhow::bail!("agentWorkTime requires both ordered timestamp bounds"),
+    };
+    let turns = selected_turns(db, &query, start, end)?;
     let mut report = Report {
         total_ms: 0,
         turn_count: 0,
@@ -177,30 +289,16 @@ pub(crate) fn query(db: &mut Database, home: &Path, query: Query) -> Result<Repo
     let mut titles = HashMap::new();
     // SQL orders turns by client, session and start. Union intervals within each
     // session before adding its duration to either projection.
-    for session in
-        turns.chunk_by(|a, b| a.key.client == b.key.client && a.key.session == b.key.session)
-    {
+    for session in turns.chunk_by(same_session) {
         let mut right = start;
         let mut work_ms = 0_i64;
         let mut turn_count = 0;
         for turn in session {
-            if providers
-                .as_ref()
-                .is_some_and(|events| !matches_provider(events, turn))
-            {
-                continue;
-            }
-            let turn_start = start.max(turn.start);
-            let turn_end = end.min(turn.end);
-            ensure!(turn_start < turn_end, "invalid stored turn interval");
-            if turn_end > right {
-                let added = turn_end
-                    .checked_sub(right.max(turn_start))
-                    .context("agent work time overflow")?;
+            if let Some((left, end)) = uncovered_interval(turn, start, end, &mut right)? {
+                let added = end.checked_sub(left).context("agent work time overflow")?;
                 work_ms = work_ms
                     .checked_add(added)
                     .context("agent work time overflow")?;
-                right = turn_end;
             }
             turn_count += 1;
             report.estimated_turn_count += usize::from(turn.estimated);

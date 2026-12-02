@@ -1,5 +1,5 @@
 // [INPUT]: Selected-range and annual reports for all Macs, this Mac, or a specific synced Mac.
-// [OUTPUT]: Device-scoped usage insights and local Agent session work time for the active reporting calendar.
+// [OUTPUT]: Device-scoped overview with stable slots for asynchronous insights and local work time.
 // [POS]: The overview owns data requests above its lazy cards. Insight and work-time reads begin at first visibility.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -387,7 +387,6 @@ struct OverviewView: View {
     @State private var previousRange: (UsageDateRange, String?, String?)?
     @State private var calendarDrillDown: String?
     @State private var insightsRequested = false
-    @State private var workTimeRequested = false
 
     private var overview: UsageReport { scope == .all ? (store.combinedOverview ?? report) : report }
     private var localAtSync: UsageReport { scope == .all ? (store.cloudLocalOverview ?? report) : report }
@@ -450,7 +449,7 @@ struct OverviewView: View {
         let version = InsightVersion(revision: overview.revision,
                                      projection: snapshotScope == nil ? 0 : store.cloud.annualVersion,
                                      today: store.todayDay)
-        let workQuery = AgentWorkQuery(filter: reportFilter, calendar: reportingCalendar)
+        let workQuery = AgentWorkHistoryQuery(filter: reportFilter, timeZone: reportingCalendar.timeZone)
         let workVersion = WorkVersion(revision: report.revision, lastScan: store.status?.lastScan?.startedAt)
         let visible = isActive && store.dashboardIsVisible
         let hasUsage = overview.summary.tokens > 0 || (annualCalendar?.activeDays ?? 0) > 0
@@ -459,27 +458,20 @@ struct OverviewView: View {
         return OverviewQueryPanel(key: selection, version: version, isActive: visible && insightsRequested && hasUsage) {
             try await store.insights(for: overview, filter: reportFilter, calendar: reportingCalendar, snapshotScope: snapshotScope)
         } content: { insights in
-            OverviewQueryPanel(key: workQuery, version: workVersion, isActive: visible && workTimeRequested && !selectedRemote) {
-                try await store.engine.request("agentWorkTime", payload: .encode(workQuery), as: AgentWorkReport.self)
-            } content: { work in
-                dashboard(insights: insights, work: work, hasUsage: hasUsage)
+            OverviewQueryPanel(key: workQuery, version: workVersion, isActive: visible && insightsRequested && !selectedRemote,
+                               retainWhileRefreshing: true) {
+                try await store.engine.request("agentWorkHistory", payload: .encode(workQuery), as: AgentWorkHistory.self)
+            } content: { history in
+                dashboard(insights: insights, work: history.map { $0.report(from: reportFilter.from, through: reportFilter.to) },
+                          hasUsage: hasUsage)
             }
         }
     }
 
     private func insightsSection(wide: Bool, hasUsage: Bool, insights: OverviewQueryState<DesktopUsageInsights>,
                                  work: OverviewQueryState<AgentWorkReport>) -> some View {
-        DesktopInsightsView(wide: wide) {
-            if hasUsage {
-                insights.tile(title: L("overview.insights"), symbol: .insights) { UsageInsightCards(insights: $0) }
-            }
-            if !selectedRemote {
-                work.tile(title: L("work.title"), symbol: .agentWork) {
-                    AgentWorkTimeView(report: $0, deviceName: multiDevice ? store.localDeviceName : nil)
-                }
-                .onAppear { if !workTimeRequested { workTimeRequested = true } }
-            }
-        }
+        DesktopInsightsView(wide: wide, insights: hasUsage ? insights : nil,
+                            work: selectedRemote ? nil : work, deviceName: multiDevice ? store.localDeviceName : nil)
         .onAppear { if !insightsRequested { insightsRequested = true } }
     }
 

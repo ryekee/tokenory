@@ -1,5 +1,5 @@
 // [INPUT]: A page-owned selection, tile visibility demand and an asynchronous read.
-// [OUTPUT]: The result for that selection, with revision-aware reuse across recent date ranges and card-local retry.
+// [OUTPUT]: Selection-specific results, revision-aware reuse and fixed-slot loading/error content with one retry per query.
 // [POS]: Keeps work and cached results alive while the scroll view recycles cards.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -8,6 +8,7 @@ struct OverviewQueryPanel<Key: Hashable, Version: Hashable, Value, Content: View
     let key: Key
     let version: Version
     let isActive: Bool
+    var retainWhileRefreshing = false
     let load: () async throws -> Value
     @ViewBuilder let content: (OverviewQueryState<Value>) -> Content
 
@@ -41,7 +42,9 @@ struct OverviewQueryPanel<Key: Hashable, Version: Hashable, Value, Content: View
 
     private var state: OverviewQueryState<Value> {
         if let failure, failure.key == key, failure.version == version { return .failed(failure.message) { retry += 1 } }
-        if let result = results[key], result.version == version { return .loaded(result.value) }
+        if let result = results[key], result.version == version || retainWhileRefreshing {
+            return .loaded(result.value)
+        }
         return .loading
     }
 }
@@ -51,26 +54,42 @@ enum OverviewQueryState<Value> {
     case failed(String, retry: () -> Void)
     case loaded(Value)
 
+    func map<Output>(_ transform: (Value) -> Output) -> OverviewQueryState<Output> {
+        switch self {
+        case .loading: .loading
+        case .failed(let message, let retry): .failed(message, retry: retry)
+        case .loaded(let value): .loaded(transform(value))
+        }
+    }
+
     @MainActor @ViewBuilder
-    func tile<Content: View>(title: String, symbol: DesktopGlyph, @ViewBuilder content: (Value) -> Content) -> some View {
+    func tile<Content: View>(title: String, symbol: DesktopGlyph, showsStatus: Bool = true,
+                             @ViewBuilder content: (Value) -> Content) -> some View {
         switch self {
         case .loaded(let value):
             content(value)
-        case .loading:
-            WorkspacePanel {
-                VStack(alignment: .leading, spacing: 12) {
-                    InsightTileTitle(title: title, symbol: symbol)
-                    ProgressView().controlSize(.small).accessibilityLabel(L("usage.loading_stats"))
-                }
-            }
-        case .failed(let message, let retry):
+        case .failed(let message, let retry) where showsStatus:
             WorkspacePanel(surface: WorkspaceStyle.warningSurface) {
                 VStack(alignment: .leading, spacing: 12) {
                     InsightTileTitle(title: title, symbol: symbol)
-                    Text(message).font(.callout)
+                    Text(message).font(.callout).lineLimit(4).help(message)
                     Button(L("action.retry"), action: retry)
                         .buttonStyle(WorkspaceHoverStyle()).foregroundStyle(WorkspaceStyle.selection)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+        default:
+            WorkspacePanel {
+                VStack(alignment: .leading, spacing: 8) {
+                    InsightTileTitle(title: title, symbol: symbol)
+                    if showsStatus {
+                        ProgressView().controlSize(.small).accessibilityLabel(L("usage.loading_stats"))
+                    } else {
+                        Text("—").font(DisplayNumberFont.font(for: .title3)).foregroundStyle(WorkspaceStyle.subtext)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .accessibilityElement(children: .contain)
             }
         }
     }

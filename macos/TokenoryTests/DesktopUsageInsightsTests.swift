@@ -96,6 +96,27 @@ final class DesktopUsageInsightsTests: XCTestCase {
         XCTAssertEqual(partial.cacheReadSavingsUSD, 0)
     }
 
+    func testMonthlyProjectionIncludesCompleteSingleDayAndRejectsIncompletePrices() {
+        let today = Localization.date("2026-11-05")!
+        let hours = Array(repeating: Int64(0), count: 24)
+        func insights(_ date: String, _ selected: UsageSummary) -> DesktopUsageInsights {
+            DesktopUsageInsights(report: report(summary: selected),
+                                 filter: UsageFilter(from: date, to: date), calendar: calendar,
+                                 history: [], hourlyTokens: hours, now: today)
+        }
+        for date in ["2026-11-04", "2026-11-05"] {
+            let day = insights(date, summary(100, cost: 1.25))
+            XCTAssertEqual(day.periodDays, 1)
+            XCTAssertEqual(day.monthlyPace ?? -1, 37.5, accuracy: 0.0001)
+            XCTAssertNil(insights(date, summary(100, cost: nil)).monthlyPace)
+            XCTAssertNil(insights(date, summary(100, cost: 1.25, unpriced: 1, status: "partial")).monthlyPace)
+            XCTAssertNil(insights(date, summary(100, cost: 1.25, partialDays: 1)).monthlyPace)
+        }
+        let future = insights("2026-11-06", summary(100, cost: 1.25))
+        XCTAssertNil(future.periodDays)
+        XCTAssertNil(future.monthlyPace)
+    }
+
     func testUnknownRequestsAndUnallocatedTokensDoNotCreateFalseInsights() {
         let selected = summary(140, cost: nil, activeDays: 1,
                                breakdown: TokenBreakdown(input: 100, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),

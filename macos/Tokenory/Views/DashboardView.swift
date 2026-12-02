@@ -1,6 +1,6 @@
 // [INPUT]: 接收统计报告、筛选状态和记录详情。
 // [OUTPUT]: 按设备范围加载统计报告，远端日期随窗口恢复更新，工具栏显示扫描进度。
-// [POS]: 常驻侧栏与统计页共用窗口材质，工具按钮浮在内容区上方。
+// [POS]: 可拖宽的侧栏与统计页共享窗口材质，工具栏跟随两列交界处对齐。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 
@@ -19,9 +19,8 @@ struct DashboardView: View {
     @State private var section: DashboardSection = .overview
     @AppStorage("overviewDeviceScope") private var savedScope: OverviewDeviceScope =
         UserDefaults.standard.bool(forKey: "overviewLocalOnly") ? .local : .all
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var sidebarWidth: CGFloat = 164
+    @SceneStorage("dashboard.sidebarWidth") private var sidebarWidth: Double = 200
     @State private var datePickerDraft: DateRangeDraft?
     @State private var visited: Set<DashboardSection> = [.overview]
     @State private var progress: ReportProgress?
@@ -56,17 +55,16 @@ struct DashboardView: View {
         dashboardSelection != nil && progress?.firstLoad == false && activeReportError == nil
     }
     var body: some View {
-        HSplitView {
+        HStack(spacing: 0) {
             sidebar
-                .frame(minWidth: 145, idealWidth: 164, maxWidth: 200)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
-                .background(WorkspaceStyle.sidebarTint.opacity(reduceTransparency ? 1 : 0.68))
+                .frame(width: sidebarWidth)
+                .workspaceColumnBackground(.sidebar)
+                .overlay(alignment: .trailing) { SidebarResizeHandle(width: $sidebarWidth) }
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(WorkspaceStyle.detailTint.opacity(reduceTransparency ? 1 : 0.76))
+                .workspaceColumnBackground(.detail)
         }
-        .containerBackground(.regularMaterial, for: .window)
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .workspaceWindowBackground()
         .navigationTitle(section.title)
         .toolbar { dashboardToolbar }
         .tint(WorkspaceStyle.selection)
@@ -321,6 +319,32 @@ struct DashboardView: View {
 
     private var reportRetryButton: some View {
         Button(L("action.retry")) { Task { await store.retryReport() } }
+    }
+}
+
+private struct SidebarResizeHandle: View {
+    @Binding var width: Double
+    @State private var startingWidth: Double?
+    @Environment(\.layoutDirection) private var direction
+    private let limits = 145.0...200.0
+
+    var body: some View {
+        Color.clear
+            .frame(width: 8)
+            .contentShape(Rectangle())
+            .pointerStyle(.columnResize)
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .onChanged { value in
+                    let start = startingWidth ?? width
+                    startingWidth = start
+                    let delta = direction == .leftToRight ? value.translation.width : -value.translation.width
+                    width = min(limits.upperBound, max(limits.lowerBound, start + delta))
+                }
+                .onEnded { _ in startingWidth = nil })
+            .accessibilityRepresentation {
+                Slider(value: $width, in: limits, step: 1) { Text(L("nav.sidebar_width")) }
+                    .accessibilityValue(Text(width.formatted(.number.precision(.fractionLength(0)))))
+            }
     }
 }
 

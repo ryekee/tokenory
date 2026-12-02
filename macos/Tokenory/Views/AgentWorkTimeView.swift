@@ -1,5 +1,5 @@
 // [INPUT]: Local session work time within the selected date and filters.
-// [OUTPUT]: A compact insight showing total work time with hover details by tool.
+// [OUTPUT]: A fixed-slot insight with a tool distribution and a scrollable legend when the full list exceeds the available height.
 // [POS]: One card inside the overview insights grid.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -56,6 +56,15 @@ struct AgentWorkTimeView: View {
             .frame(height: 6)
             .accessibilityHidden(true)
 
+            ViewThatFits(in: .vertical) {
+                legend.fixedSize(horizontal: false, vertical: true)
+                ScrollView { legend }
+            }
+        }
+    }
+
+    private var legend: some View {
+        VStack(alignment: .leading, spacing: 4) {
             ForEach(report.tools) { tool in
                 HStack(spacing: 4) {
                     Circle().fill(WorkspaceStyle.toolColor(tool.id)).frame(width: 6, height: 6)

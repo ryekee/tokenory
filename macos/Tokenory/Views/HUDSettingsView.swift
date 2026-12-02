@@ -1,6 +1,6 @@
 // [INPUT]: Shared, persisted HUD preferences and local audio service.
 // [OUTPUT]: Visibility, idle-hide switch, triple-click action, placement and audio controls that reveal volume when sound is on.
-// [POS]: Settings section and its sound controls.
+// [POS]: Settings cards and their sound controls, with room for bilingual placement labels.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 
@@ -64,7 +64,7 @@ private struct HUDPlacementButton: View {
 
     var body: some View {
         Button(action: action) {
-            Text(label).frame(width: 82, height: 28)
+            Text(label).frame(width: 96, height: 28)
         }
         .buttonStyle(HUDPlacementButtonStyle(selected: selected))
         .accessibilityAddTraits(selected ? .isSelected : [])

@@ -1,5 +1,5 @@
 // [INPUT]: A selected usage report, full daily history, a pre-aggregated hourly distribution, and the selected date range.
-// [OUTPUT]: Desktop insight metrics, request sample coverage and chart distributions for that range.
+// [OUTPUT]: Desktop insight metrics, including single-day cost projections, recent activity and daily chart data.
 // [POS]: Pure presentation model; it scans aggregates and never loads paged usage details.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -17,6 +17,13 @@ struct DesktopRequestDay: Identifiable, Sendable {
     var id: String { key }
 }
 
+struct InsightDay: Identifiable, Sendable {
+    let key: String
+    let tokens: Int64
+    let cost: Double?
+    var id: String { key }
+}
+
 struct InsightContext: Decodable, Sendable {
     let revision: Int64
     let history: [UsageGroup]
@@ -24,6 +31,8 @@ struct InsightContext: Decodable, Sendable {
 }
 
 struct DesktopUsageInsights: Sendable {
+    let streakDays: [InsightDay]
+    let recentPeriodDays: [InsightDay]
     let streakCurrent: Int
     let streakLongest: Int
     let monthlyPace: Double?
@@ -75,6 +84,19 @@ struct DesktopUsageInsights: Sendable {
         let streak = Self.streak(history: datedHistory, through: end, calendar: calendar)
         streakCurrent = streak.current
         streakLongest = streak.longest
+        let summaries = Dictionary(datedHistory.map { ($0.key, $0.summary) }, uniquingKeysWith: { _, latest in latest })
+        if let end, let firstDay = datedHistory.map(\.date).min(), firstDay <= end {
+            streakDays = Self.recentDays(ending: end, starting: firstDay, limit: 14,
+                                         summaries: summaries, calendar: calendar)
+        } else {
+            streakDays = []
+        }
+        if let start, let end, start <= end {
+            recentPeriodDays = Self.recentDays(ending: end, starting: start, limit: 30,
+                                              summaries: summaries, calendar: calendar)
+        } else {
+            recentPeriodDays = []
+        }
 
         let dayCount = Self.inclusiveDayCount(from: start, through: end, calendar: calendar)
         self.dayCount = dayCount
@@ -83,7 +105,7 @@ struct DesktopUsageInsights: Sendable {
         timedTokenShare = summary.tokens > 0 && hourlyTokens.count == 24
             ? Double(hourlyTokens.reduce(0, +)) / Double(summary.tokens) : nil
         let cost = Self.completeCost(summary)
-        if let start, let end, start <= end, dayCount > 1 {
+        if let start, let end, start <= end, dayCount > 0 {
             periodDays = dayCount
             monthlyPace = cost.map { $0 * 30 / Double(dayCount) }
         } else {
@@ -196,6 +218,16 @@ struct DesktopUsageInsights: Sendable {
             weekdayToWeekendRatio = weekdayAverageTokens / weekendAverageTokens
         } else {
             weekdayToWeekendRatio = nil
+        }
+    }
+
+    private static func recentDays(ending end: Date, starting start: Date, limit: Int,
+                                   summaries: [String: UsageSummary], calendar: Calendar) -> [InsightDay] {
+        (0..<limit).reversed().compactMap { offset in
+            guard let day = calendar.date(byAdding: .day, value: -offset, to: end), day >= start else { return nil }
+            let key = Localization.dayKey(day, timeZone: calendar.timeZone)
+            guard let summary = summaries[key] else { return InsightDay(key: key, tokens: 0, cost: 0) }
+            return InsightDay(key: key, tokens: summary.tokens, cost: completeCost(summary))
         }
     }
 

@@ -1,24 +1,42 @@
 // [INPUT]: 接收用量存储、更新服务及系统登录项状态。
-// [OUTPUT]: 按当前分区读取目录或账本，在卡片内显示重算、采集和备份恢复反馈。
+// [OUTPUT]: 可调宽的设置窗口直接显示五个分区的设置卡片，共用工作区材质。采集及来源共用读取，价格目录按分区加载。
 // [POS]: 设置窗口入口；价格目录交给 PriceCatalogView 展示。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import SwiftUI
 import ServiceManagement
 
+// The native Settings scene omits the resizable style even when its content has a flexible frame.
+private struct SettingsWindowResizeSupport: NSViewRepresentable {
+    final class HostView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window, !window.styleMask.contains(.resizable) {
+                window.styleMask.insert(.resizable)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> HostView { HostView() }
+    func updateNSView(_ view: HostView, context: Context) {}
+}
+
 private enum SettingsSection: String, CaseIterable {
-    case general, hud, prices, collection, sources, cloud, data, about
-    var title: String { L(self == .sources ? "nav.sources" : "settings." + rawValue) }
+    case general, hud, collection, prices, data
+    var title: String {
+        switch self {
+        case .collection: L("settings.collection_and_sources")
+        case .data: L("settings.data_and_sync")
+        default: L("settings." + rawValue)
+        }
+    }
     var icon: DesktopGlyph {
         switch self {
         case .general: .generalSettings
         case .hud: .hudSettings
         case .prices: .pricing
         case .collection: .collection
-        case .sources: .sources
-        case .cloud: .syncSettings
         case .data: .dataSettings
-        case .about: .aboutSettings
         }
     }
 }
@@ -151,34 +169,38 @@ struct SettingsView: View {
             VStack(spacing: 0) {
                 WorkspaceTabs(items: SettingsSection.allCases.map { WorkspaceTab(id: $0, title: $0.title, icon: $0.icon) }, selection: $tab)
                 Spacer()
-            }.frame(width: 164).background(.regularMaterial)
-            Divider()
+            }.frame(width: 212).workspaceColumnBackground(.sidebar)
             VStack(alignment: .leading, spacing: 0) {
-                Text(tab.title).font(.system(size: 22, weight: .semibold))
-                    .padding(.horizontal, 24).padding(.top, 22).padding(.bottom, 18)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         ErrorBanner()
                             .transition(.opacity)
                         switch tab {
-                        case .general: generalSettings
+                        case .general:
+                            generalSettings
+                            AboutSettingsView()
                         case .hud: HUDSettingsView()
                         case .prices: priceSettings
-                        case .collection: collectionSettings
-                        case .sources: SourcesView(exportState: exportState, exportAllowed: !busy)
-                        case .cloud: DeviceSyncSettings()
-                        case .data: dataSettings
-                        case .about: AboutSettingsView()
+                        case .collection:
+                            SourcesView(exportState: exportState, exportAllowed: !busy, loadOnEntry: loadCollectionPage) {
+                                collectionSettings
+                            }
+                        case .data:
+                            DeviceSyncSettings()
+                            dataSettings
                         }
-                    }.padding(.horizontal, 24).padding(.bottom, 24)
+                    }.padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 24)
                         .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: store.error != nil)
                 }
                 .id(tab)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(WorkspaceStyle.canvas(scheme))
+            .workspaceColumnBackground(.detail)
         }
-        .frame(width: 880, height: 610).navigationTitle(L("settings.window"))
+        .workspaceWindowBackground()
+        .frame(minWidth: 780, idealWidth: 880, maxWidth: .infinity, minHeight: 520, idealHeight: 610, maxHeight: .infinity)
+        .background(SettingsWindowResizeSupport())
+        .navigationTitle(L("settings.window"))
             .toolbar(removing: .title)
             .disclosureGroupStyle(WorkspaceDisclosureStyle())
             .onChange(of: appearance) { _, value in value.apply() }
@@ -191,10 +213,8 @@ struct SettingsView: View {
                 switch tab {
                 case .general: login.refresh()
                 case .prices: await store.loadManagement(.prices)
-                case .collection:
-                    if !defaultPathsLoaded { await loadDefaultScanPaths() }
                 case .data: await store.loadManagement(.data)
-                case .sources, .hud, .cloud, .about: break
+                case .collection, .hud: break
                 }
             }
             .alert(
@@ -260,7 +280,7 @@ struct SettingsView: View {
 
     private var priceSettings: some View {
         VStack(alignment: .leading, spacing: 14) {
-            WorkspacePanel(header: { Text(L("price.automatic")).font(.headline) }) {
+            WorkspacePanel {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(alignment: .top, spacing: 20) {
                         VStack(alignment: .leading, spacing: 8) {
@@ -295,21 +315,20 @@ struct SettingsView: View {
                 .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: priceFailure != nil)
                 .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: priceNotice)
             }
-            DisclosureGroup(L("price.rates"), isExpanded: $ratesExpanded) {
-                WorkspacePanel {
+            WorkspacePanel {
+                DisclosureGroup(L("price.rates"), isExpanded: $ratesExpanded) {
                     if let catalog = store.priceCatalog {
                         PriceCatalogView(providers: catalog.providers, usedModels: catalog.usedModels)
-                            .disclosureGroupStyle(WorkspaceDisclosureStyle())
                     } else if store.error == nil {
                         ProgressView(L("usage.loading")).controlSize(.small)
                     }
                 }
+                .disclosureGroupStyle(WorkspaceDisclosureStyle(showsChevron: true))
             }
-            .disclosureGroupStyle(WorkspaceDisclosureStyle(isPanelHeader: true))
             let missingModels = store.priceCatalog?.missing ?? []
             if !missingModels.isEmpty {
-                DisclosureGroup(LF("price.missing_models", missingModels.count)) {
-                    WorkspacePanel {
+                WorkspacePanel {
+                    DisclosureGroup(LF("price.missing_models", missingModels.count)) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(L("price.missing_reason")).font(.caption).foregroundStyle(.secondary)
                             ForEach(missingModels, id: \.self) { missing in
@@ -321,8 +340,8 @@ struct SettingsView: View {
                             }
                         }
                     }
+                    .disclosureGroupStyle(WorkspaceDisclosureStyle(showsChevron: true))
                 }
-                .disclosureGroupStyle(WorkspaceDisclosureStyle(isPanelHeader: true))
             }
         }
     }
@@ -330,7 +349,6 @@ struct SettingsView: View {
     private func priceReviewContent(_ review: PriceReview) -> some View {
         let estimate = review.estimate
         return VStack(alignment: .leading, spacing: 9) {
-            Text(L("price.preview")).font(.headline)
             if review.usesSavedRates {
                 Text(L("price.refresh_fallback")).font(.callout).foregroundStyle(.secondary)
             }
@@ -494,6 +512,15 @@ struct SettingsView: View {
         .background(WorkspaceStyle.canvas(scheme), in: RoundedRectangle(cornerRadius: WorkspaceStyle.fieldRadius))
     }
 
+    private func loadCollectionPage() async {
+        if defaultPathsLoaded {
+            await store.loadSources()
+        } else {
+            // The first collection settings read also returns the source catalog.
+            await loadDefaultScanPaths()
+        }
+    }
+
     private func loadDefaultScanPaths() async {
         defaultPathsFailed = false
         guard await store.loadManagement(.collection) else {
@@ -545,7 +572,7 @@ struct SettingsView: View {
             ImportView(draft: importDraft)
                 .disabled(exportState.inProgress || pricingBusy
                           || collectionStatus?.isPending == true || ledgerStatus?.isPending == true)
-            WorkspacePanel(header: { Text(L("data.backups")).font(.headline) }) {
+            WorkspacePanel {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .top, spacing: 20) {
                         VStack(alignment: .leading, spacing: 6) {
@@ -569,7 +596,7 @@ struct SettingsView: View {
                 .clipped()
                 .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: ledgerStatus?.phase.stateKey ?? 0)
             }
-            WorkspacePanel(header: { Text(L("data.location")).font(.headline) }) {
+            WorkspacePanel {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(store.dataDirectory.path).font(.callout).foregroundStyle(.secondary)

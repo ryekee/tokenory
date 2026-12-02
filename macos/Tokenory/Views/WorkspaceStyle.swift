@@ -1,5 +1,5 @@
 // [INPUT]: The macOS appearance and the data role of each mark.
-// [OUTPUT]: Tokyo Neon and Tokyo Neon Light colors, dashboard window tints, warning and dropdown colors, chart highlights and layout metrics.
+// [OUTPUT]: Tokyo Neon and Tokyo Neon Light colors, shared dashboard and Settings column backgrounds, warning and dropdown colors, chart highlights and layout metrics.
 // [POS]: Shared card surfaces and exterior headers; OverviewSpacing defines the overview title and card gaps.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -73,6 +73,32 @@ enum WorkspaceStyle {
         case "qwen": .green
         default: reasoningTokens
         }
+    }
+}
+
+enum WorkspaceColumn {
+    case sidebar, detail
+}
+
+private struct WorkspaceColumnBackground: ViewModifier {
+    let column: WorkspaceColumn
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        let tint = column == .sidebar ? WorkspaceStyle.sidebarTint : WorkspaceStyle.detailTint
+        let opacity = column == .sidebar ? 0.68 : 0.76
+        content.background(tint.opacity(reduceTransparency ? 1 : opacity), ignoresSafeAreaEdges: .all)
+    }
+}
+
+extension View {
+    func workspaceColumnBackground(_ column: WorkspaceColumn) -> some View {
+        modifier(WorkspaceColumnBackground(column: column))
+    }
+
+    func workspaceWindowBackground() -> some View {
+        containerBackground(.regularMaterial, for: .window)
+            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
     }
 }
 

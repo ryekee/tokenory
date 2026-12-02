@@ -6,7 +6,7 @@ codex_watch.rs: 监听 Codex 默认/额外/headless 根目录中的 `.jsonl` 和
 collector.rs: 只读采集源日志并更新账本及独立回合分析。支持 Codex 与 Antigravity 增量采集，Antigravity App 以 responseId 跨 RPC / SQLite 会话迁移并保留原价，增量扫描合并同名数据库副本。生成表读取不完整或 Copilot SDK 轮转日志缺失时保留已采历史。只有来自请求的时间参与小时分布。分析失败只影响诊断。Devin CLI 和 Pi 在确认是同一请求后替换旧键，沿用原价格快照。
 collector/hermes.rs: 替换 Hermes 本机会话快照时，按原用量组保留历史费用和归档时区。后续同组增加的用量沿用原费率依据。
 turn_analytics.rs / turn_analytics/: 泛化完成回合、来源能力与别名过滤；含 `antigravity.rs` 解析 Antigravity App/CLI 的 SQLite `steps` + `gen_metadata` 主链完成回合与合并工具等待；证据不足不估 token；有效来源重开回合返回精确撤销 ID。Claude 回合只在各回复报告的推理速度一致时返回速度。速度页按选中的会话去重查标题。OpenCode 从 SQLite 或旧会话元数据读取，Devin CLI 按回合的 sessions.id 匹配数据库标题，Claude 只取父日志的自定义标题并按文件变更刷新。HUD 的时间戳请求跳过标题读取。
-agent_work_time.rs: 以本机已完成回合计算 Agent 工时。按半开时间窗裁切，同一工具与会话内合并重叠区间，跨会话累加。洞察传入 `byTool: true` 直接读取各工具合计，默认查询保留会话排行和标题。供应商筛选只采纳能由有效本机账本中的同会话、同模型定时请求唯一归属的回合。
+agent_work_time.rs: 以本机已完成回合计算 Agent 工时。按半开时间窗裁切，同一工具与会话内合并重叠区间，跨会话累加。`agentWorkHistory` 按报告时区生成各工具的每日工时，供洞察在切换日期时复用。现有 `agentWorkTime` 保留工具和会话排行。供应商筛选只采纳能由有效本机账本中的同会话、同模型定时请求唯一归属的回合。
 codex_turns.rs: 从文本日志和压缩归档校验完成主回合，缓存未变化日志，保存无正文的统计并按日期和模型查询。按回合开头的同线程、同模型设置保存所选推理速度。
 codex_subagents.rs / codex_subagents/logs.rs: 从文本日志和压缩归档识别明确派生的 Codex 子代理和用户发起的主代理回合，持久化线程、父关系及回合开始证据。用有效账本汇总可归属的 Tokens、已有费用估算和未计价 Tokens，独立计算启动数。
 claude_subagents.rs: 按有效账本中的 Claude 子代理身份汇总对话、模型及计价，按首笔可见请求归档计数，并从可用的父会话日志读取本机和共享日期总览使用的标题。

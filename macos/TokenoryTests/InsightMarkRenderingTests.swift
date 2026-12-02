@@ -1,5 +1,5 @@
 // [INPUT]: Insight charts and revision-scoped queries hosted in a native window.
-// [OUTPUT]: Checks for edge bars, mark-only focus and correct query reuse, refresh and retry.
+// [OUTPUT]: Verifies fixed grid geometry during query replacement, chart focus and revision-scoped query behavior.
 // [POS]: Protects the overview's compact insight chart against clipping and focus overlays.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -9,6 +9,38 @@ import XCTest
 
 @MainActor
 final class InsightMarkRenderingTests: XCTestCase {
+    func testInsightGridKeepsItsRowsAcrossLoadingFailureAndResults() {
+        let summary = UsageSummary(tokens: 100, tokenBreakdown: .init(input: 80, output: 20, cacheRead: 0, cacheWrite: 0, reasoning: 0),
+                                   knownEstimatedCostUsd: 1, unpricedTokens: 0, costStatus: "complete",
+                                   recordCount: 1, activeDays: 1, partialDays: 0, requests: 2)
+        let report = UsageReport(revision: 1, summary: summary, daily: [], clients: [], providers: [], models: [], details: [], hourly: nil)
+        let insights = DesktopUsageInsights(report: report, filter: UsageFilter(), calendar: Localization.reportingCalendar,
+                                           history: [], hourlyTokens: Array(repeating: 0, count: 24))
+        let manyTools = AgentWorkReport(totalMs: 20_000, tools: (1...20).map { .init(client: "tool-\($0)", workMs: 1_000) })
+
+        func height(wide: Bool, usage: OverviewQueryState<DesktopUsageInsights>?,
+                    work: OverviewQueryState<AgentWorkReport>) -> CGFloat {
+            let grid = DesktopInsightsView(wide: wide, insights: usage, work: work, deviceName: "Test Mac")
+                .frame(width: wide ? 800 : 556)
+                .fixedSize(horizontal: false, vertical: true)
+            return NSHostingView(rootView: grid).fittingSize.height
+        }
+
+        let oneRow = height(wide: true, usage: nil, work: .loading)
+        let fourRows = height(wide: true, usage: .loading, work: .loading)
+        let fiveRows = height(wide: false, usage: .loading, work: .loading)
+        let rowStep = fiveRows - fourRows
+        XCTAssertGreaterThan(rowStep, 180)
+        XCTAssertEqual(fourRows - oneRow, 3 * rowStep, accuracy: 1)
+        for wide in [true, false] {
+            let expected = wide ? fourRows : fiveRows
+            XCTAssertEqual(height(wide: wide, usage: .loading, work: .loaded(manyTools)), expected, accuracy: 1)
+            XCTAssertEqual(height(wide: wide, usage: .loaded(insights), work: .loading), expected, accuracy: 1)
+            XCTAssertEqual(height(wide: wide, usage: .loaded(insights), work: .loaded(manyTools)), expected, accuracy: 1)
+            XCTAssertEqual(height(wide: wide, usage: .failed("Reload", retry: {}), work: .loading), expected, accuracy: 1)
+        }
+    }
+
     func testOverviewQueryWaitsForDemandAndReplacesOldRevisions() async throws {
         var calls = 0
         var failures = 0

@@ -1,6 +1,6 @@
 // [INPUT]: 接收导航项、选项、说明、错误信息和折叠内容。
 // [OUTPUT]: 统一标题、下拉、搜索、导航、悬停、折叠和错误反馈，菜单栏错误支持单色图标。
-// [POS]: 共享控件保持同一前缘。设置操作和下拉使用系统失焦颜色，保留原生交互反馈。
+// [POS]: 共享控件保持同一前缘，侧栏标签单行显示。设置操作和下拉使用系统失焦颜色，保留原生交互反馈。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import SwiftUI
@@ -304,8 +304,9 @@ struct WorkspaceTabs<ID: Hashable>: View {
                     HStack(spacing: 10) {
                         DesktopSymbol(item.icon, size: 18)
                         Text(item.title).fontWeight(selection == item.id ? .semibold : .regular)
-                        Spacer(minLength: 0)
+                            .lineLimit(1)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .foregroundStyle(selection == item.id ? WorkspaceStyle.selection : Color.primary)
                     .padding(.horizontal, 12).frame(height: 36).contentShape(Rectangle())
                     .background {
@@ -358,7 +359,7 @@ struct SettingsProgressIndicator: View {
 
 struct WorkspaceDisclosureStyle: DisclosureGroupStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var isPanelHeader = false
+    var showsChevron = false
 
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -368,13 +369,11 @@ struct WorkspaceDisclosureStyle: DisclosureGroupStyle {
                 }
             } label: {
                 HStack {
-                    if isPanelHeader {
-                        configuration.label.font(.headline)
+                    configuration.label
+                    if showsChevron {
                         Spacer()
                         Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
                             .font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
-                    } else {
-                        configuration.label
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -386,7 +385,7 @@ struct WorkspaceDisclosureStyle: DisclosureGroupStyle {
             .accessibilityValue(L(configuration.isExpanded ? "state.expanded" : "state.collapsed"))
             if configuration.isExpanded {
                 configuration.content.frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, isPanelHeader ? 0 : 16)
+                    .padding(.leading, showsChevron ? 0 : 16)
                     .padding(.top, 8)
                     .transition(.opacity)
             }

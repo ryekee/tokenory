@@ -1,5 +1,5 @@
 // [INPUT]: Private-library state and deliberate user actions.
-// [OUTPUT]: iCloud sync and storage cards with live relative status, a busy-only indicator, inline errors and two-step deletion.
+// [OUTPUT]: In-card iCloud controls and storage actions with live relative status, a busy-only indicator, inline errors and two-step deletion.
 // [POS]: iCloud settings section.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -30,12 +30,11 @@ struct DeviceSyncSettings: View {
 
     private func syncControls(_ sync: DeviceSyncStore) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            WorkspacePanel(header: {
-                Label { Text(sync.localName) } icon: { DesktopSymbol(.device, size: 18) }.font(.headline)
-            }) {
+            WorkspacePanel {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(alignment: .top, spacing: 16) {
                         VStack(alignment: .leading, spacing: 6) {
+                            Text(L("settings.cloud")).font(.callout)
                             Text(L("cloud.scope"))
                                 .font(.callout).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -81,7 +80,7 @@ struct DeviceSyncSettings: View {
                 .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: sync.message != nil)
                 .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: sync.compatibilityNotice != nil)
             }
-            WorkspacePanel(header: { Text(L("cloud.storage")).font(.headline) }) {
+            WorkspacePanel {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(alignment: .top, spacing: 16) {
                         VStack(alignment: .leading, spacing: 6) {

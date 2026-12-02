@@ -170,7 +170,7 @@ final class UsageActivityTests: XCTestCase {
         XCTAssertNil(unknown.monthlyPace)
         XCTAssertEqual(unknown.cacheReadSavingsUSD, 0)
         let singleDay = insights(summary(30, 3), range: .init(from: "2026-11-04", to: "2026-11-04"))
-        XCTAssertNil(singleDay.monthlyPace)
+        XCTAssertEqual(singleDay.monthlyPace, 90)
     }
 
     @MainActor

@@ -1,6 +1,6 @@
 // [INPUT]: 接收导入预览、采集状态和来源覆盖记录。
-// [OUTPUT]: 自动识别导入格式，提交或撤销后只刷新批次和来源；在卡片内展示结果，按设备展示来源并提供 JSON 或 CSV 导出。
-// [POS]: 设置中的数据页内联导入预览、冲突选择和批次历史；来源页按设备展示用量。
+// [OUTPUT]: 自动识别导入格式，提交或撤销后只刷新批次和来源；在卡片内展示结果，按设备展示来源、提供单色图标触发扫描和 JSON 或 CSV 导出。
+// [POS]: 数据与同步页提供历史导入，采集与来源页共用一次来源读取并按设备展示用量。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import Observation
@@ -66,9 +66,10 @@ struct ImportView: View {
     @State private var pendingUndo: PendingUndo?
 
     var body: some View {
-        WorkspacePanel(header: { Text(L("nav.imports")).font(.headline) }) {
+        WorkspacePanel {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
+                    Text(L("nav.imports")).font(.callout)
                     Spacer()
                     SettingsProgressIndicator(active: draft.operation == .preview || draft.operation == .undo)
                     Button(L("import.choose"), action: choose).settingsActionForeground().fixedSize()
@@ -114,11 +115,7 @@ struct ImportView: View {
 
     private func previewDetails(_ preview: ImportPreview) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(L("import.preview")).font(.headline)
-                Spacer()
-                Text(sourceDisplayName(preview.source)).font(.caption).foregroundStyle(.secondary)
-            }
+            Text(sourceDisplayName(preview.source)).font(.caption).foregroundStyle(.secondary)
             if let file = draft.previewFile {
                 Text(verbatim: file.lastPathComponent)
                     .font(.callout).foregroundStyle(.secondary)
@@ -305,11 +302,13 @@ final class SourceExportState {
     var failure: String?
 }
 
-struct SourcesView: View {
+struct SourcesView<CollectionSettings: View>: View {
     @Environment(UsageStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let exportState: SourceExportState
     let exportAllowed: Bool
+    let loadOnEntry: () async -> Void
+    @ViewBuilder let collectionSettings: () -> CollectionSettings
     @State private var sourceLoading = true
 
     private var localGroups: [LocalSourceGroup] {
@@ -318,49 +317,49 @@ struct SourcesView: View {
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: 16) {
+            collectionSettings()
             localDevice
             ForEach(store.cloud.sources) { remoteDevice($0) }
             if store.cloud.sources.isEmpty {
-                remoteState
+                WorkspacePanel { remoteState }
             } else if !store.cloud.enabled {
-                Text(L("source.sync_paused")).font(.caption).foregroundStyle(.secondary)
+                WorkspacePanel { Text(L("source.sync_paused")).font(.caption).foregroundStyle(.secondary) }
             }
             if store.sources != .null { supportedClients }
             WorkspacePanel { exportControls }
         }
         .disclosureGroupStyle(WorkspaceDisclosureStyle())
-        .task { await loadSources() }
+        .task {
+            sourceLoading = true
+            await loadOnEntry()
+            sourceLoading = false
+        }
     }
 
     private var localDevice: some View {
         let groups = localGroups
-        return WorkspacePanel(header: {
-            deviceHeading(name: store.localDeviceName, detail: L("cloud.overview.local"))
-        }) {
+        return WorkspacePanel {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
-                    Spacer()
+                    deviceLabel(name: store.localDeviceName, detail: L("cloud.overview.local"))
                     Button {
                         store.scan()
                     } label: {
-                        ZStack {
-                            Label { Text(L("action.scan")) } icon: { DesktopSymbol(.scan, size: 16) }.hidden()
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.small)
-                                Text(L("status.scanning"))
-                            }.hidden()
+                        Group {
                             if store.scanInProgress {
-                                HStack(spacing: 6) {
-                                    ProgressView().controlSize(.small)
-                                    Text(L("status.scanning"))
-                                }
+                                ProgressView().controlSize(.small)
                             } else {
-                                Label { Text(L("action.scan")) } icon: { DesktopSymbol(.scan, size: 16) }
+                                DesktopLineSymbol(.refresh)
                             }
                         }
-                        .animation(DashboardMotion.animation(DashboardMotion.state, reduceMotion: reduceMotion), value: store.scanInProgress)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(WorkspaceHoverStyle())
                     .settingsActionForeground().disabled(!store.connected || store.scanInProgress)
+                    .help(L("action.scan"))
+                    .accessibilityLabel(L("action.scan"))
+                    .accessibilityValue(store.scanInProgress ? L("status.scanning") : "")
                 }
                 if let error = store.sourcesError {
                     WorkspaceErrorMessage(
@@ -397,15 +396,15 @@ struct SourcesView: View {
         }
     }
 
-    private func deviceHeading(name: String, detail: String) -> some View {
+    private func deviceLabel(name: String, detail: String) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Label { Text(name) } icon: { DesktopSymbol(.device, size: 18) }.font(.headline).lineLimit(1)
+                Label { Text(name) } icon: { DesktopSymbol(.device, size: 18) }.font(.callout.weight(.semibold)).lineLimit(1)
                 Spacer(minLength: 8)
                 Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Label { Text(name) } icon: { DesktopSymbol(.device, size: 18) }.font(.headline).lineLimit(2)
+                Label { Text(name) } icon: { DesktopSymbol(.device, size: 18) }.font(.callout.weight(.semibold)).lineLimit(2)
                 Text(detail).font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -494,11 +493,10 @@ struct SourcesView: View {
     }
 
     private func remoteDevice(_ device: DeviceSourceSummary) -> some View {
-        WorkspacePanel(header: {
-            deviceHeading(name: device.name, detail: LF("source.updated", device.updatedAt.formatted(
-                Date.FormatStyle(date: .abbreviated, time: .shortened, locale: Localization.locale))))
-        }) {
+        WorkspacePanel {
             VStack(alignment: .leading, spacing: 14) {
+                deviceLabel(name: device.name, detail: LF("source.updated", device.updatedAt.formatted(
+                    Date.FormatStyle(date: .abbreviated, time: .shortened, locale: Localization.locale))))
                 if device.clients.isEmpty {
                     Text(L("source.empty")).foregroundStyle(.secondary).padding(.vertical, 4)
                 } else {
@@ -531,8 +529,8 @@ struct SourcesView: View {
     }
 
     private var supportedClients: some View {
-        DisclosureGroup(LF("source.supported_clients", store.clients.count)) {
-            WorkspacePanel {
+        WorkspacePanel {
+            DisclosureGroup(LF("source.supported_clients", store.clients.count)) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(L("source.local_inputs")).font(.callout).foregroundStyle(.secondary)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), alignment: .leading)], alignment: .leading, spacing: 12) {
@@ -543,8 +541,8 @@ struct SourcesView: View {
                     Text(L("source.wrapper_clients")).font(.caption).foregroundStyle(.secondary)
                 }
             }
+            .disclosureGroupStyle(WorkspaceDisclosureStyle(showsChevron: true))
         }
-        .disclosureGroupStyle(WorkspaceDisclosureStyle(isPanelHeader: true))
     }
 
     private var exportControls: some View {

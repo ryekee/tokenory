@@ -1,5 +1,5 @@
 // [INPUT]: SwiftUI scenes and native window lifecycle events.
-// [OUTPUT]: Present a dashboard with a title-free toolbar and restore its retained window on demand.
+// [OUTPUT]: Present the retained dashboard and the resizable Settings scene.
 import AppKit
 import SwiftUI
 
@@ -171,7 +171,9 @@ struct TokenoryApp: App {
         .defaultSize(width: 1034, height: 907)
         .defaultLaunchBehavior(ProcessInfo.processInfo.arguments.contains("--show-dashboard") ? .presented : .suppressed)
         .commands { DashboardCommands() }
-        Settings { SettingsView().environment(store).environment(\.locale, Localization.locale).tint(WorkspaceStyle.selection).focusEffectDisabled() }.windowResizability(.contentSize)
+        Settings { SettingsView().environment(store).environment(\.locale, Localization.locale).tint(WorkspaceStyle.selection).focusEffectDisabled() }
+            .defaultSize(width: 880, height: 610)
+            .windowResizability(.contentMinSize)
     }
 }
 
