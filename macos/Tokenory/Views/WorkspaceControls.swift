@@ -398,17 +398,24 @@ struct WorkspaceErrorMessage<Actions: View>: View {
     let title: String
     var note: String? = nil
     var detail: String? = nil
+    var lineIcon = false
     @ViewBuilder let actions: Actions
 
     var body: some View {
         HStack(spacing: 16) {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "exclamationmark.circle")
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(WorkspaceStyle.warning)
-                    .frame(width: 16, alignment: .leading)
-                    .padding(.top, 2)
-                    .accessibilityHidden(true)
+                Group {
+                    if lineIcon {
+                        DesktopLineSymbol(.alert, size: 16)
+                    } else {
+                        Image(systemName: "exclamationmark.circle")
+                            .font(.callout.weight(.medium))
+                    }
+                }
+                .foregroundStyle(WorkspaceStyle.warning)
+                .frame(width: 16, alignment: .leading)
+                .padding(.top, 2)
+                .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(title).font(.headline).foregroundStyle(WorkspaceStyle.text)
                         .textSelection(.enabled)

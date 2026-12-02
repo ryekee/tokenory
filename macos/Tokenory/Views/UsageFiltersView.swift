@@ -1,5 +1,5 @@
 // [INPUT]: Shared usage filters, named device catalogs and the Records conversation selection.
-// [OUTPUT]: Grouped page filters with device-specific choices and an independent conversation toolbar button.
+// [OUTPUT]: Grouped page filters and conversation selection with monochrome toolbar icons.
 // [POS]: Filter toolbar; the conversation lookup runs only while its popover is open.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -22,7 +22,7 @@ struct DashboardFilterButton: View {
                 if isSpeed && store.turnsLoading && store.turnAnalytics != nil {
                     ProgressView().controlSize(.small)
                 } else {
-                    Image(systemName: "line.3.horizontal.decrease")
+                    DesktopLineSymbol(.filter, size: 16)
                 }
                 Text(L("filter.title"))
                 if filterCount > 0 { Text(verbatim: String(filterCount)).monospacedDigit() }
@@ -203,7 +203,7 @@ struct ConversationPicker: View {
                     .lineLimit(1).truncationMode(.tail).frame(maxWidth: 112)
                     .fixedSize(horizontal: true, vertical: false)
             } icon: {
-                Image(systemName: "bubble.left.and.bubble.right")
+                DesktopLineSymbol(.conversation, size: 16)
             }
             .labelStyle(.titleAndIcon)
         }

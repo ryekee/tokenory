@@ -1,5 +1,5 @@
 // [INPUT]: 当前用量筛选范围与日历交互。
-// [OUTPUT]: 共用日期浮层支持一次点选单日、两次点选范围，并可移动已选日期范围。
+// [OUTPUT]: 单色工具栏图标和日期浮层，支持点选单日、范围及移动所选日期。
 // [POS]: 统计窗口的日期工具栏控件与原生弹窗。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -7,6 +7,7 @@ import SwiftUI
 struct UsageDatePicker: View {
     @Environment(UsageStore.self) private var store
     @Binding var presentation: DateRangeDraft?
+    @Environment(\.layoutDirection) private var layoutDirection
 
     private var title: String {
         if store.dateRange == .custom, let from = store.filter.from, let to = store.filter.to { return Localization.dateRange(from, to) }
@@ -16,8 +17,8 @@ struct UsageDatePicker: View {
     var body: some View {
         ControlGroup {
             calendarButton
-            stepButton(.earlier, icon: "chevron.left", title: L("calendar.previous_range"))
-            stepButton(.later, icon: "chevron.right", title: L("calendar.next_range"))
+            stepButton(.earlier, icon: .chevronLeft, title: L("calendar.previous_range"))
+            stepButton(.later, icon: .chevronRight, title: L("calendar.next_range"))
         }
     }
 
@@ -27,7 +28,11 @@ struct UsageDatePicker: View {
             guard presentation == nil else { return }
             presentation = DateRangeDraft(filter: store.filter, selectedRange: store.dateRange)
         } label: {
-            Label(title, systemImage: "calendar").lineLimit(1)
+            Label {
+                Text(title).lineLimit(1)
+            } icon: {
+                DesktopLineSymbol(.calendar, size: 16)
+            }
         }
         .labelStyle(.titleAndIcon)
         .accessibilityLabel(L("field.date")).accessibilityValue(title)
@@ -47,12 +52,13 @@ struct UsageDatePicker: View {
         }
     }
 
-    private func stepButton(_ step: UsageStore.DateStep, icon: String, title: String) -> some View {
+    private func stepButton(_ step: UsageStore.DateStep, icon: DesktopLineGlyph, title: String) -> some View {
         Button {
             presentation = nil
             store.stepDateRange(step)
         } label: {
-            Label(title, systemImage: icon).labelStyle(.iconOnly)
+            DesktopLineSymbol(icon, size: 16)
+                .scaleEffect(x: layoutDirection == .rightToLeft ? -1 : 1, y: 1)
         }
         .accessibilityLabel(title)
         .disabled(store.steppedDateRange(step) == nil)

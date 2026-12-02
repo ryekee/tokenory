@@ -29,7 +29,8 @@ struct MenuBarView: View {
             if store.today == nil, let error = store.todayUsageError, store.connected {
                 WorkspaceErrorMessage(
                     title: L("usage.report_failed"),
-                    detail: error
+                    detail: error,
+                    lineIcon: true
                 ) {
                     if retrying {
                         ProgressView().controlSize(.small)
@@ -55,19 +56,19 @@ struct MenuBarView: View {
                 } else {
                     let title = L(store.connected ? "action.scan" : "action.reconnect")
                     Button { store.connected ? store.scan() : store.start() } label: {
-                        Image(systemName: "arrow.clockwise").frame(width: 24, height: 24).contentShape(Rectangle())
+                        DesktopLineSymbol(.refresh, size: 16).frame(width: 24, height: 24).contentShape(Rectangle())
                     }
                     .buttonStyle(WorkspaceHoverStyle()).accessibilityLabel(title)
                 }
             }
             if !store.connected, let error = store.error {
-                WorkspaceErrorMessage(title: error) {}.lineLimit(3)
+                WorkspaceErrorMessage(title: error, lineIcon: true) {}.lineLimit(3)
                     .transition(.opacity)
             }
             Button { hud.enabled.toggle() } label: {
                 HStack(spacing: 6) {
                     Text(L("hud.show"))
-                    Image(systemName: "checkmark").opacity(hud.enabled ? 1 : 0).frame(width: 14)
+                    DesktopLineSymbol(.check, size: 14).opacity(hud.enabled ? 1 : 0).frame(width: 14)
                         .animation(DashboardMotion.animation(DashboardMotion.state, reduceMotion: reduceMotion), value: hud.enabled)
                     Spacer()
                 }
@@ -84,11 +85,11 @@ struct MenuBarView: View {
                 .padding(.leading, -6)
                 Spacer()
                 SettingsLink {
-                    Image(systemName: "gearshape").frame(width: 26, height: 26).contentShape(Rectangle())
+                    DesktopLineSymbol(.settings, size: 18).frame(width: 26, height: 26).contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspaceHoverStyle()).accessibilityLabel(L("settings.title"))
                 Button { NSApp.terminate(nil) } label: {
-                    Image(systemName: "power").frame(width: 26, height: 26).contentShape(Rectangle())
+                    DesktopLineSymbol(.power, size: 18).frame(width: 26, height: 26).contentShape(Rectangle())
                 }
                 .buttonStyle(WorkspaceHoverStyle()).accessibilityLabel(L("action.quit"))
             }
