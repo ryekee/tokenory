@@ -2,7 +2,7 @@
 Swift 6 + SwiftUI + Rust + SQLite + Sparkle 2.10.1
 
 ## 模块地图
-- `macos/Tokenory/`：原生菜单栏和统计窗口。通过 IPC 调用 Rust worker。超时记录在 macOS 统一日志的 `ee.ryek.tokenory / EngineIPC`。后台读取保留可用读数和内部诊断，需要重试或确认的错误卡片使用警告底色和文字按钮。全年活动日历和回合统计在后台整理，记录按账本版本分页并显示归档时区的时分，详情按需加载价格快照。设置按分区取数。主窗口关闭后隐藏，HUD 的三击动作选为忽略时，第二击直接唤回窗口。总览包含洞察、原位日期检查、固定图表读数及工具下的模型聚合。历史导入由 worker 识别格式，保存与重估在原有卡片内反馈。
+- `macos/Tokenory/`：原生菜单栏和统计窗口。通过 IPC 调用 Rust worker。超时记录在 macOS 统一日志的 `ee.ryek.tokenory / EngineIPC`。后台读取保留可用读数和内部诊断，需要重试或确认的错误卡片使用警告底色和文字按钮。全年活动日历和回合统计在后台整理，记录按账本版本分页并显示归档时区的时分，详情按需加载价格快照。设置按分区取数。统计窗口侧栏常驻，分栏材质延伸至顶边，页面筛选悬浮在左上角，总览可按名称查看单台 Mac 或所有设备的合计，明细另设对话筛选，日期和扫描位于右上角。主窗口关闭后隐藏，HUD 的三击动作选为忽略时，第二击直接唤回窗口。总览包含洞察、原位日期检查、固定图表读数及工具下的模型聚合。历史导入由 worker 识别格式，保存与重估在原有卡片内反馈。
 - `macos/TokenoryTests/`：原生状态、展示和协议测试。
 - `cli/tokenory/`：本地账本、采集、导入、计价和 IPC。SQLite 实时监听跳过共享内存通知，手动扫描可在增量采集结束后执行。子代理查询在 `src/codex_subagents`、`src/antigravity_subagents.rs` 和 `src/claude_subagents.rs`；data 保存离线全量目录。
 - 多 Mac 同步：`cli/tokenory/src/device_snapshot.rs` 导出有效账本的用量及子代理汇总。原生代码位于 `macos/Tokenory/`，其中 `Models/DeviceUsageSnapshot.swift` 按设备计算总览与活动图，`Services/DeviceCloudSync.swift` 管理私有库的设备授权、快照替换和撤回，`Stores/DeviceSyncStore.swift` 对接本机 worker、云端和界面。

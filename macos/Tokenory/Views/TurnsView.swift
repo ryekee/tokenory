@@ -1,4 +1,4 @@
-// [INPUT]: Lazy multi-agent turn report, shared date range and local client/model selection.
+// [INPUT]: Lazy turn report, shared dates and toolbar tool/model selection.
 // [OUTPUT]: Turn analytics with search-preserving chart selection, shared chronological row storage, grouped agent labels and retryable errors.
 // [POS]: Native speed analysis. The chart and list share turn selection across filters and pages.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -27,73 +27,42 @@ struct TurnsView: View {
             && (requestedQuery == nil || store.turnsQuery == requestedQuery || waiting)
         let phase: ContentPhase = hasContent ? .content : waiting ? .loading : store.turnsError != nil ? .error : .empty
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                WorkspaceDropdown(
-                    label: L("field.tool"),
-                    selection: Binding(
-                        get: { store.turnClient ?? "" },
-                        set: { store.turnClient = $0.isEmpty ? nil : $0; store.turnModel = nil }
-                    ),
-                    options: [""] + (store.turnAnalytics?.capabilities.filter(\.supported).map(\.client) ?? ["codex"]),
-                    width: 124,
-                    title: { $0.isEmpty ? L("filter.tools") : clientName($0) },
-                    brand: { $0.isEmpty ? nil : ($0, .tool) }
-                )
-                WorkspaceModelDropdown(
-                    selection: Binding(
-                        get: { store.turnModel ?? "" },
-                        set: { store.turnModel = $0.isEmpty ? nil : $0 }
-                    ),
-                    models: Array(Set((store.turnAnalytics?.models ?? []) + [store.turnModel].compactMap { $0 }))
-                )
-                Spacer(minLength: 0)
-                if let capabilities = store.turnAnalytics?.capabilities, !capabilities.isEmpty {
-                    WorkspaceInfoPopover(title: L("turns.support")) {
-                        AgentCoveragePopover(capabilities: capabilities)
-                    }
+            if let data = store.turnAnalytics, let displayed = store.turnsQuery,
+               requestedQuery == nil || displayed == requestedQuery || waiting {
+                if let error = store.turnsError {
+                    errorCard(error).padding(.bottom, 12)
+                        .transition(.opacity)
                 }
-                ZStack {
-                    if waiting && store.turnAnalytics != nil { ProgressView().controlSize(.small) }
-                }.frame(width: 16, height: 16)
-            }.padding(.horizontal, 22).padding(.vertical, 14)
-            VStack(spacing: 0) {
-                if let data = store.turnAnalytics, let displayed = store.turnsQuery,
-                   requestedQuery == nil || displayed == requestedQuery || waiting {
-                    if let error = store.turnsError {
-                        errorCard(error).padding(.bottom, 12)
-                            .transition(.opacity)
-                    }
-                    TurnsContent(data: data, range: DashboardDateSpan(from: displayed.from, to: displayed.to),
-                                 isActive: visible, selectedID: $selectedID, order: $order, page: $page)
-                        .transition(.opacity)
-                } else if waiting {
-                    ProgressView(L("usage.loading_stats")).frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .transition(.opacity)
-                } else if let error = store.turnsError {
-                    ScrollView {
-                        errorCard(error).padding(.bottom, 22)
-                    }
+                TurnsContent(data: data, range: DashboardDateSpan(from: displayed.from, to: displayed.to),
+                             isActive: visible, selectedID: $selectedID, order: $order, page: $page)
                     .transition(.opacity)
-                } else {
-                    ContentUnavailableView {
-                        Label(L("turns.empty"), systemImage: "stopwatch")
-                    } actions: {
-                        if query.client != nil || query.model != nil {
-                            Button(L("record.clear_filters")) {
-                                store.turnClient = nil
-                                store.turnModel = nil
-                            }
-                        } else {
-                            Button(L("record.change_dates"), action: openDatePicker)
+            } else if waiting {
+                ProgressView(L("usage.loading_stats")).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+            } else if let error = store.turnsError {
+                ScrollView {
+                    errorCard(error).padding(.bottom, 22)
+                }
+                .transition(.opacity)
+            } else {
+                ContentUnavailableView {
+                    Label(L("turns.empty"), systemImage: "stopwatch")
+                } actions: {
+                    if query.client != nil || query.model != nil {
+                        Button(L("record.clear_filters")) {
+                            store.turnClient = nil
+                            store.turnModel = nil
                         }
+                    } else {
+                        Button(L("record.change_dates"), action: openDatePicker)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .transition(.opacity)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .transition(.opacity)
             }
-            .animation(DashboardMotion.animation(DashboardMotion.load, reduceMotion: reduceMotion), value: phase)
-            .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: store.turnsError != nil)
         }
+        .animation(DashboardMotion.animation(DashboardMotion.load, reduceMotion: reduceMotion), value: phase)
+        .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: store.turnsError != nil)
         .task(id: requestedQuery) {
             guard !Task.isCancelled else { return }
             if let requestedQuery { await store.loadAgentTurns(requestedQuery) }
@@ -112,7 +81,7 @@ struct TurnsView: View {
     }
 }
 
-private struct AgentCoveragePopover: View {
+struct AgentCoveragePopover: View {
     let capabilities: [TurnCapability]
     @State private var supportedHover = HoverDwell<String>.groupedLabels
     @State private var unsupportedHover = HoverDwell<String>.groupedLabels

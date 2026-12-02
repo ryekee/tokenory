@@ -1,8 +1,31 @@
 // [INPUT]: One versioned, aggregate-only worker snapshot per selected Mac.
 // [OUTPUT]: Filtered per-tool models, subagent summaries and activity reports for one Mac or their sum.
-// [POS]: Shared device-snapshot wire format and presentation aggregation.
+// [POS]: Device selection identity, shared snapshot wire format and presentation aggregation.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
+
+enum OverviewDeviceScope: Hashable, Sendable, RawRepresentable {
+    case all, local, remote(String)
+
+    init?(rawValue: String) {
+        switch rawValue {
+        case "all": self = .all
+        case "local": self = .local
+        default:
+            let prefix = "remote:"
+            guard rawValue.hasPrefix(prefix), rawValue.count > prefix.count else { return nil }
+            self = .remote(String(rawValue.dropFirst(prefix.count)))
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .all: "all"
+        case .local: "local"
+        case .remote(let id): "remote:" + id
+        }
+    }
+}
 
 struct DeviceUsageSnapshot: Codable, Sendable {
     static let reportingTimezone = "Asia/Shanghai"

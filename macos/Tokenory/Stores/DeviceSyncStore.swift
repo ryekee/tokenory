@@ -1,22 +1,35 @@
 // [INPUT]: A local worker, the signed private CloudKit store and the selected reporting period.
-// [OUTPUT]: Sync controls, device sources, and selected reports with retained revision-matched local details; reuse projections across record pages.
+// [OUTPUT]: Named device scopes, per-device filter catalogs and reports, and combined reports when the local snapshot is available.
 // [POS]: Keeps remote summaries outside the local ledger, HUD, records and speed queries.
 import CloudKit
 import Foundation
 import Observation
 
+struct DeviceFilterCatalog: Sendable {
+    let clients: [UsageGroup]
+    let providers: [UsageGroup]
+    let models: [UsageGroup]
+
+    init(_ report: UsageReport) {
+        clients = report.clients
+        providers = report.providers
+        models = report.models
+    }
+}
+
 struct DeviceSourceSummary: Identifiable, Sendable {
     let id: String
     let name: String
     let updatedAt: Date
-    let clients: [UsageGroup]
+    let catalog: DeviceFilterCatalog
+    var clients: [UsageGroup] { catalog.clients }
 }
 
 private struct DeviceProjection: Sendable {
     let filter: UsageFilter
-    let overview: UsageReport
-    let local: UsageReport
-    let localRevision: Int64
+    let overview: UsageReport?
+    let local: UsageReport?
+    let localRevision: Int64?
     let remote: [String: UsageReport]
     let snapshotVersion: Int
     let annual: DeviceAnnualProjection
@@ -24,10 +37,10 @@ private struct DeviceProjection: Sendable {
 
 private struct DeviceAnnualProjection: Sendable {
     let filter: UsageFilter
-    let localCalendar: UsageActivity
-    let activity: ActivityReport
+    let localCalendar: UsageActivity?
+    let activity: ActivityReport?
     let remoteActivity: [String: ActivityReport]
-    let calendar: UsageActivity
+    let calendar: UsageActivity?
     let remoteCalendars: [String: UsageActivity]
 }
 
@@ -52,7 +65,6 @@ final class DeviceSyncStore {
     private(set) var hasUnconfirmedDeviceDeletion = false
     private(set) var hasUnconfirmedAllDeletion = false
     private(set) var sources: [DeviceSourceSummary] = []
-    private(set) var remoteCatalog: UsageReport?
     private var projection: DeviceProjection?
     @ObservationIgnored private var snapshots: [String: DeviceUsageSnapshot] = [:]
     @ObservationIgnored private var remoteDates: [String: Date] = [:]
@@ -71,6 +83,31 @@ final class DeviceSyncStore {
     @ObservationIgnored var localProjectionChanged: (() -> Void)?
 
     var localName: String { service.deviceName }
+    var deviceScopes: [OverviewDeviceScope] {
+        [.all, .local] + sources.map { .remote($0.id) }
+    }
+
+    func resolvedScope(_ scope: OverviewDeviceScope) -> OverviewDeviceScope {
+        if case .remote(let id) = scope, !sources.contains(where: { $0.id == id }) { return .all }
+        return scope
+    }
+
+    func scopeTitle(_ scope: OverviewDeviceScope) -> String {
+        switch scope {
+        case .all: L("filter.all_devices")
+        case .local: localName
+        case .remote(let id): name(id)
+        }
+    }
+
+    func filterCatalogs(for scope: OverviewDeviceScope, local: UsageReport?) -> [DeviceFilterCatalog] {
+        switch scope {
+        case .all: (local.map { [DeviceFilterCatalog($0)] } ?? []) + sources.map(\.catalog)
+        case .local: local.map { [DeviceFilterCatalog($0)] } ?? []
+        case .remote(let id): sources.first { $0.id == id }.map { [$0.catalog] } ?? []
+        }
+    }
+
     var hasLocalSnapshot: Bool { snapshots[service.deviceID] != nil }
     func instantLocalOverview(for filter: UsageFilter) -> UsageReport? {
         guard filter.conversation == nil, filter.source == nil,
@@ -169,16 +206,18 @@ final class DeviceSyncStore {
                                         snapshotVersion: old.snapshotVersion, annual: old.annual)
             } else if let cached = projectionCache[filter], cached.snapshotVersion == version, cached.annual.filter == annualFilter {
                 next = cached
-            } else if let localSnapshot = snapshots[service.deviceID], snapshots.count > 1 {
+            } else if !sources.isEmpty {
                 let all = snapshots, id = service.deviceID
                 let cachedAnnual = reusable ? old?.annual : nil
                 next = await Task.detached(priority: .userInitiated) { [annualFilter] in
-                    let local = [id: localSnapshot]
+                    let local = all.filter { $0.key == id }
                     let others = all.filter { $0.key != id }
                     let annual = cachedAnnual ?? Self.buildAnnual(all: all, local: local, others: others,
                                                                   filter: annualFilter, from: from, to: to)
-                    return DeviceProjection(filter: filter, overview: DeviceUsageSnapshot.overview(devices: all, filter: filter),
-                                            local: DeviceUsageSnapshot.overview(devices: local, filter: filter), localRevision: localSnapshot.revision,
+                    return DeviceProjection(filter: filter,
+                                            overview: local.isEmpty ? nil : DeviceUsageSnapshot.overview(devices: all, filter: filter),
+                                            local: local.isEmpty ? nil : DeviceUsageSnapshot.overview(devices: local, filter: filter),
+                                            localRevision: local[id]?.revision,
                                             remote: others.reduce(into: [:]) { rows, item in
                                                 rows[item.key] = DeviceUsageSnapshot.overview(devices: [item.key: item.value], filter: filter)
                                             }, snapshotVersion: version, annual: annual)
@@ -211,12 +250,12 @@ final class DeviceSyncStore {
         func activity(_ devices: [String: DeviceUsageSnapshot]) -> ActivityReport {
             DeviceUsageSnapshot.activity(devices: devices, filter: filter, from: from, to: to)
         }
-        let combined = activity(all)
+        let combined = local.isEmpty ? nil : activity(all)
         let remote = others.reduce(into: [String: ActivityReport]()) { results, item in
             results[item.key] = activity([item.key: item.value])
         }
-        return DeviceAnnualProjection(filter: filter, localCalendar: UsageActivity(report: activity(local)),
-                                      activity: combined, remoteActivity: remote, calendar: UsageActivity(report: combined),
+        return DeviceAnnualProjection(filter: filter, localCalendar: local.isEmpty ? nil : UsageActivity(report: activity(local)),
+                                      activity: combined, remoteActivity: remote, calendar: combined.map(UsageActivity.init(report:)),
                                       remoteCalendars: remote.mapValues(UsageActivity.init(report:)))
     }
 
@@ -236,9 +275,9 @@ final class DeviceSyncStore {
         requiredLocalRevision = nil
         retainedLocalReport = nil
         uploadPending = false
-        snapshotVersion += 1
         annualVersion += 1
         projection = nil
+        snapshotsChanged()
     }
 
     func refresh(localChanged: Bool = false) {
@@ -266,7 +305,7 @@ final class DeviceSyncStore {
                 enabled = service.isEnabled
                 let dates = Dictionary(uniqueKeysWithValues: others.map { ($0.deviceID, $0.updatedAt) })
                 if dates != remoteDates {
-                    let (decoded, rows, catalog, incompatible) = try await Task.detached(priority: .utility) {
+                    let (decoded, rows, incompatible) = try await Task.detached(priority: .utility) {
                         var values: [String: DeviceUsageSnapshot] = [:]
                         var rows: [DeviceSourceSummary] = []
                         var incompatible = false
@@ -279,18 +318,17 @@ final class DeviceSyncStore {
                                 }
                                 values[item.deviceID] = snapshot
                                 let full = DeviceUsageSnapshot.overview(devices: [item.deviceID: snapshot], filter: .init())
-                                rows.append(DeviceSourceSummary(id: item.deviceID, name: item.deviceName, updatedAt: item.updatedAt, clients: full.clients))
+                                rows.append(DeviceSourceSummary(id: item.deviceID, name: item.deviceName,
+                                                                updatedAt: item.updatedAt, catalog: DeviceFilterCatalog(full)))
                             } catch DeviceUsageSnapshot.DecodingIssue.unsupportedVersion {
                                 incompatible = true
                             }
                         }
-                        return (values, rows.sorted { ($0.name, $0.id) < ($1.name, $1.id) },
-                                DeviceUsageSnapshot.overview(devices: values, filter: .init()), incompatible)
+                        return (values, rows.sorted { ($0.name, $0.id) < ($1.name, $1.id) }, incompatible)
                     }.value
                     guard ticket == generation else { return }
                     snapshots = decoded.merging(snapshots.filter { $0.key == id }) { _, local in local }
                     sources = rows
-                    remoteCatalog = catalog
                     remoteDates = dates
                     incompatibleDevices = incompatible
                     snapshotsChanged()
@@ -409,7 +447,6 @@ final class DeviceSyncStore {
     private func resetSnapshots(keepingLocal: Bool = false) {
         snapshots = keepingLocal ? snapshots.filter { $0.key == service.deviceID } : [:]
         remoteDates = [:]
-        remoteCatalog = nil
         sources = []
         incompatibleDevices = false
         uploadPending = false
@@ -424,7 +461,7 @@ final class DeviceSyncStore {
     private func snapshotsChanged() {
         snapshotVersion += 1
         guard let year else { return }
-        guard snapshots.count > 1 else {
+        guard !sources.isEmpty else {
             if projection != nil { annualVersion += 1 }
             projection = nil
             return

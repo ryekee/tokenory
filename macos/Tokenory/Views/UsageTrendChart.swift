@@ -1,4 +1,4 @@
-// [INPUT]: Local and combined daily/hourly reports and device-specific bucket indexes.
+// [INPUT]: Selected device scope, its reporting time zone and daily or hourly usage buckets.
 // [OUTPUT]: Dual-axis trend in the reporting time zone, with immediate hover emphasis, delayed readouts and instant pinning.
 // [POS]: Upper overview chart; preserves unknown prices and unallocated hours.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -30,6 +30,7 @@ struct UsageTrendChart: View {
     private let trend: UsageTrend
     private let readoutWidth: CGFloat
     private let reservesPendingLine: Bool
+    private let scope: OverviewDeviceScope
     private let timeZone: TimeZone
     let filter: UsageFilter
     let animateRangeChanges: Bool
@@ -42,6 +43,10 @@ struct UsageTrendChart: View {
     private var range: DashboardDateSpan { DashboardDateSpan(from: filter.from, to: filter.to) }
     private var canAnimateRange: Bool { animateRangeChanges && !reduceMotion }
     private var costColor: Color { WorkspaceStyle.costColor(scheme) }
+    private var tokenColor: Color {
+        if case .remote = scope { return WorkspaceStyle.otherDevices(scheme) }
+        return WorkspaceStyle.localUsage
+    }
     private var calendar: Calendar {
         var calendar = Localization.reportingCalendar
         calendar.timeZone = timeZone
@@ -52,13 +57,14 @@ struct UsageTrendChart: View {
     }
 
     init(report: UsageReport, localReport: UsageReport, remoteReports: [String: UsageReport],
-         localName: String, deviceName: (String) -> String, filter: UsageFilter,
+         scope: OverviewDeviceScope, timeZone: TimeZone, localName: String, deviceName: (String) -> String, filter: UsageFilter,
          animateRangeChanges: Bool, openDatePicker: @escaping () -> Void) {
         self.report = report
         self.filter = filter
         self.animateRangeChanges = animateRangeChanges
         self.openDatePicker = openDatePicker
-        timeZone = remoteReports.isEmpty ? .autoupdatingCurrent : TimeZone(identifier: DeviceUsageSnapshot.reportingTimezone)!
+        self.scope = scope
+        self.timeZone = timeZone
         trend = UsageTrend(report: report, filter: filter, timeZone: timeZone)
         sources = Self.deviceBuckets(localReport: localReport, localName: localName, remoteReports: remoteReports,
                                      deviceName: deviceName, hourly: report.hourly != nil, timeZone: timeZone)
@@ -84,7 +90,7 @@ struct UsageTrendChart: View {
                 Spacer(minLength: 8)
                 if !sources.isEmpty { OverviewDeviceLegend() } else {
                     HStack(spacing: 6) {
-                        RoundedRectangle(cornerRadius: 2).fill(WorkspaceStyle.localUsage)
+                        RoundedRectangle(cornerRadius: 2).fill(tokenColor)
                             .frame(width: OverviewDeviceLegend.swatchWidth, height: 12)
                         Text("Tokens")
                     }
@@ -124,6 +130,7 @@ struct UsageTrendChart: View {
         }
         .onChange(of: presence, initial: true) { _, next in transition.commit(next) }
         .onChange(of: filter) { _, _ in inspection.clear() }
+        .onChange(of: scope) { _, _ in inspection.clear() }
         .onChange(of: timeZone) { _, _ in inspection.clear() }
     }
 
@@ -295,7 +302,7 @@ struct UsageTrendChart: View {
         return DashboardChartMarks(bars: bars, series: series, dots: dots, frameSize: size,
                                    range: range, animateRangeChanges: canAnimateRange,
                                    takeEntrance: { [transition] in transition.takeEntrance(presence) },
-                                   barColor: NSColor(WorkspaceStyle.localUsage), lineColor: NSColor(costColor),
+                                   barColor: NSColor(tokenColor), lineColor: NSColor(costColor),
                                    otherDeviceColor: NSColor(WorkspaceStyle.otherDevices(scheme)))
     }
 

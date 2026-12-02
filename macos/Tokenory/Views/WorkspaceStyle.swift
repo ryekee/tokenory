@@ -1,5 +1,5 @@
 // [INPUT]: The macOS appearance and the data role of each mark.
-// [OUTPUT]: Tokyo Neon and Tokyo Neon Light colors, warning and dropdown colors, chart highlights and layout metrics.
+// [OUTPUT]: Tokyo Neon and Tokyo Neon Light colors, dashboard window tints, warning and dropdown colors, chart highlights and layout metrics.
 // [POS]: Shared colors and panel surfaces for the statistics workspace.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -29,6 +29,8 @@ enum WorkspaceStyle {
     private static let mint = WorkspaceTone(light: 0x00A677, dark: 0x69F0AE)
     private static let yellow = WorkspaceTone(light: 0xBF8A00, dark: 0xFFEA00)
 
+    static let sidebarTint = Color(WorkspaceTone(light: 0xE5E7EA, dark: 0x333335))
+    static let detailTint = Color(WorkspaceTone(light: 0xF6F8FA, dark: 0x241F2A))
     static let text = Color(WorkspaceTone(light: 0x231B32, dark: 0xFFFFFF))
     static let subtext = Color(WorkspaceTone(light: 0x60566E, dark: 0xC5C3C8))
     static let warning = Color(WorkspaceTone(light: 0x9D5200, dark: 0xFFAE58))

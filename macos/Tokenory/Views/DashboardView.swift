@@ -1,6 +1,6 @@
 // [INPUT]: 接收统计报告、筛选状态和记录详情。
 // [OUTPUT]: 统计窗口按当前设备范围加载报告，明细只显示完整本机结果，失败时提供重试。
-// [POS]: 主工作区入口；宽窗口并排检查明细，窄窗口使用详情面板；展开后读取价格快照。
+// [POS]: 常驻侧栏与统计页共用窗口材质，工具按钮浮在内容区上方。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 
@@ -17,25 +17,35 @@ struct DashboardView: View {
 
     @Environment(UsageStore.self) private var store
     @State private var section: DashboardSection = .overview
-    @AppStorage("overviewLocalOnly") private var overviewLocalOnly = false
-    @Environment(\.colorScheme) private var scheme
+    @AppStorage("overviewDeviceScope") private var savedScope: OverviewDeviceScope =
+        UserDefaults.standard.bool(forKey: "overviewLocalOnly") ? .local : .all
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var sidebarWidth: CGFloat = 164
     @State private var datePickerDraft: DateRangeDraft?
     @State private var visited: Set<DashboardSection> = [.overview]
     @State private var progress: ReportProgress?
-    private var allowsOverviewPreview: Bool { !overviewLocalOnly && store.combinedOverview != nil }
+    private var overviewScope: OverviewDeviceScope { store.cloud.resolvedScope(savedScope) }
+    private var scopeBinding: Binding<OverviewDeviceScope> {
+        Binding(get: { overviewScope }, set: { savedScope = $0 })
+    }
+    private var remoteProjectionFilter: UsageFilter? {
+        guard section == .overview, case .remote = overviewScope else { return nil }
+        return store.filter
+    }
+    private var allowsOverviewPreview: Bool { overviewScope == .all && store.combinedOverview != nil }
     private var hasVisibleReport: Bool {
         displayReport(allowConversation: section == .details,
                       allowProvisional: section == .overview && allowsOverviewPreview) != nil
     }
     private var activeReportError: String? {
-        displayError(allowProvisional: section == .overview && allowsOverviewPreview)
+        displayError(overview: section == .overview, allowProvisional: section == .overview && allowsOverviewPreview)
     }
     private var dashboardSelection: UsageFilter? {
         section == .overview || section == .details ? store.reportSelection : nil
     }
     private var reportIsPending: Bool {
-        dashboardSelection != nil && activeReportError == nil && (!hasVisibleReport || store.loading)
+        dashboardSelection != nil && activeReportError == nil && (!hasVisibleReport || (remoteProjectionFilter == nil && store.loading))
     }
     private var showsScanProgress: Bool { store.scanRequested || showsReportProgress }
 
@@ -43,108 +53,19 @@ struct DashboardView: View {
         dashboardSelection != nil && progress?.firstLoad == false && activeReportError == nil
     }
     var body: some View {
-        NavigationSplitView {
-            VStack(spacing: 0) {
-                WorkspaceTabs(items: DashboardSection.allCases.map { WorkspaceTab(id: $0, title: $0.title, icon: $0.icon) }, selection: $section)
-                Spacer()
-            }
-                .navigationSplitViewColumnWidth(min: 145, ideal: 164, max: 200)
-                .safeAreaInset(edge: .bottom) {
-                    HStack(spacing: 7) {
-                        Circle().fill(store.connected ? Color.green : Color.orange).frame(width: 5, height: 5)
-                            .animation(DashboardMotion.animation(DashboardMotion.state, reduceMotion: reduceMotion), value: store.connected)
-                        Text(store.statusText).font(.caption).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                        SettingsLink {
-                            Image(systemName: "gearshape")
-                                .foregroundStyle(.secondary)
-                                .frame(width: 24, height: 24)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(WorkspaceHoverStyle())
-                        .accessibilityLabel(L("settings.title"))
-                    }.padding(16)
-                }
-        } detail: {
-            VStack(spacing: 0) {
-                let showsErrorBanner = store.error != nil && (dashboardSelection == nil || store.connected || activeReportError == nil)
-                if showsErrorBanner {
-                    ErrorBanner().padding(.horizontal, 22).padding(.top, 12)
-                        .transition(.opacity)
-                }
-                ZStack {
-                    // Keep the overview mounted so navigation reuses chart layouts and scroll state.
-                    VStack(spacing: 0) {
-                        UsageFiltersView(showsSource: false, localOnly: overviewLocalOnly)
-                            .padding(.horizontal, 22).padding(.vertical, 14)
-                        usageReport(allowConversationReport: false, allowProvisional: allowsOverviewPreview) { report in
-                            OverviewView(report: report, localOnly: overviewLocalOnly, isActive: section == .overview, openDatePicker: openDatePicker)
-                                #if CLOUD_DEVELOPMENT
-                                .onAppear {
-                                    if ProcessInfo.processInfo.arguments.contains("--cloud-sync-receipt") {
-                                        FileHandle.standardError.write(Data("TOKENORY_OVERVIEW_READY \(Date().timeIntervalSince1970)\n".utf8))
-                                    }
-                                }
-                                #endif
-                        }
-                    }
-                    .opacity(section == .overview ? 1 : 0)
-                    .allowsHitTesting(section == .overview)
-                    .disabled(section != .overview)
-                    .accessibilityHidden(section != .overview)
-                    if section == .turns || visited.contains(.turns) {
-                        TurnsView(isActive: section == .turns, openDatePicker: openDatePicker)
-                            .opacity(section == .turns ? 1 : 0)
-                            .allowsHitTesting(section == .turns)
-                            .disabled(section != .turns)
-                            .accessibilityHidden(section != .turns)
-                    }
-                    if section == .details || visited.contains(.details) {
-                        VStack(spacing: 0) {
-                            UsageFiltersView(showsSource: true)
-                                .padding(.horizontal, 22).padding(.vertical, 14)
-                            usageReport { report in
-                                RecordWorkspace(report: report, isActive: section == .details, openDatePicker: openDatePicker)
-                            }
-                        }
-                        .opacity(section == .details ? 1 : 0)
-                        .allowsHitTesting(section == .details)
-                        .disabled(section != .details)
-                        .accessibilityHidden(section != .details)
-                    }
-                }
-            }
-            .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion),
-                       value: store.error != nil && (dashboardSelection == nil || store.connected || activeReportError == nil))
-            .background(WorkspaceStyle.canvas(scheme)).navigationTitle(section.title)
-                .toolbar {
-                    ToolbarItemGroup {
-                        if section == .overview && (overviewLocalOnly || !store.cloud.sources.isEmpty) {
-                            OverviewLocalToggle(localOnly: $overviewLocalOnly).fixedSize()
-                        }
-                        if section == .overview || section == .details || section == .turns {
-                            UsageDatePicker(presentation: $datePickerDraft)
-                        }
-                        Button { store.scan() } label: {
-                            Label {
-                                Text(L("action.scan"))
-                            } icon: {
-                                Image(systemName: "arrow.clockwise")
-                                    .opacity(showsScanProgress ? 0 : 1)
-                                    .overlay {
-                                        if showsScanProgress { ProgressView().controlSize(.small).accessibilityHidden(true) }
-                                    }
-                            }
-                        }
-                        .accessibilityValue(store.scanInProgress ? L("status.scanning") : (showsReportProgress ? L("usage.loading_stats") : ""))
-                        .disabled(store.scanInProgress || !store.connected)
-                        if !store.connected && store.errorAction != .reconnect && (dashboardSelection == nil || activeReportError == nil) {
-                            Button(L("action.reconnect")) { store.start() }
-                        }
-                    }
-                }
+        HSplitView {
+            sidebar
+                .frame(minWidth: 145, idealWidth: 164, maxWidth: 200)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
+                .background(WorkspaceStyle.sidebarTint.opacity(reduceTransparency ? 1 : 0.68))
+            detail
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(WorkspaceStyle.detailTint.opacity(reduceTransparency ? 1 : 0.76))
         }
+        .containerBackground(.regularMaterial, for: .window)
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        .navigationTitle(section.title)
+        .toolbar { dashboardToolbar }
         .tint(WorkspaceStyle.selection)
         .frame(minWidth: 800, minHeight: 560)
         .task(id: reportIsPending) {
@@ -160,21 +81,156 @@ struct DashboardView: View {
                 }
             } catch { /* A new loading state replaced this timer. */ }
         }
+        .task(id: remoteProjectionFilter) {
+            guard let filter = remoteProjectionFilter else { return }
+            let year = UsageStore.reportingYear(ending: .now)
+            await store.cloud.select(filter, from: year.from, to: year.to, whileCurrent: {
+                !Task.isCancelled && remoteProjectionFilter == filter
+            })
+        }
         .onChange(of: section, initial: true) { _, next in
             store.recordsAreActive = next == .details
             visited.insert(next)
-            if next == .details, store.reportIsProvisional { refreshSelection(store.reportSelection) }
+            if next == .details, store.reportIsProvisional || store.reportFilter != store.reportSelection {
+                refreshSelection(store.reportSelection)
+            }
         }
-        .onChange(of: overviewLocalOnly) { _, localOnly in
-            if localOnly, section == .overview, store.reportIsProvisional { refreshSelection(store.reportSelection) }
+        .onChange(of: overviewScope) { _, scope in
+            if section == .overview, store.reportFilter != store.reportSelection || (scope == .local && store.reportIsProvisional) {
+                refreshSelection(store.reportSelection)
+            }
         }
         .onChange(of: dashboardSelection) { _, selection in
             if let selection { refreshSelection(selection) }
         }
     }
 
+    private var sidebar: some View {
+        VStack(spacing: 0) {
+            WorkspaceTabs(items: DashboardSection.allCases.map { WorkspaceTab(id: $0, title: $0.title, icon: $0.icon) }, selection: $section)
+            Spacer()
+        }
+        .safeAreaInset(edge: .bottom) {
+            HStack(spacing: 7) {
+                Circle().fill(store.connected ? Color.green : Color.orange).frame(width: 5, height: 5)
+                    .animation(DashboardMotion.animation(DashboardMotion.state, reduceMotion: reduceMotion), value: store.connected)
+                Text(store.statusText).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                SettingsLink {
+                    Image(systemName: "gearshape")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspaceHoverStyle())
+                .accessibilityLabel(L("settings.title"))
+            }.padding(16)
+        }
+    }
+
+    private var detail: some View {
+        VStack(spacing: 0) {
+            let showsErrorBanner = store.error != nil && (dashboardSelection == nil || store.connected || activeReportError == nil)
+            if showsErrorBanner {
+                ErrorBanner().padding(.horizontal, 22).padding(.top, 12)
+                    .transition(.opacity)
+            }
+            ZStack {
+                // Keep the overview mounted so navigation reuses chart layouts and scroll state.
+                VStack(spacing: 0) {
+                    usageReport(allowConversationReport: false, allowProvisional: allowsOverviewPreview) { report in
+                        OverviewView(report: report, scope: overviewScope, isActive: section == .overview, openDatePicker: openDatePicker)
+                            #if CLOUD_DEVELOPMENT
+                            .onAppear {
+                                if ProcessInfo.processInfo.arguments.contains("--cloud-sync-receipt") {
+                                    FileHandle.standardError.write(Data("TOKENORY_OVERVIEW_READY \(Date().timeIntervalSince1970)\n".utf8))
+                                }
+                            }
+                            #endif
+                    }
+                }
+                .opacity(section == .overview ? 1 : 0)
+                .allowsHitTesting(section == .overview)
+                .disabled(section != .overview)
+                .accessibilityHidden(section != .overview)
+                if section == .turns || visited.contains(.turns) {
+                    TurnsView(isActive: section == .turns, openDatePicker: openDatePicker)
+                        .opacity(section == .turns ? 1 : 0)
+                        .allowsHitTesting(section == .turns)
+                        .disabled(section != .turns)
+                        .accessibilityHidden(section != .turns)
+                }
+                if section == .details || visited.contains(.details) {
+                    VStack(spacing: 0) {
+                        usageReport { report in
+                            RecordWorkspace(report: report, isActive: section == .details, openDatePicker: openDatePicker)
+                        }
+                    }
+                    .opacity(section == .details ? 1 : 0)
+                    .allowsHitTesting(section == .details)
+                    .disabled(section != .details)
+                    .accessibilityHidden(section != .details)
+                }
+            }
+        }
+        .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion),
+                   value: store.error != nil && (dashboardSelection == nil || store.connected || activeReportError == nil))
+    }
+
+    private var toolbarSidebarSpace: some View {
+        Color.clear.frame(width: max(0, sidebarWidth - 84), height: 1)
+            .accessibilityHidden(true)
+    }
+
+    @ToolbarContentBuilder
+    private var dashboardToolbar: some ToolbarContent {
+        // The traffic lights occupy the leading part of the sidebar's toolbar space.
+        if #available(macOS 26, *) {
+            ToolbarItem(placement: .navigation) { toolbarSidebarSpace }
+                .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .navigation) { toolbarSidebarSpace }
+        }
+        ToolbarItem(placement: .navigation) {
+            DashboardFilterButton(isSpeed: section == .turns, deviceScope: section == .overview ? scopeBinding : nil)
+                .id(section)
+        }
+        if section == .details {
+            if #available(macOS 26, *) {
+                ToolbarSpacer(.fixed, placement: .navigation)
+            }
+            ToolbarItem(placement: .navigation) { ConversationPicker() }
+        }
+        if #available(macOS 26, *) {
+            ToolbarSpacer(.flexible, placement: .primaryAction)
+        } else {
+            ToolbarItem(placement: .primaryAction) { Spacer() }
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            UsageDatePicker(presentation: $datePickerDraft)
+            Button { store.scan() } label: {
+                Label {
+                    Text(L("action.scan"))
+                } icon: {
+                    Image(systemName: "arrow.clockwise")
+                        .opacity(showsScanProgress ? 0 : 1)
+                        .overlay {
+                            if showsScanProgress { ProgressView().controlSize(.small).accessibilityHidden(true) }
+                        }
+                }
+            }
+            .accessibilityValue(store.scanInProgress ? L("status.scanning") : (showsReportProgress ? L("usage.loading_stats") : ""))
+            .disabled(store.scanInProgress || !store.connected)
+            if !store.connected && store.errorAction != .reconnect && (dashboardSelection == nil || activeReportError == nil) {
+                Button(L("action.reconnect")) { store.start() }
+            }
+        }
+    }
+
     private func refreshSelection(_ selection: UsageFilter) {
-        let allowsProvisional = section == .overview && !overviewLocalOnly
+        guard remoteProjectionFilter == nil else { return }
+        let allowsProvisional = section == .overview && overviewScope == .all
         Task { await store.refreshSelection(selection, allowsProvisional: allowsProvisional) }
     }
 
@@ -187,13 +243,17 @@ struct DashboardView: View {
     }
 
     private func displayReport(allowConversation: Bool, allowProvisional: Bool) -> UsageReport? {
+        if !allowConversation, case .remote(let id) = overviewScope {
+            return store.cloud.remote(for: store.filter)[id]
+        }
         guard allowProvisional || !store.reportIsProvisional,
               allowConversation || store.reportFilter?.conversation == nil else { return nil }
         return store.report
     }
 
-    private func displayError(allowProvisional: Bool) -> String? {
-        allowProvisional && store.reportIsProvisional && store.reportFilter == store.reportSelection
+    private func displayError(overview: Bool, allowProvisional: Bool) -> String? {
+        if overview, case .remote = overviewScope { return nil }
+        return allowProvisional && store.reportIsProvisional && store.reportFilter == store.reportSelection
             ? nil : store.reportLoadError
     }
 
@@ -211,7 +271,7 @@ struct DashboardView: View {
         @ViewBuilder content: (UsageReport) -> Content
     ) -> some View {
         let report = displayReport(allowConversation: allowConversationReport, allowProvisional: allowProvisional)
-        let error = displayError(allowProvisional: allowProvisional)
+        let error = displayError(overview: !allowConversationReport, allowProvisional: allowProvisional)
         let phase = reportPhase(report: report, error: error)
         VStack(spacing: 0) {
             if phase == .loading {

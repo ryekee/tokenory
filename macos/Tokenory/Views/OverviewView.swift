@@ -1,4 +1,4 @@
-// [INPUT]: Selected-range and annual reports for this Mac and participating devices.
+// [INPUT]: Selected-range and annual reports for all Macs, this Mac, or a specific synced Mac.
 // [OUTPUT]: Rolling totals with stable device-scope spacing and overview cards scoped to the active reporting calendar.
 // [POS]: Native overview composition; expanded subagent conversations load rows as they enter the scroll viewport.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -17,6 +17,7 @@ private struct SubagentsCardView: View {
 
     let entries: [ToolEntry]
     let hasRemote: Bool
+    let remoteOnly: Bool
     let overallSummary: UsageSummary
     @Environment(\.colorScheme) private var colorScheme
     @State private var expandedTools: Set<String> = []
@@ -80,7 +81,7 @@ private struct SubagentsCardView: View {
                         share: tokensShare,
                         otherShare: subagentShare(remoteTokens, of: Double(overallSummary.tokens)),
                         partial: false,
-                        color: WorkspaceStyle.localUsage
+                        color: remoteOnly ? WorkspaceStyle.otherDevices(colorScheme) : WorkspaceStyle.localUsage
                     )
                     shareMetric(
                         title: L("cost.estimate"),
@@ -376,7 +377,7 @@ private struct CodexSubagentConversationView: View {
 
 struct OverviewView: View {
     let report: UsageReport
-    let localOnly: Bool
+    let scope: OverviewDeviceScope
     let isActive: Bool
     let openDatePicker: () -> Void
     @Environment(UsageStore.self) private var store
@@ -385,10 +386,20 @@ struct OverviewView: View {
     @State private var previousRange: (UsageDateRange, String?, String?)?
     @State private var calendarDrillDown: String?
 
-    private var overview: UsageReport { localOnly ? report : (store.combinedOverview ?? report) }
-    private var localAtSync: UsageReport { localOnly ? report : (store.cloudLocalOverview ?? report) }
-    private var remoteReports: [String: UsageReport] { localOnly ? [:] : store.remoteOverviewReports }
-    private var multiDevice: Bool { !remoteReports.isEmpty && store.combinedOverview != nil }
+    private var overview: UsageReport { scope == .all ? (store.combinedOverview ?? report) : report }
+    private var localAtSync: UsageReport { scope == .all ? (store.cloudLocalOverview ?? report) : report }
+    private var selectedRemote: Bool {
+        if case .remote = scope { return true }
+        return false
+    }
+    private var remoteReports: [String: UsageReport] {
+        switch scope {
+        case .all: store.combinedOverview == nil ? [:] : store.remoteOverviewReports
+        case .local: [:]
+        case .remote(let id): [id: report]
+        }
+    }
+    private var multiDevice: Bool { scope == .all && !remoteReports.isEmpty }
     private var totalRows: [OverviewDeviceRow] {
         func row(_ id: String, _ name: String, _ source: UsageReport) -> OverviewDeviceRow {
             OverviewDeviceRow(id: id, name: name, summary: source.summary, models: source.overviewModelCount)
@@ -398,18 +409,18 @@ struct OverviewView: View {
                 row("remote:" + id, store.deviceName(id), report)
             }
     }
-    private var reportFilter: UsageFilter { store.reportFilter ?? store.filter }
+    private var reportFilter: UsageFilter { selectedRemote ? store.filter : (store.reportFilter ?? store.filter) }
     private var range: DashboardDateSpan? {
         isActive ? DashboardDateSpan(from: reportFilter.from, to: reportFilter.to) : nil
     }
 
     private var annualCalendar: UsageActivity? {
-        localOnly ? store.activityCalendar : (store.combinedActivityCalendar ?? store.activityCalendar)
+        store.overviewCalendar(for: scope)
     }
 
     private var reportingCalendar: Calendar {
         var calendar = Localization.reportingCalendar
-        if multiDevice { calendar.timeZone = TimeZone(identifier: DeviceUsageSnapshot.reportingTimezone)! }
+        if selectedRemote || multiDevice { calendar.timeZone = TimeZone(identifier: DeviceUsageSnapshot.reportingTimezone)! }
         return calendar
     }
 
@@ -419,6 +430,7 @@ struct OverviewView: View {
     }
 
     private var localSubagentReport: UsageReport? {
+        if selectedRemote { return nil }
         if multiDevice { return store.cloud.matchingLocalReport(store.reportIsProvisional ? nil : report, for: reportFilter) }
         return report
     }
@@ -437,7 +449,7 @@ struct OverviewView: View {
                                 }
                                 .buttonStyle(WorkspaceHoverStyle()).foregroundStyle(WorkspaceStyle.selection).font(.caption)
                             }
-                            if !localOnly, let notice = store.cloud.compatibilityNotice {
+                            if scope == .all, let notice = store.cloud.compatibilityNotice {
                                 Label(notice, systemImage: "icloud.slash").font(.callout).foregroundStyle(.secondary)
                             }
                             WorkspacePanel {
@@ -446,7 +458,8 @@ struct OverviewView: View {
                                     TokenMixView(tokens: overview.summary.tokenBreakdown, range: range)
                                         .padding(.bottom, 14)
                                     UsageTrendChart(report: overview, localReport: localAtSync,
-                                                    remoteReports: remoteReports,
+                                                    remoteReports: multiDevice ? remoteReports : [:],
+                                                    scope: scope, timeZone: reportingCalendar.timeZone,
                                                     localName: store.localDeviceName, deviceName: store.deviceName,
                                                     filter: reportFilter, animateRangeChanges: isActive, openDatePicker: openDatePicker)
                                 }
@@ -527,11 +540,11 @@ struct OverviewView: View {
                                 SubagentsCardView(
                                     entries: subagentEntries,
                                     hasRemote: multiDevice && subagentEntries.contains { !$0.remote.isEmpty },
-                                    overallSummary: overview.summary
+                                    remoteOnly: selectedRemote, overallSummary: overview.summary
                                 )
                             }
-                            let activity = localOnly ? store.activity : (store.combinedActivity ?? store.activity)
-                            let hasRemote = !localOnly && store.combinedActivity != nil && !store.remoteActivityReports.isEmpty
+                            let activity = store.overviewActivity(for: scope)
+                            let hasRemote = scope == .all && store.combinedActivity != nil && !store.remoteActivityReports.isEmpty
                             if let activity, !activity.daily.isEmpty, let calendar = annualCalendar {
                                 UsageActivityView(report: activity, activity: calendar, showsDeviceBreakdown: hasRemote) { day in
                                     if reportFilter.from == day, reportFilter.to == day, store.filter == reportFilter {
@@ -554,7 +567,7 @@ struct OverviewView: View {
                             }
                             if let activity, !activity.daily.isEmpty, let calendar = annualCalendar {
                                 UsageHabitsView(report: activity, activity: calendar, horizontal: geometry.size.width >= 760)
-                                UsageHistoryChart(report: activity, localOnly: localOnly || !hasRemote)
+                                UsageHistoryChart(report: activity, scope: scope)
                             }
                         }.padding(.horizontal, 22).padding(.bottom, 22).padding(.top, 4)
                     }

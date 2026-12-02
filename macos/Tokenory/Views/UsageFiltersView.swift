@@ -1,74 +1,133 @@
-// [INPUT]: Shared usage filters and the Records conversation selection.
-// [OUTPUT]: Single-row dimension controls and title-aware conversation lookup; one filter change resets pagination atomically.
+// [INPUT]: Shared usage filters, named device catalogs and the Records conversation selection.
+// [OUTPUT]: Grouped page filters with device-specific choices and an independent conversation toolbar button.
 // [POS]: Filter toolbar; the conversation lookup runs only while its popover is open.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 
-struct UsageFiltersView: View {
+struct DashboardFilterButton: View {
     @Environment(UsageStore.self) private var store
-    @Environment(\.colorScheme) private var scheme
-    let showsSource: Bool
-    var localOnly = true
+    @State private var showing = false
+    let isSpeed: Bool
+    let deviceScope: Binding<OverviewDeviceScope>?
+
+    private var filterCount: Int {
+        if isSpeed { return [store.turnClient, store.turnModel].compactMap { $0 }.count }
+        return [store.filter.client, store.filter.provider, store.filter.model].compactMap { $0 }.count
+            + ((deviceScope?.wrappedValue ?? .all) == .all ? 0 : 1)
+    }
 
     var body: some View {
-        HStack(spacing: 8) {
-            primaryFilters
-                .environment(\.dropdownLabelColor, scheme == .light ? WorkspaceStyle.lightFilterLabel : nil)
-            if showsSource {
-                sourcePicker
-                ConversationPicker()
+        Button { showing.toggle() } label: {
+            HStack(spacing: 5) {
+                if isSpeed && store.turnsLoading && store.turnAnalytics != nil {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "line.3.horizontal.decrease")
+                }
+                Text(L("filter.title"))
+                if filterCount > 0 { Text(verbatim: String(filterCount)).monospacedDigit() }
             }
-            Spacer(minLength: 0)
         }
-        .controlSize(.regular)
-    }
-
-    private var sourcePicker: some View {
-        WorkspaceDropdown(
-            label: L("field.source"), selection: dimension(\.source),
-            options: ["", "local", "cc-switch", "tokens-ci"], width: 90, flexibleWidth: true,
-            title: { source in
-                switch source {
-                case "local": L("source.local")
-                case "cc-switch": "CC Switch"
-                case "tokens-ci": "tokens.ci"
-                default: L("filter.sources")
+        .accessibilityIdentifier("dashboard-filters")
+        .accessibilityLabel(L("filter.title"))
+        .accessibilityValue(String(filterCount))
+        .popover(isPresented: $showing, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 12) {
+                if isSpeed {
+                    speedFilters
+                } else {
+                    UsageFiltersView(scope: deviceScope?.wrappedValue ?? .local)
+                    if let deviceScope {
+                        LabeledContent(L("filter.device_source")) {
+                            WorkspaceDropdown(
+                                label: L("filter.device_source"), selection: deviceScope,
+                                options: store.cloud.deviceScopes, width: 180,
+                                title: store.cloud.scopeTitle
+                            )
+                        }
+                    }
                 }
             }
-        )
+            .labeledContentStyle(FilterRowStyle())
+            .padding(16)
+            .frame(width: 328)
+        }
     }
 
-    private var primaryFilters: some View {
-        Group {
+    @ViewBuilder
+    private var speedFilters: some View {
+        LabeledContent {
             WorkspaceDropdown(
-                label: L("field.tool"), selection: dimension(\.client),
-                options: [""] + rankedFilterKeys(local: store.catalog?.clients, remote: store.cloud.remoteCatalog?.clients),
-                width: 104, flexibleWidth: true,
+                label: L("field.tool"),
+                selection: Binding(
+                    get: { store.turnClient ?? "" },
+                    set: { store.turnClient = $0.isEmpty ? nil : $0; store.turnModel = nil }
+                ),
+                options: [""] + (store.turnAnalytics?.capabilities.filter(\.supported).map(\.client) ?? ["codex"]),
+                width: 180,
                 title: { $0.isEmpty ? L("filter.tools") : clientName($0) },
                 brand: { $0.isEmpty ? nil : ($0, .tool) }
             )
-            WorkspaceDropdown(
-                label: L("field.provider"), selection: dimension(\.provider),
-                options: [""] + rankedFilterKeys(local: store.catalog?.providers, remote: store.cloud.remoteCatalog?.providers),
-                width: 104, flexibleWidth: true,
-                title: { $0.isEmpty ? L("filter.providers") : $0 },
-                brand: { $0.isEmpty ? nil : ($0, .provider) }
-            )
+        } label: {
+            HStack(spacing: 4) {
+                Text(L("field.tool"))
+                if let capabilities = store.turnAnalytics?.capabilities, !capabilities.isEmpty {
+                    WorkspaceInfoPopover(title: L("turns.support")) {
+                        AgentCoveragePopover(capabilities: capabilities)
+                    }
+                }
+            }
+        }
+        LabeledContent(L("field.model")) {
             WorkspaceModelDropdown(
-                selection: dimension(\.model), models: availableModels,
-                width: 140, flexibleWidth: true
+                selection: Binding(
+                    get: { store.turnModel ?? "" },
+                    set: { store.turnModel = $0.isEmpty ? nil : $0 }
+                ),
+                models: Array(Set((store.turnAnalytics?.models ?? []) + [store.turnModel].compactMap { $0 }))
             )
         }
     }
+}
 
-    private var availableModels: [String] {
-        let local = store.catalog?.models.map(\.key) ?? []
-        guard !localOnly, let remote = store.cloud.remoteCatalog else { return local }
-        return Array(Set(local + remote.models.map(\.key)))
+private struct FilterRowStyle: LabeledContentStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            configuration.label
+            Spacer(minLength: 8)
+            configuration.content
+        }
+    }
+}
+
+struct UsageFiltersView: View {
+    @Environment(UsageStore.self) private var store
+    let scope: OverviewDeviceScope
+
+    var body: some View {
+        let catalogs = store.cloud.filterCatalogs(for: scope, local: store.catalog)
+        LabeledContent(L("field.tool")) {
+            WorkspaceDropdown(
+                label: L("field.tool"), selection: dimension(\.client),
+                options: [""] + Self.rankedFilterKeys(catalogs.flatMap(\.clients)),
+                width: 180, title: { $0.isEmpty ? L("filter.tools") : clientName($0) },
+                brand: { $0.isEmpty ? nil : ($0, .tool) }
+            )
+        }
+        LabeledContent(L("field.provider")) {
+            WorkspaceDropdown(
+                label: L("field.provider"), selection: dimension(\.provider),
+                options: [""] + Self.rankedFilterKeys(catalogs.flatMap(\.providers)),
+                width: 180, title: { $0.isEmpty ? L("filter.providers") : $0 },
+                brand: { $0.isEmpty ? nil : ($0, .provider) }
+            )
+        }
+        LabeledContent(L("field.model")) {
+            WorkspaceModelDropdown(selection: dimension(\.model), models: Array(Set(catalogs.flatMap(\.models).map(\.key))))
+        }
     }
 
-    func rankedFilterKeys(local: [UsageGroup]?, remote: [UsageGroup]?) -> [String] {
-        let groups = (local ?? []) + (localOnly ? [] : (remote ?? []))
+    static func rankedFilterKeys(_ groups: [UsageGroup]) -> [String] {
         var tokensByKey: [String: Int64] = [:]
         for group in groups {
             tokensByKey[group.key, default: 0] += group.summary.tokens
@@ -113,7 +172,7 @@ struct WorkspaceModelDropdown: View {
     }
 }
 
-private struct ConversationPicker: View {
+struct ConversationPicker: View {
     @Environment(UsageStore.self) private var store
     @State private var showing = false
     @State private var search = ""
@@ -133,15 +192,24 @@ private struct ConversationPicker: View {
     var body: some View {
         let selected = store.recordConversation
         let title = selected.map(conversationName) ?? L("record.conversations_all")
-        WorkspaceDropdownTrigger(
-            label: L("record.conversation"), value: title, width: 148,
-            brand: selected.map { ($0.id.client, .tool) }, flexibleWidth: true
-        ) {
+        Button {
             search = ""
             completedLookup = nil
             loading = false
             showing = true
+        } label: {
+            Label {
+                Text(selected == nil ? L("record.conversation") : title)
+                    .lineLimit(1).truncationMode(.tail).frame(maxWidth: 112)
+                    .fixedSize(horizontal: true, vertical: false)
+            } icon: {
+                Image(systemName: "bubble.left.and.bubble.right")
+            }
+            .labelStyle(.titleAndIcon)
         }
+        .accessibilityIdentifier("dashboard-conversation")
+        .accessibilityLabel(L("record.conversation"))
+        .accessibilityValue(title)
         .popover(isPresented: $showing, arrowEdge: .bottom) {
             let request = lookup
             let refreshing = completedLookup != nil && (loading || completedLookup != request)

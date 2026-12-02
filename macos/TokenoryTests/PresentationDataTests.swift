@@ -225,12 +225,12 @@ final class PresentationDataTests: XCTestCase {
                       UsageGroup(key: "shared", summary: summary(40, cost: nil)),
                       UsageGroup(key: "another-remote", summary: summary(20, cost: nil))]
 
-        let allMacs = UsageFiltersView(showsSource: false, localOnly: false)
-        let thisMac = UsageFiltersView(showsSource: true, localOnly: true)
-        XCTAssertEqual(allMacs.rankedFilterKeys(local: local, remote: remote),
+        XCTAssertEqual(UsageFiltersView.rankedFilterKeys(local + remote),
                        ["shared", "remote", "another-remote", "local", "another-local"])
-        XCTAssertEqual(thisMac.rankedFilterKeys(local: local, remote: remote),
+        XCTAssertEqual(UsageFiltersView.rankedFilterKeys(local),
                        ["local", "another-local", "shared"])
+        XCTAssertEqual(UsageFiltersView.rankedFilterKeys(remote),
+                       ["remote", "shared", "another-remote"])
     }
 
     @MainActor

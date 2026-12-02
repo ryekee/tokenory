@@ -1,5 +1,5 @@
 // [INPUT]: 接收引擎报告、目录和设置协议。
-// [OUTPUT]: 后台整理活动日历、回合与价格目录；按设置分区读取所需数据。
+// [OUTPUT]: 按设备读取活动日历与历史趋势；后台整理回合与价格目录，按设置分区取数。
 // [POS]: 原生界面与 worker 的状态边界。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -74,20 +74,43 @@ final class UsageStore {
         let filter: UsageFilter
         let revision: Int64
     }
+    func overviewActivity(for scope: OverviewDeviceScope) -> ActivityReport? {
+        switch scope {
+        case .all: combinedActivity ?? activity
+        case .local: activity
+        case .remote(let id): remoteActivityReports[id]
+        }
+    }
+
+    func overviewCalendar(for scope: OverviewDeviceScope) -> UsageActivity? {
+        switch scope {
+        case .all: combinedActivityCalendar ?? activityCalendar
+        case .local: activityCalendar
+        case .remote(let id): remoteActivityCalendars[id]
+        }
+    }
+
     private struct HistorySelection: Hashable {
         let revision: Int64
-        let localOnly: Bool
+        let scope: OverviewDeviceScope
         let projectionVersion: Int
         let metric: UsageMetric
         let average: Bool
         let client: String?
     }
-    func history(metric: UsageMetric, average: Bool, client: String?, localOnly: Bool = true) -> UsageHistory? {
-        guard let activity = localOnly ? activity : (combinedActivity ?? activity) else { return nil }
-        let key = HistorySelection(revision: activity.revision, localOnly: localOnly, projectionVersion: localOnly ? 0 : cloud.annualVersion, metric: metric, average: average, client: client)
+
+    func history(metric: UsageMetric, average: Bool, client: String?, scope: OverviewDeviceScope = .local) -> UsageHistory? {
+        guard let activity = overviewActivity(for: scope) else { return nil }
+        let version = cloud.annualVersion
+        let key = HistorySelection(revision: activity.revision, scope: scope, projectionVersion: scope == .local ? 0 : version,
+                                   metric: metric, average: average, client: client)
         if let cached = historyCache[key] { return cached }
-        let data = UsageHistory(report: activity, metric: metric, average: average, client: client, calendarDays: (localOnly ? activityCalendar : (combinedActivityCalendar ?? activityCalendar))?.days)
-        historyCache = historyCache.filter { $0.key.localOnly != localOnly || ($0.key.revision == activity.revision && $0.key.projectionVersion == key.projectionVersion) }
+        let data = UsageHistory(report: activity, metric: metric, average: average, client: client,
+                                calendarDays: overviewCalendar(for: scope)?.days)
+        historyCache = historyCache.filter { entry in
+            (entry.key.scope == .local || entry.key.projectionVersion == version)
+                && (entry.key.scope != scope || entry.key.revision == activity.revision)
+        }
         historyCache[key] = data
         return data
     }
@@ -470,7 +493,7 @@ final class UsageStore {
             await self.refreshReport(filter, now: Date(), force: true)
         }
     }
-    private static func reportingYear(ending now: Date) -> (from: String, to: String) {
+    static func reportingYear(ending now: Date) -> (from: String, to: String) {
         let calendar = Localization.reportingCalendar
         let start = calendar.date(byAdding: .year, value: -1, to: calendar.startOfDay(for: now))!
         return (day(calendar.date(byAdding: .day, value: 1, to: start)!), day(now))

@@ -1,5 +1,5 @@
 // [INPUT]: Typed usage summaries and today-only turn statistics.
-// [OUTPUT]: Locale-aware usage formats, device controls, source and Fast shares with delayed readouts, menu summary and warning panel.
+// [OUTPUT]: Locale-aware usage formats, source and Fast shares with delayed readouts, menu summary and warning panel.
 // [POS]: Shared native usage presentation; speed does not depend on dashboard filters.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -189,23 +189,6 @@ struct OverviewDeviceLegend: View {
             RoundedRectangle(cornerRadius: 1).fill(color).frame(width: Self.swatchWidth, height: Self.swatchWidth)
             Text(L(key))
         }.font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-    }
-}
-
-struct OverviewLocalToggle: View {
-    @Environment(\.appearsActive) private var appearsActive
-    @Binding var localOnly: Bool
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(L("cloud.overview.localOnly")).font(.callout)
-                .foregroundStyle(appearsActive ? Color.primary : Color(nsColor: .disabledControlTextColor))
-                .onTapGesture { localOnly.toggle() }
-                .accessibilityHidden(true)
-            Toggle(L("cloud.overview.localOnly"), isOn: $localOnly)
-                .toggleStyle(.switch).labelsHidden().controlSize(.small)
-        }
-        .padding(.horizontal, 10)
-        .fixedSize()
     }
 }
 

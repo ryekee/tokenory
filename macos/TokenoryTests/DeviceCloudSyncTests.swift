@@ -1,5 +1,5 @@
 // [INPUT]: Isolated device preferences and a CloudKit-shaped atomic storage fake.
-// [OUTPUT]: Device sync lifecycle, offline recovery, cross-device details and device-scope layout stability.
+// [OUTPUT]: Device sync lifecycle, named source selection, per-device reports and catalogs, and device-scope layout stability.
 import AppKit
 import Foundation
 import SwiftUI
@@ -27,6 +27,11 @@ private actor FakeDeviceCloud: DeviceCloudTransport {
     func dropNextAcknowledgement() { dropAcknowledgement = true }
     func conflictNextCommits(_ count: Int) { conflictsRemaining = count }
     func setRejectWrites(_ value: Bool) { rejectWrites = value }
+    func renameDevice(_ id: String, to name: String) {
+        manifests[account]?.devices[id]?.deviceName = name
+        manifests[account]?.devices[id]?.updatedAt = Date()
+        revisions[account, default: 0] += 1
+    }
     func isWaiting() -> Bool { suspendedWrite != nil }
     func releaseWrite() { suspendedWrite?.resume(); suspendedWrite = nil }
     func accountID() throws -> String {
@@ -89,12 +94,13 @@ final class DeviceCloudSyncTests: XCTestCase {
         }
     }
 
-    private func snapshot(tokens: Int64, antigravitySubagent: Bool = false) -> DeviceUsageSnapshot {
+    private func snapshot(tokens: Int64, antigravitySubagent: Bool = false,
+                          client: String = "codex", provider: String = "test", model: String = "test") -> DeviceUsageSnapshot {
         let summary = UsageSummary(tokens: tokens, tokenBreakdown: .init(input: tokens, output: 0, cacheRead: 0,
                                    cacheWrite: 0, reasoning: 0), knownEstimatedCostUsd: nil, unpricedTokens: tokens,
                                    costStatus: "unknown", recordCount: 1, activeDays: 1, partialDays: 0, requests: 1)
-        let bucket = DeviceUsageSnapshot.Bucket(date: "2026-11-23", hour: 9, client: antigravitySubagent ? "antigravity" : "codex",
-                                                provider: "test", model: "test", source: "local", isSubagent: false, summary: summary,
+        let bucket = DeviceUsageSnapshot.Bucket(date: "2026-11-23", hour: 9, client: antigravitySubagent ? "antigravity" : client,
+                                                provider: provider, model: model, source: "local", isSubagent: false, summary: summary,
                                                 isAntigravitySubagent: antigravitySubagent ? true : nil)
         return DeviceUsageSnapshot(schemaVersion: 1, revision: tokens, timezone: "Asia/Shanghai",
                                    buckets: [bucket], subagentStarts: [])
@@ -138,7 +144,7 @@ final class DeviceCloudSyncTests: XCTestCase {
                                   styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             defer { window.close() }
-            let view = OverviewView(report: report, localOnly: localOnly, isActive: true, openDatePicker: {})
+            let view = OverviewView(report: report, scope: localOnly ? .local : .all, isActive: true, openDatePicker: {})
                 .environment(store)
                 .environment(\.colorScheme, scheme)
             window.contentViewController = NSHostingController(rootView: view)
@@ -189,6 +195,46 @@ final class DeviceCloudSyncTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testAnnualOverviewFollowsSelectedDeviceWithoutFallingBackToLocalHistory() async throws {
+        let transport = FakeDeviceCloud(), (local, peer) = devices(transport)
+        try await local.enable()
+        try await peer.enable()
+        try await peer.publish(JSONEncoder().encode(snapshot(tokens: 40)), revision: 40)
+        let localSnapshot = snapshot(tokens: 100)
+        let cloud = DeviceSyncStore(service: local) { localSnapshot }
+        cloud.refresh()
+        try await waitForStore { !cloud.busy && cloud.hasLocalSnapshot && cloud.sources.count == 1 }
+
+        let day = "2026-11-23"
+        let selection = UsageFilter(from: day, to: day)
+        let store = UsageStore(cloud: cloud)
+        let localActivity = DeviceUsageSnapshot.activity(devices: [local.deviceID: localSnapshot],
+                                                         filter: selection, from: day, to: day)
+        store.activity = localActivity
+        store.activityCalendar = UsageActivity(report: localActivity)
+        await cloud.select(selection, from: day, to: day)
+
+        func history(_ scope: OverviewDeviceScope) -> Double? {
+            store.history(metric: .tokens, average: false, client: nil, scope: scope)?.total
+        }
+        let remoteScope = OverviewDeviceScope.remote(peer.deviceID)
+        XCTAssertEqual(history(.all), 140)
+        XCTAssertEqual(history(.local), 100)
+        XCTAssertEqual(history(remoteScope), 40)
+        XCTAssertEqual(store.overviewActivity(for: remoteScope)?.daily.first?.summary.tokens, 40)
+        XCTAssertEqual(store.overviewCalendar(for: remoteScope)?.days.first?.tokens, 40)
+        XCTAssertNil(history(.remote("missing")))
+        XCTAssertNil(store.overviewActivity(for: .remote("missing")))
+        XCTAssertNil(store.overviewCalendar(for: .remote("missing")))
+
+        try await peer.publish(JSONEncoder().encode(snapshot(tokens: 15)), revision: 15)
+        cloud.refresh()
+        try await waitForStore { !cloud.busy && cloud.remote(for: selection)[peer.deviceID]?.summary.tokens == 15 }
+        XCTAssertEqual(history(remoteScope), 15)
+        XCTAssertEqual(history(.all), 115)
+        XCTAssertEqual(history(.local), 100)
     }
 
     func testRecordsRetryFailedExactReportAfterAnInstantCloudOverview() async throws {
@@ -274,6 +320,66 @@ final class DeviceCloudSyncTests: XCTestCase {
         XCTAssertFalse(b.isEnabled)
         let assets = await cloud.assets
         XCTAssertTrue(assets.values.allSatisfy(\.isEmpty))
+    }
+
+    func testNamedDeviceSelectionScopesFilterChoicesAndSurvivesRenaming() async throws {
+        let transport = FakeDeviceCloud()
+        let (local, mini) = devices(transport), (_, studio) = devices(transport)
+        let localSnapshot = snapshot(tokens: 100, client: "local", provider: "local-provider", model: "local-model")
+        let store = DeviceSyncStore(service: local) { localSnapshot }
+        XCTAssertEqual(store.deviceScopes, [.all, .local])
+        XCTAssertEqual(store.scopeTitle(.local), local.deviceName)
+
+        try await local.enable()
+        try await mini.enable()
+        try await studio.enable()
+        try await mini.publish(JSONEncoder().encode(snapshot(tokens: 40, client: "mini", provider: "mini-provider", model: "mini-model")), revision: 40)
+        try await studio.publish(JSONEncoder().encode(snapshot(tokens: 70, client: "studio", provider: "studio-provider", model: "studio-model")), revision: 70)
+        await transport.renameDevice(mini.deviceID, to: "Mac mini")
+        await transport.renameDevice(studio.deviceID, to: "Mac Studio")
+        store.refresh()
+        try await waitForStore { !store.busy && store.sources.count == 2 }
+
+        let miniScope = OverviewDeviceScope.remote(mini.deviceID)
+        XCTAssertEqual(store.deviceScopes, [.all, .local, .remote(studio.deviceID), miniScope])
+        XCTAssertEqual(store.scopeTitle(miniScope), "Mac mini")
+        let localReport = DeviceUsageSnapshot.overview(devices: [local.deviceID: localSnapshot], filter: .init())
+        let miniCatalogs = store.filterCatalogs(for: miniScope, local: localReport)
+        XCTAssertEqual(miniCatalogs.count, 1)
+        let miniCatalog = try XCTUnwrap(miniCatalogs.first)
+        XCTAssertEqual(miniCatalog.clients.map(\.key), ["mini"])
+        XCTAssertEqual(miniCatalog.providers.map(\.key), ["mini-provider"])
+        XCTAssertEqual(miniCatalog.models.map(\.key), ["mini-model"])
+        XCTAssertEqual(store.filterCatalogs(for: .local, local: localReport).flatMap(\.clients).map(\.key), ["local"])
+        XCTAssertEqual(Set(store.filterCatalogs(for: .all, local: localReport).flatMap(\.clients).map(\.key)), ["local", "mini", "studio"])
+
+        await transport.renameDevice(mini.deviceID, to: "Office mini")
+        store.refresh()
+        try await waitForStore { !store.busy && store.scopeTitle(miniScope) == "Office mini" }
+        XCTAssertEqual(store.resolvedScope(miniScope), miniScope)
+        try await mini.deleteDevice()
+        store.refresh()
+        try await waitForStore { !store.busy && store.sources.count == 1 }
+        XCTAssertEqual(store.resolvedScope(miniScope), .all)
+    }
+
+    func testSingleRemoteReportAndCalendarRemainAvailableWhenLocalExportFails() async throws {
+        let transport = FakeDeviceCloud(), (local, mini) = devices(transport)
+        try await local.enable()
+        try await mini.enable()
+        try await mini.publish(JSONEncoder().encode(snapshot(tokens: 40)), revision: 40)
+        let store = DeviceSyncStore(service: local) { throw DeviceCloudError.invalidData }
+        let filter = UsageFilter(from: "2026-11-23", to: "2026-11-23")
+        await store.select(filter, from: "2026-01-01", to: "2026-12-31")
+        store.refresh()
+        try await waitForStore { !store.busy && store.remote(for: filter)[mini.deviceID]?.summary.tokens == 40 }
+        XCTAssertEqual(store.remoteActivity[mini.deviceID]?.daily.first?.summary.tokens, 40)
+        XCTAssertNotNil(store.remoteCalendars[mini.deviceID])
+        XCTAssertNil(store.overview(for: filter))
+        XCTAssertNil(store.local(for: filter))
+        XCTAssertNil(store.activity)
+        XCTAssertNil(store.calendar)
+        XCTAssertNil(store.localCalendar)
     }
 
     func testStoreShowsFreshLocalUsageOfflineAndPublishesItOnOrdinaryRefresh() async throws {

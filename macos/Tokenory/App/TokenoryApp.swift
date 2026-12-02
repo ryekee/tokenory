@@ -1,5 +1,5 @@
 // [INPUT]: SwiftUI scenes and native window lifecycle events.
-// [OUTPUT]: Restore the retained dashboard on demand and keep menu-bar utilities available after closing it.
+// [OUTPUT]: Present a dashboard with a title-free toolbar and restore its retained window on demand.
 import AppKit
 import SwiftUI
 
@@ -159,7 +159,18 @@ struct TokenoryApp: App {
                 .renderingMode(.original)
                 .accessibilityLabel("Tokenory")
         }.menuBarExtraStyle(.window)
-        Window("Tokenory", id: "dashboard") { DashboardView().environment(store).environment(\.locale, Localization.locale).environment(\.timeZone, store.systemTimeZone).focusEffectDisabled().id(language) }.defaultSize(width: 1060, height: 740).defaultLaunchBehavior(ProcessInfo.processInfo.arguments.contains("--show-dashboard") ? .presented : .suppressed).commands { DashboardCommands() }
+        Window("Tokenory", id: "dashboard") {
+            DashboardView()
+                .environment(store)
+                .environment(\.locale, Localization.locale)
+                .environment(\.timeZone, store.systemTimeZone)
+                .focusEffectDisabled()
+                .id(language)
+        }
+        .windowToolbarStyle(.unified(showsTitle: false))
+        .defaultSize(width: 1034, height: 907)
+        .defaultLaunchBehavior(ProcessInfo.processInfo.arguments.contains("--show-dashboard") ? .presented : .suppressed)
+        .commands { DashboardCommands() }
         Settings { SettingsView().environment(store).environment(\.locale, Localization.locale).tint(WorkspaceStyle.selection).focusEffectDisabled() }.windowResizability(.contentSize)
     }
 }

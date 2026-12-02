@@ -1,4 +1,4 @@
-// [INPUT]: Real daily client/model aggregates for the annual range.
+// [INPUT]: Daily client and model aggregates for the selected device scope and annual range.
 // [OUTPUT]: Titled model history card with raw and averaged trends, immediate date emphasis and delayed readouts.
 // [POS]: Annual overview chart; known costs remain visible when another model has unpriced usage.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -6,7 +6,7 @@ import SwiftUI
 
 struct UsageHistoryChart: View {
     let report: ActivityReport
-    let localOnly: Bool
+    let scope: OverviewDeviceScope
     @Environment(UsageStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var metric: UsageMetric = .tokens
@@ -15,8 +15,12 @@ struct UsageHistoryChart: View {
     @State private var expandedLegend = false
     private var clients: [String] { Array(Set(report.modelDays.map(\.client))).sorted() }
     var body: some View {
-        let data = store.history(metric: metric, average: average, client: clients.contains(client) ? client : nil, localOnly: localOnly)
-        if let data { historyPanel(data) }
+        if let data = store.history(metric: metric, average: average, client: client.isEmpty ? nil : client, scope: scope) {
+            historyPanel(data)
+                .onChange(of: clients, initial: true) { _, available in
+                    if !client.isEmpty && !available.contains(client) { client = "" }
+                }
+        }
     }
     private func historyPanel(_ data: UsageHistory) -> some View {
         let legend = data.series.sorted { ($0.total ?? -1) > ($1.total ?? -1) }
@@ -39,7 +43,7 @@ struct UsageHistoryChart: View {
                 if data.series.isEmpty {
                     Text(L("usage.empty")).font(.callout).foregroundStyle(WorkspaceStyle.subtext)
                 } else {
-                    HistoryPlot(data: data, scope: HistoryPlotScope(metric: metric, average: average, client: client, localOnly: localOnly))
+                    HistoryPlot(data: data, scope: HistoryPlotScope(metric: metric, average: average, client: client, device: scope))
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), alignment: .leading)], alignment: .leading, spacing: 10) {
                         ForEach(expandedLegend ? legend : Array(legend.prefix(6))) { series in
                             HStack(spacing: 6) {
@@ -161,7 +165,7 @@ private struct HistoryPlotScope: Hashable {
     let metric: UsageMetric
     let average: Bool
     let client: String
-    let localOnly: Bool
+    let device: OverviewDeviceScope
 }
 
 private struct HistoryPlot: View {
