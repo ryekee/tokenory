@@ -32,21 +32,7 @@ mkdir -p "$OUT"
 cp "$NOTES_SNAPSHOT" "$OUT/release-notes.json"
 ditto "$BUILT_APP" "$OUT/Tokenory.app"
 APP="$OUT/Tokenory.app"
-FRAMEWORK="$APP/Contents/Frameworks/Sparkle.framework"
-# Sign nested code from the inside out so every bundled executable has our Team ID.
-for component in \
-    "$FRAMEWORK/Versions/B/XPCServices/Downloader.xpc" \
-    "$FRAMEWORK/Versions/B/XPCServices/Installer.xpc" \
-    "$FRAMEWORK/Versions/B/Autoupdate" \
-    "$FRAMEWORK/Versions/B/Updater.app" \
-    "$FRAMEWORK" \
-    "$APP/Contents/Helpers/tokenory"; do
-    codesign --force --options runtime --timestamp --sign "$IDENTITY" "$component"
-done
-cp "$SIGNING_TEMP/embedded.provisionprofile" "$APP/Contents/embedded.provisionprofile"
-codesign --force --options runtime --timestamp --sign "$IDENTITY" --entitlements "$SIGNING_TEMP/CloudKit.entitlements" "$APP"
-codesign --verify --deep --strict "$APP"
-python3 ./script/cloudkit_release_profile.py verify "$APP" "$SIGNING_TEMP/CloudKit.entitlements"
+"./script/sign_cloudkit_app.sh" "$APP" "$IDENTITY" "$SIGNING_TEMP"
 ARCHIVE="Tokenory-$VERSION$SUFFIX-macOS-arm64.zip"
 ditto -c -k --keepParent "$APP" "$OUT/$ARCHIVE"
 xcrun notarytool submit "$OUT/$ARCHIVE" --keychain-profile "$PROFILE" --wait --output-format json > "$OUT/notarization.json"

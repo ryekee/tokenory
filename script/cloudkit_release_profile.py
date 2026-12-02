@@ -52,7 +52,7 @@ def identities(identity):
             and identity in (name, fingerprint)}
 
 
-def prepare(identity, profile_path, output):
+def prepare(identity, profile_path, output, retained_builds=None):
     certificates = identities(identity)
     if not certificates:
         raise SystemExit("A valid Hiko Developer ID Application signing identity is required.")
@@ -61,6 +61,9 @@ def prepare(identity, profile_path, output):
     else:
         directories = ["Library/Developer/Xcode/UserData/Provisioning Profiles", "Library/MobileDevice/Provisioning Profiles"]
         candidates = [path for directory in directories for path in (Path.home() / directory).glob("*.provisionprofile")]
+        if retained_builds:
+            for source in ("trials", "releases"):
+                candidates.extend((retained_builds / source).glob("*/Tokenory.app/Contents/embedded.provisionprofile"))
     matches = []
     for path in candidates:
         decoded = subprocess.run(["/usr/bin/security", "cms", "-D", "-i", str(path)], capture_output=True)
@@ -93,12 +96,13 @@ if __name__ == "__main__":
     prepare_parser = commands.add_parser("prepare")
     prepare_parser.add_argument("--identity", required=True)
     prepare_parser.add_argument("--profile", type=Path)
+    prepare_parser.add_argument("--retained-builds", type=Path, help="also check profiles embedded in local trials and releases")
     prepare_parser.add_argument("--out", type=Path, required=True)
     verify_parser = commands.add_parser("verify")
     verify_parser.add_argument("app", type=Path)
     verify_parser.add_argument("requested", type=Path)
     args = parser.parse_args()
     if args.command == "prepare":
-        prepare(args.identity, args.profile, args.out)
+        prepare(args.identity, args.profile, args.out, args.retained_builds)
     else:
         verify(args.app, args.requested)
