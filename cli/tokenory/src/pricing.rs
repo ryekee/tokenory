@@ -1,5 +1,5 @@
 // [INPUT]: 读取 UsageRecord、官方费率和 SQLite 账本。
-// [OUTPUT]: 提供价格快照、逐请求及订阅等价估算。Antigravity 的 Claude 5.5 推理档位沿用对应模型的费率；首次补价前备份。
+// [OUTPUT]: 提供价格快照、逐请求及订阅等价估算，并按归档费率计算缓存净节省。Antigravity 的 Claude 5.5 推理档位沿用对应模型的费率；首次补价前备份。
 // [POS]: 在采集与查询之间保存可追溯的计价依据；GPT-6.2 Ultrafast 按快照日期选择优惠价。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -285,6 +285,7 @@ impl PriceSnapshot {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Estimate {
     pub cost: Option<f64>,
+    pub cache_savings_usd: Option<f64>,
     pub basis: String,
     pub reason: Option<String>,
 }
@@ -300,6 +301,7 @@ fn normalize_route<'a>(provider: &str, model: &'a str) -> &'a str {
 pub fn estimate(source: &str, r: &UsageRecord, p: &PriceSnapshot) -> Estimate {
     let unknown = |reason: &str| Estimate {
         cost: None,
+        cache_savings_usd: None,
         basis: String::new(),
         reason: Some(reason.into()),
     };
@@ -332,6 +334,7 @@ pub fn estimate(source: &str, r: &UsageRecord, p: &PriceSnapshot) -> Estimate {
         if let Some(cost) = r.source_cost_usd.filter(|cost| *cost > 0.) {
             return Estimate {
                 cost: Some(cost),
+                cache_savings_usd: None,
                 basis: "tokens.ci exported model estimate (USD); not an OpenAI charge".into(),
                 reason: None,
             };
@@ -456,7 +459,7 @@ pub fn estimate(source: &str, r: &UsageRecord, p: &PriceSnapshot) -> Estimate {
     } else {
         (1., "fixed rate")
     };
-    let cost = (if aggregate || official_openai || official_mimo || remote.is_some() {
+    let charge = |t: &crate::usage::Tokens, write_surcharge: f64| (if aggregate || official_openai || official_mimo || remote.is_some() {
         compute_cost(
             &rates,
             t.input,
@@ -483,17 +486,33 @@ pub fn estimate(source: &str, r: &UsageRecord, p: &PriceSnapshot) -> Estimate {
                 reasoning: t.reasoning,
             },
         )
-    } + surcharge)
+    } + write_surcharge)
         * factor
         * speed_factor;
+    let cost = charge(t, surcharge);
     if !cost.is_finite() || cost < 0. {
         return unknown("invalid calculated cost");
     }
     if cost == 0. && !e.explicit_free && t.checked_total().unwrap_or(0) > 0 {
         return unknown("zero price has no explicit free-rate confirmation");
     }
+    // Replay the same request with cache reads and writes charged as ordinary input. This
+    // preserves provider-specific tiers, time-dependent rates and speed modes.
+    let has_cache_usage = t.cache_read > 0 || t.cache_write > 0;
+    let can_price_ordinary_input = e.explicit_free || rates.input_cost_per_token.is_some();
+    let cache_savings_usd = if has_cache_usage && can_price_ordinary_input {
+        let mut uncached = t.clone();
+        uncached.input += uncached.cache_read + uncached.cache_write;
+        uncached.cache_read = 0;
+        uncached.cache_write = 0;
+        let difference = charge(&uncached, 0.) - cost;
+        difference.is_finite().then_some(difference)
+    } else {
+        None
+    };
     Estimate {
         cost: Some(cost),
+        cache_savings_usd,
         basis: format!(
             "{}; {}; {}; speed factor {}; long context {}; {}",
             e.source,
@@ -579,12 +598,13 @@ pub(crate) fn save_snapshot_with_feed(
     Ok(id)
 }
 pub fn load_snapshot(db: &rusqlite::Connection, id: &str) -> Result<PriceSnapshot> {
-    let body: String = db
-        .query_row("SELECT body FROM price_snapshots WHERE id=?1", [id], |r| {
-            r.get(0)
-        })
-        .context("price snapshot not found")?;
-    Ok(serde_json::from_str(&body)?)
+    find_snapshot(db, id)?.context("price snapshot not found")
+}
+pub(crate) fn find_snapshot(db: &rusqlite::Connection, id: &str) -> Result<Option<PriceSnapshot>> {
+    let body: Option<String> = db.query_row(
+        "SELECT body FROM price_snapshots WHERE id=?1", [id], |r| r.get(0),
+    ).optional()?;
+    Ok(body.map(|raw| serde_json::from_str(&raw)).transpose()?)
 }
 pub fn active_snapshot(c: &rusqlite::Connection) -> Result<Option<(String, PriceSnapshot)>> {
     let id: Option<String> = c
@@ -633,6 +653,7 @@ pub fn initialize(db: &mut Database) -> Result<()> {
 pub fn assign(source: &str, r: &mut UsageRecord, id: &str, p: &PriceSnapshot) {
     let e = estimate(source, r, p);
     r.estimated_cost_usd = e.cost;
+    r.cache_savings_usd = e.cache_savings_usd;
     r.cost_basis = Some(e.reason.unwrap_or(e.basis));
     r.price_snapshot_id = Some(id.into());
 }
@@ -896,8 +917,9 @@ pub fn apply_reprice(db: &mut Database, id: &str) -> Result<RepricePreview> {
         );
     }
     let mut changed = false;
+    let mut history = crate::cache_savings::Backfill::default();
     for c in &p.changes {
-        changed |= put_record(&tx, &c.source, &c.batch, &c.after)?;
+        changed |= history.put_preview_record(&tx, &c.source, &c.batch, &c.after)?;
     }
     if changed {
         advance_revision(&tx)?;

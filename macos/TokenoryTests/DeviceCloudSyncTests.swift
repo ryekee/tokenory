@@ -1,4 +1,4 @@
-// [INPUT]: Isolated device preferences and a CloudKit-shaped atomic storage fake.
+// [INPUT]: Isolated device preferences, additive snapshot fields and a CloudKit-shaped atomic storage fake.
 // [OUTPUT]: Device sync lifecycle, named source selection, per-device reports and catalogs, and device-scope layout stability.
 import AppKit
 import Foundation
@@ -290,6 +290,41 @@ final class DeviceCloudSyncTests: XCTestCase {
 
         XCTAssertEqual(store.report?.summary.tokens, 120)
         XCTAssertNil(store.reportLoadError)
+    }
+
+    func testStartupPublishesWorkDaysAndSavingsOverOlderSnapshotAtSameRevision() async throws {
+        let transport = FakeDeviceCloud(), (local, peer) = devices(transport)
+        try await local.enable()
+        try await peer.enable()
+        let old = snapshot(tokens: 100)
+        let oldData = try JSONEncoder().encode(old)
+        try await local.publish(oldData, revision: old.revision)
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: oldData) as? [String: Any])
+        XCTAssertNil(payload["agentWorkDays"])
+        payload["agentWorkDays"] = [["date": "2026-11-23", "client": "codex", "workMs": 1_200]]
+        var buckets = try XCTUnwrap(payload["buckets"] as? [[String: Any]])
+        XCTAssertNil(buckets[0]["cacheSavingsUSD"])
+        buckets[0]["cacheSavingsUSD"] = 1.25
+        var summary = try XCTUnwrap(buckets[0]["summary"] as? [String: Any])
+        summary["knownCacheSavingsUsd"] = 1.25
+        summary["pricedCacheTokens"] = 40
+        buckets[0]["summary"] = summary
+        payload["buckets"] = buckets
+        let workerData = try JSONSerialization.data(withJSONObject: payload)
+        let store = DeviceSyncStore(service: local) {
+            try JSONDecoder().decode(DeviceUsageSnapshot.self, from: workerData)
+        }
+        store.refresh()
+        try await waitForStore { !store.busy && store.hasLocalSnapshot }
+
+        let published = try await peer.snapshots(excludingLocal: true)
+        let current = try XCTUnwrap(published.first)
+        XCTAssertEqual(current.revision, old.revision)
+        let received = try JSONDecoder().decode(DeviceUsageSnapshot.self, from: current.data)
+        XCTAssertEqual(received.agentWorkDays?.first?.workMs, 1_200)
+        XCTAssertEqual(received.buckets.first?.cacheSavingsUSD, 1.25)
+        XCTAssertEqual(received.buckets.first?.summary.knownCacheSavingsUsd, 1.25)
+        XCTAssertEqual(received.buckets.first?.summary.pricedCacheTokens, 40)
     }
 
     func testDefaultOffStopPreservesDataAndDeletionClearsOnlyRequestedScope() async throws {

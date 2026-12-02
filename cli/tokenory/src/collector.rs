@@ -565,6 +565,7 @@ async fn collect(
                         || (m.cost > 0.0 && matches!(m.client.as_str(), "trae" | "warp" | "crush" | "mux" | "roocode" | "kilocode" | "cline")))
                         .then_some(m.cost),
                     estimated_cost_usd: None,
+                    cache_savings_usd: None,
                     cost_basis: None,
                     price_snapshot_id: None,
                     metadata: json!({"granularity":if is_event { "event" } else { "sourceRecord" },"parserVersion":"c2f3857c","cacheWrite1h":m.cache_write_1h,"inferenceSpeed":m.inference_speed,"modelAttributionConflicted":m.model_attribution_conflicted}),
@@ -831,8 +832,9 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
         obsolete
     };
     let mut read_prior = tx.prepare_cached(
-        "SELECT body,estimated_cost FROM usage_records
-         WHERE source='local' AND batch_id='' AND item_key=?1",
+        "SELECT r.body, r.estimated_cost, h.usd FROM usage_records r
+         LEFT JOIN cache_savings_history h USING(source, batch_id, item_key)
+         WHERE r.source='local' AND r.batch_id='' AND r.item_key=?1",
     )?;
     for mut record in batch.records {
         if record.client == "copilot"
@@ -844,7 +846,7 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
             continue;
         }
         let read_prior_row = |row: &rusqlite::Row<'_>| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<f64>>(1)?))
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<f64>>(1)?, row.get::<_, Option<f64>>(2)?))
         };
         let mut prior = read_prior.query_row([&record.key], read_prior_row).optional()?;
         let is_new = prior.is_none();
@@ -872,7 +874,8 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
                 crate::pricing::assign("local", &mut record, id, p);
             }
         }
-        if let Some((prior, prior_estimate)) = prior {
+        let mut retained_history = None;
+        if let Some((prior, prior_estimate, historical_savings)) = prior {
             let mut old: UsageRecord = serde_json::from_str(&prior)?;
             if record.client == "claude" {
                 // Copy existing prices without a float round trip through JSON.
@@ -925,6 +928,8 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
                 if old.estimated_cost_usd.is_some() || record.estimated_cost_usd.is_none() {
                     record.estimated_cost_usd = old.estimated_cost_usd;
                     record.cost_basis = old.cost_basis;
+                    record.cache_savings_usd = old.cache_savings_usd;
+                    retained_history = historical_savings;
                     record.price_snapshot_id = old.price_snapshot_id;
                 }
             }
@@ -948,6 +953,16 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
             }
         }
         if put_record(&tx, "local", "", &record)? {
+            // The row update invalidates its projection. When the archived quote
+            // is retained, move its savings with it, including across key changes.
+            // Keeping it in the projection preserves visibility during backfill.
+            if let Some(amount) = retained_history {
+                tx.execute(
+                    "INSERT OR REPLACE INTO cache_savings_history(source,batch_id,item_key,usd)
+                     VALUES ('local','',?1,?2)",
+                    params![record.key, amount],
+                )?;
+            }
             batch.result.changed += 1;
             if is_new {
                 batch.result.added += 1;

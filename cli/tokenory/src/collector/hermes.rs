@@ -136,6 +136,12 @@ pub(super) fn reconcile(connection: &Connection, records: &mut [UsageRecord]) ->
             slice.estimated_cost_usd = Some(portion - apportioned_usd);
             slice.cost_basis = basis.cloned();
             slice.price_snapshot_id = snapshot_id.cloned();
+            slice.cache_savings_usd = snapshot_id.and_then(|id| {
+                prices.entry(id.clone())
+                    .or_insert_with(|| pricing::load_snapshot(connection, id).ok())
+                    .as_ref()
+                    .and_then(|snapshot| pricing::estimate("local", slice, snapshot).cache_savings_usd)
+            });
             apportioned_usd = portion;
         }
     }

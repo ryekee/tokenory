@@ -133,6 +133,7 @@ pub fn parse(bytes: &[u8], timezone: Option<String>) -> Result<Vec<UsageRecord>>
                     requests: cell.messages,
                     source_cost_usd: cell.cost,
                     estimated_cost_usd: None,
+                    cache_savings_usd: None,
                     cost_basis: None,
                     price_snapshot_id: None,
                     metadata: serde_json::json!({"granularity":"day","snapshotUpdatedAt":p.updated_at,"partialDay":day.date>=updated,"providerEvidence":"not present in export"}),

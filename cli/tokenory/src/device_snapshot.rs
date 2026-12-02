@@ -1,5 +1,5 @@
-// [INPUT]: A consistent read of the effective ledger and local Codex, Antigravity and Claude subagent evidence.
-// [OUTPUT]: Versioned Beijing-time usage aggregates for one Mac, with no row, thread or file identifiers.
+// [INPUT]: A consistent read of the effective ledger, completed local turns and subagent evidence.
+// [OUTPUT]: Beijing-time usage and per-tool work totals for one Mac, with no row, thread or file identifiers.
 // [POS]: The worker's export boundary for Apple-device usage sync.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -21,6 +21,7 @@ pub struct DeviceUsageSnapshot {
     pub revision: i64,
     pub timezone: String,
     pub buckets: Vec<Bucket>,
+    pub agent_work_days: Vec<AgentWorkDay>,
     pub subagent_starts: Vec<StartCount>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub antigravity_subagent_starts: Vec<AntigravityStartCount>,
@@ -43,6 +44,8 @@ pub struct Bucket {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_claude_subagent: Option<bool>,
     pub summary: Summary,
+    #[serde(rename = "cacheSavingsUSD", skip_serializing_if = "Option::is_none")]
+    pub cache_savings_usd: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -61,6 +64,53 @@ pub struct AntigravityStartCount {
     pub client: String,
     #[serde(flatten)]
     pub start: StartCount,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentWorkDay {
+    pub date: String,
+    pub client: String,
+    pub work_ms: i64,
+}
+
+fn agent_work_days(db: &Connection) -> Result<Vec<AgentWorkDay>> {
+    // Remove time already covered by any earlier turn in this tool and session.
+    // Only the resulting disjoint intervals need to be split at reporting midnight.
+    let mut stmt = db.prepare(
+        "WITH RECURSIVE turns AS (
+             SELECT client, json_extract(body,'$.sessionId') AS session,
+                    json_extract(body,'$.startMs') AS start, json_extract(body,'$.endMs') AS end
+             FROM codex_turns
+         ), coverage AS (
+             SELECT *, MAX(end) OVER (PARTITION BY client, session ORDER BY start, end
+                       ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior_end
+             FROM turns
+         ), uncovered AS (
+             SELECT client, MAX(start, COALESCE(prior_end, start)) AS start, end
+             FROM coverage WHERE prior_end IS NULL OR end > prior_end
+         ), slices(client, start, end, midnight) AS (
+             SELECT client, start, end,
+                    ((start + :offset_ms) / :day_ms + 1) * :day_ms - :offset_ms
+             FROM uncovered
+             UNION ALL
+             SELECT client, midnight, end, midnight + :day_ms FROM slices WHERE end > midnight
+         )
+         SELECT DATE(start / 1000, 'unixepoch', '+8 hours') AS date, client,
+                SUM(MIN(end, midnight) - start)
+         FROM slices GROUP BY date, client ORDER BY date, client",
+    )?;
+    let days = stmt.query_map(
+        rusqlite::named_params! {":day_ms": 86_400_000, ":offset_ms": 28_800_000},
+        |row| {
+            Ok(AgentWorkDay {
+                date: row.get(0)?,
+                client: row.get(1)?,
+                work_ms: row.get(2)?,
+            })
+        },
+    )?;
+    Ok(days.collect::<rusqlite::Result<_>>()?)
 }
 
 // This join has the same alias fallback as codex_subagents::query. The
@@ -91,7 +141,7 @@ fn buckets(db: &Connection, timezone: &str) -> Result<Vec<Bucket>> {
         "WITH aliases AS ({UNIQUE_ALIASES_SQL}), selected AS (
            SELECT {reporting_date} AS date, r.body, r.client, r.provider, r.model, r.source,
                   r.tokens, r.input, r.output, r.cache_read, r.cache_write, r.reasoning,
-                  r.estimated_cost, r.requests, t.id IS NOT NULL AS agent, agy.child_id IS NOT NULL AS agy_agent,
+                  r.estimated_cost, r.requests, r.cache_savings_usd, t.id IS NOT NULL AS agent, agy.child_id IS NOT NULL AS agy_agent,
                   r.client='claude' AND r.source='local' AND {AGENT_ID_SQL} IS NOT NULL AS claude_agent
            FROM effective_usage r {AGENT_JOIN} {ANTIGRAVITY_JOIN}
          )
@@ -101,6 +151,11 @@ fn buckets(db: &Connection, timezone: &str) -> Result<Vec<Bucket>> {
          ORDER BY date,h,client,provider,model,source,agent,agy_agent,claude_agent"
     ))?;
     let rows = stmt.query_map([timezone], |row| {
+        let summary = read_summary(row, 9)?;
+        // Mobile's v1 bucket field represents complete coverage only.
+        let cached = summary.token_breakdown.cache_read + summary.token_breakdown.cache_write;
+        let cache_savings_usd = (summary.priced_cache_tokens == Some(cached))
+            .then_some(summary.known_cache_savings_usd).flatten();
         Ok(Bucket {
             date: row.get(0)?,
             hour: row.get(1)?,
@@ -111,7 +166,8 @@ fn buckets(db: &Connection, timezone: &str) -> Result<Vec<Bucket>> {
             is_subagent: row.get(6)?,
             is_antigravity_subagent: row.get::<_, bool>(7)?.then_some(true),
             is_claude_subagent: row.get::<_, bool>(8)?.then_some(true),
-            summary: read_summary(row, 9)?,
+            summary,
+            cache_savings_usd,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -217,6 +273,7 @@ pub fn export(db: &mut Database, timezone: &str) -> Result<DeviceUsageSnapshot> 
         revision: revision(&tx)?,
         timezone: REPORTING_TIMEZONE.to_owned(),
         buckets: buckets(&tx, timezone)?,
+        agent_work_days: agent_work_days(&tx)?,
         subagent_starts: starts.codex,
         antigravity_subagent_starts: starts.antigravity,
         claude_subagent_starts: starts.claude,

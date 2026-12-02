@@ -111,6 +111,8 @@ struct UsageSummary: Codable, Sendable {
     let costStatus: String; let recordCount: Int64; let activeDays: Int64; let partialDays: Int64?; let requests: Int64?
     var fastTokens: Int64? = nil
     var fastEstimatedCostUsd: Double? = nil
+    var knownCacheSavingsUsd: Double? = nil
+    var pricedCacheTokens: Int64? = nil
 }
 struct UsageGroup: Decodable, Identifiable, Sendable { let key: String; let summary: UsageSummary; var id: String { key } }
 struct UsageDetail: Decodable, Identifiable, Sendable {

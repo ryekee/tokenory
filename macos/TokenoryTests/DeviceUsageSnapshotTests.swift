@@ -24,6 +24,29 @@ final class DeviceUsageSnapshotTests: XCTestCase {
         DeviceUsageSnapshot(schemaVersion: 1, revision: 4, timezone: "Asia/Shanghai", buckets: rows, subagentStarts: starts)
     }
 
+    func testCacheSavingsMergeIncludesLegacyTotalsAndTracksMissingRates() throws {
+        func device(_ day: String, known: Double?, priced: Int64?, legacy: Double?) -> DeviceUsageSnapshot {
+            let mix = TokenBreakdown(input: 0, output: 0, cacheRead: 80, cacheWrite: 20, reasoning: 0)
+            let summary = UsageSummary(tokens: 100, tokenBreakdown: mix, knownEstimatedCostUsd: 1,
+                                       unpricedTokens: 0, costStatus: "complete", recordCount: 1,
+                                       activeDays: 1, partialDays: 0, requests: 1,
+                                       knownCacheSavingsUsd: known, pricedCacheTokens: priced)
+            let row = DeviceUsageSnapshot.Bucket(date: day, hour: 9, client: "claude", provider: "p",
+                                                model: "m", source: "local", isSubagent: false,
+                                                summary: summary, cacheSavingsUSD: legacy)
+            return snapshot([row])
+        }
+        let devices = ["full": device(firstDay, known: nil, priced: nil, legacy: -0.2),
+                       "partial": device(secondDay, known: 1.5, priced: 50, legacy: nil),
+                       "unknown": device(secondDay, known: nil, priced: nil, legacy: nil)]
+        let all = DeviceUsageSnapshot.overview(devices: devices, filter: .init()).summary
+        XCTAssertEqual(all.knownCacheSavingsUsd, 1.3)
+        XCTAssertEqual(all.pricedCacheTokens, 150)
+        let selected = DeviceUsageSnapshot.overview(devices: devices, filter: .init(from: firstDay, to: firstDay)).summary
+        XCTAssertEqual(selected.knownCacheSavingsUsd, -0.2)
+        XCTAssertEqual(selected.pricedCacheTokens, 100)
+    }
+
     func testDeviceReplacementAndSharedModelDayKeepFullTokenTotals() throws {
         let first = snapshot([bucket(firstDay, hour: 11, tokens: 30, cost: 0.3, child: true)])
         let second = snapshot([bucket(firstDay, hour: nil, tokens: 20, cost: nil, client: "other")])

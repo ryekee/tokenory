@@ -81,6 +81,7 @@ fn replacement_range_includes_days_missing_from_incoming_snapshot() {
         requests: None,
         source_cost_usd: None,
         estimated_cost_usd: None,
+        cache_savings_usd: None,
         cost_basis: None,
         price_snapshot_id: None,
         metadata: serde_json::json!({}),

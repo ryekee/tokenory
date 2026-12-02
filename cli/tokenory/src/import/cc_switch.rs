@@ -38,6 +38,7 @@ pub fn parse(bytes: &[u8], timezone: Option<String>) -> Result<Vec<UsageRecord>>
             timezone:timezone.clone(), timestamp_ms:None, session_id:None,
             tokens:Tokens {input:r.input_tokens,output:r.output_tokens,cache_read:r.cache_read_tokens,cache_write:r.cache_creation_tokens,reasoning:0},
             requests:Some(r.request_count), source_cost_usd:Some(cost), estimated_cost_usd:None,
+            cache_savings_usd: None,
             cost_basis:None,price_snapshot_id:None,
             metadata:serde_json::json!({"requestModel":r.request_model,"pricingModel":r.pricing_model,"inputTokenSemantics":r.input_token_semantics,"granularity":"day"}),
         };

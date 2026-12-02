@@ -12,6 +12,7 @@ pub mod queries;
 pub mod usage;
 
 pub mod pricing;
+pub mod cache_savings;
 pub mod remote_pricing;
 
 pub mod ipc;

@@ -1,6 +1,6 @@
 // [INPUT]: One versioned, aggregate-only worker snapshot per selected Mac.
 // [OUTPUT]: Filtered per-tool models, subagent summaries and activity reports for one Mac or their sum.
-// [POS]: Device selection identity, shared snapshot wire format and presentation aggregation.
+// [POS]: Shared wire format carries per-tool work days and cache savings through CloudKit publication.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
 
@@ -38,6 +38,13 @@ struct DeviceUsageSnapshot: Codable, Sendable {
     let subagentStarts: [StartCount]
     var antigravitySubagentStarts: [StartCount]? = nil
     var claudeSubagentStarts: [StartCount]? = nil
+    var agentWorkDays: [AgentWorkDay]? = nil
+
+    struct AgentWorkDay: Codable, Sendable {
+        let date: String
+        let client: String
+        let workMs: Int64
+    }
 
     struct Bucket: Codable, Sendable {
         let date: String
@@ -50,6 +57,7 @@ struct DeviceUsageSnapshot: Codable, Sendable {
         let summary: UsageSummary
         var isAntigravitySubagent: Bool? = nil
         var isClaudeSubagent: Bool? = nil
+        var cacheSavingsUSD: Double? = nil
 
         fileprivate func matches(_ filter: UsageFilter) -> Bool {
             filter.conversation == nil && filter.includesDay(date)
@@ -176,6 +184,7 @@ extension DeviceUsageSnapshot {
         subagentStarts = try fields.decode([StartCount].self, forKey: .subagentStarts)
         antigravitySubagentStarts = try fields.decodeIfPresent([StartCount].self, forKey: .antigravitySubagentStarts)
         claudeSubagentStarts = try fields.decodeIfPresent([StartCount].self, forKey: .claudeSubagentStarts)
+        agentWorkDays = try fields.decodeIfPresent([AgentWorkDay].self, forKey: .agentWorkDays)
     }
 }
 
@@ -260,6 +269,8 @@ private struct DeviceUsageAccumulator {
     var requests: Int64?
     var fastTokens: Int64?
     var fastCost: Double?
+    var cacheSavings: Double?
+    var pricedCacheTokens: Int64 = 0
     var activeDates: Set<String> = []
     var partialDates: Set<String> = []
 
@@ -277,6 +288,13 @@ private struct DeviceUsageAccumulator {
         if let n = value.requests { requests = (requests ?? 0) + n }
         if let n = value.fastTokens { fastTokens = (fastTokens ?? 0) + n }
         if let n = value.fastEstimatedCostUsd { fastCost = (fastCost ?? 0) + n }
+        if let amount = value.knownCacheSavingsUsd, let priced = value.pricedCacheTokens {
+            cacheSavings = (cacheSavings ?? 0) + amount
+            pricedCacheTokens += priced
+        } else if let amount = bucket.cacheSavingsUSD {
+            cacheSavings = (cacheSavings ?? 0) + amount
+            pricedCacheTokens += value.tokenBreakdown.cacheRead + value.tokenBreakdown.cacheWrite
+        }
         if value.tokens > 0 { activeDates.insert(bucket.date) }
         if (value.partialDays ?? 0) > 0 { partialDates.insert(bucket.date) }
     }
@@ -291,6 +309,7 @@ private struct DeviceUsageAccumulator {
                               cacheRead: cacheRead, cacheWrite: cacheWrite, reasoning: reasoning),
                             knownEstimatedCostUsd: cost, unpricedTokens: unpriced, costStatus: status,
                             recordCount: records, activeDays: Int64(activeDates.count), partialDays: Int64(partialDates.count),
-                            requests: requests, fastTokens: fastTokens, fastEstimatedCostUsd: fastCost)
+                            requests: requests, fastTokens: fastTokens, fastEstimatedCostUsd: fastCost,
+                            knownCacheSavingsUsd: cacheSavings, pricedCacheTokens: pricedCacheTokens)
     }
 }

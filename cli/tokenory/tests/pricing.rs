@@ -28,6 +28,7 @@ fn record() -> UsageRecord {
         requests: Some(1),
         source_cost_usd: Some(0.0),
         estimated_cost_usd: None,
+        cache_savings_usd: None,
         cost_basis: None,
         price_snapshot_id: None,
         metadata: serde_json::json!({"granularity":"event"}),
@@ -381,6 +382,7 @@ fn deepseek_official_peak_prices_hit_miss_output_separately() {
     let e = estimate("local", &r, &PriceSnapshot::deepseek_reference());
     assert!((e.cost.unwrap() - 0.0003636).abs() < 1e-12);
     assert!(e.basis.contains("peak"));
+    assert!((e.cache_savings_usd.unwrap() - 600. * (0.3 - 0.006) / 1e6).abs() < 1e-12);
 }
 
 #[test]
@@ -467,6 +469,7 @@ fn bundled_official_prices_work_offline_with_context_speed_and_cache() {
     assert!((estimate("local", &r, &p).cost.unwrap() - 1.274).abs() < 1e-10);
     r.metadata["inferenceSpeed"] = serde_json::json!({"speed":"fast"});
     assert!((estimate("local", &r, &p).cost.unwrap() - 2.548).abs() < 1e-10);
+    assert!((estimate("local", &r, &p).cache_savings_usd.unwrap() - 0.152).abs() < 1e-12);
     r.metadata["granularity"] = "day".into();
     assert!((estimate("local", &r, &p).cost.unwrap() - 1.324).abs() < 1e-10);
     r.metadata = serde_json::json!({"granularity":"event","cacheWrite1h":100});
@@ -479,6 +482,8 @@ fn bundled_official_prices_work_offline_with_context_speed_and_cache() {
         ..Default::default()
     };
     assert!((estimate("local", &r, &p).cost.unwrap() - 0.0185).abs() < 1e-10);
+    // 100 one-hour cache writes cost twice the ordinary $5/M input rate.
+    assert!((estimate("local", &r, &p).cache_savings_usd.unwrap() + 0.0005).abs() < 1e-12);
     r.metadata["inferenceSpeed"] = serde_json::json!({"speed":"fast"});
     assert!((estimate("local", &r, &p).cost.unwrap() - 0.037).abs() < 1e-10);
 }
@@ -1030,4 +1035,203 @@ fn previous_catalog_repairs_only_missing_amounts_and_keeps_active_prices() {
     assert!(std::fs::read_dir(t.path().join("backups")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains("price-coverage")));
     tokenory::pricing::initialize(&mut db).unwrap();
     assert_eq!(tokenory::pricing::active_snapshot(&db.connection).unwrap().unwrap().0, active.0);
+}
+
+#[test]
+fn cache_savings_backfill_uses_archived_prices_and_keeps_partial_coverage() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Database::open(dir.path()).unwrap();
+    let mut original = snapshot(3., 9.);
+    original.entries[0].rates.cache_read_input_token_cost = Some(1e-6);
+    let archived = save_snapshot(&mut db, original.clone()).unwrap();
+    original.entries[0].rates.input_cost_per_token = Some(60e-6);
+    save_snapshot(&mut db, original).unwrap();
+
+    let mut r = record();
+    r.tokens.cache_read = 10_000;
+    r.estimated_cost_usd = Some(0.2);
+    r.price_snapshot_id = Some(archived);
+    tokenory::db::put_record(&db.connection, "local", "", &r).unwrap();
+    r.key = "missing".into();
+    r.price_snapshot_id = Some("missing-snapshot".into());
+    tokenory::db::put_record(&db.connection, "local", "", &r).unwrap();
+    db.connection.execute("INSERT INTO coverage_choices VALUES (?1,'claude','local','')", [&r.date]).unwrap();
+    let legacy_backup = dir.path().join("pre-insights.sqlite3");
+    db.backup(&legacy_backup).unwrap();
+    let legacy = rusqlite::Connection::open(&legacy_backup).unwrap();
+    legacy.execute_batch("DROP VIEW effective_usage;
+        CREATE VIEW effective_usage AS SELECT r.* FROM usage_records r JOIN coverage_choices c
+        ON r.date=c.date AND r.client=c.client AND r.source=c.source AND r.batch_id=c.batch_id;
+        DROP TRIGGER remove_cache_savings_after_update;
+        DROP TRIGGER remove_cache_savings_after_delete;
+        DROP TABLE cache_savings_history;").unwrap();
+    drop(legacy);
+    // Simulate a partial pass and a worker restart. Extra records lie outside effective coverage.
+    let mut dummy = record();
+    for i in 0..130 {
+        dummy.key = format!("padding-{i}");
+        tokenory::db::put_record(&db.connection, "test", "", &dummy).unwrap();
+    }
+    let before = tokenory::db::revision(&db.connection).unwrap();
+    assert!(!tokenory::cache_savings::Backfill::default().step(&mut db.connection).unwrap());
+    assert_eq!(tokenory::db::revision(&db.connection).unwrap(), before);
+    assert_eq!(report(&mut db, &Filter::default()).unwrap().summary.known_cache_savings_usd, None);
+    drop(db);
+
+    let mut db = Database::open(dir.path()).unwrap();
+    let mut history = tokenory::cache_savings::Backfill::default();
+    assert_eq!(report(&mut db, &Filter::default()).unwrap().summary.known_cache_savings_usd, None);
+    while !history.step(&mut db.connection).unwrap() {}
+    let summary = report(&mut db, &Filter::default()).unwrap().summary;
+    assert_eq!(summary.known_estimated_cost_usd, Some(0.4));
+    assert_eq!(summary.token_breakdown.cache_read, 20_000);
+    assert_eq!(summary.priced_cache_tokens, Some(10_000));
+    assert!((summary.known_cache_savings_usd.unwrap() - 0.02).abs() < 1e-12);
+    let snapshot = tokenory::device_snapshot::export(&mut db, "Asia/Shanghai").unwrap();
+    assert_eq!(snapshot.buckets.len(), 1);
+    assert_eq!(snapshot.buckets[0].cache_savings_usd, None);
+    assert_eq!(snapshot.buckets[0].summary.priced_cache_tokens, Some(10_000));
+    db.connection.execute("DELETE FROM usage_records WHERE item_key='missing'", []).unwrap();
+    let snapshot = tokenory::device_snapshot::export(&mut db, "Asia/Shanghai").unwrap();
+    assert!((snapshot.buckets[0].cache_savings_usd.unwrap() - 0.02).abs() < 1e-12);
+    let revision = tokenory::db::revision(&db.connection).unwrap();
+    drop(db);
+    let mut db = Database::open(dir.path()).unwrap();
+    assert_eq!(tokenory::db::revision(&db.connection).unwrap(), revision);
+    db.restore(&legacy_backup).unwrap();
+    let mut restored_history = tokenory::cache_savings::Backfill::default();
+    while !restored_history.step(&mut db.connection).unwrap() {}
+    let restored = report(&mut db, &Filter::default()).unwrap().summary;
+    assert_eq!(restored.priced_cache_tokens, Some(10_000));
+    assert!((restored.known_cache_savings_usd.unwrap() - 0.02).abs() < 1e-12);
+}
+
+#[test]
+fn report_leaves_worker_checkpoint_and_compact_resets_only_unfinished_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path()).unwrap();
+    let checkpoint = || db.connection.query_row(
+        "SELECT value FROM app_state WHERE key='cacheSavingsV1'", [], |row| row.get::<_, String>(0)
+    ).unwrap();
+    let run = |command: &str| {
+        assert_cmd::Command::new(assert_cmd::cargo::cargo_bin!("tokenory"))
+            .arg("--data-dir").arg(dir.path()).arg(command).assert().success();
+    };
+    db.connection.execute("INSERT INTO app_state VALUES ('cacheSavingsV1','128')", []).unwrap();
+    run("report");
+    assert_eq!(checkpoint(), "128");
+    run("compact");
+    assert_eq!(checkpoint(), "0");
+    db.connection.execute("UPDATE app_state SET value='done' WHERE key='cacheSavingsV1'", []).unwrap();
+    run("compact");
+    assert_eq!(checkpoint(), "done");
+}
+
+#[tokio::test]
+async fn claude_rescan_keeps_original_savings_while_attributing_a_legacy_request() {
+    use tokenory::{collector::{collect_once, persist, DiagnosticCache}, config::Config, db::put_record};
+
+    let home = tempfile::tempdir().unwrap();
+    let logs = home.path().join(".claude/projects/example/parent/subagents");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(logs.join("agent-child.jsonl"), serde_json::json!({
+        "type": "assistant", "timestamp": "2026-11-29T10:00:00Z",
+        "isSidechain": true, "sessionId": "parent", "agentId": "child", "requestRef": "req",
+        "message": {"id":"msg","model":"claude-sonnet-4","usage":{"input_tokens":20,"cache_read_input_tokens":10000}}
+    }).to_string()).unwrap();
+    let config = Config { home_dir: home.path().into(), ..Default::default() };
+    for finish_before_rescan in [false, true] {
+        let data = tempfile::tempdir().unwrap();
+        let mut db = Database::open(data.path()).unwrap();
+        let mut cache = DiagnosticCache::default();
+        let scan = collect_once(&config, &mut cache).await.unwrap();
+        assert_eq!(scan.records.len(), 1);
+        let mut legacy = scan.records[0].clone();
+        assert!(legacy.metadata.as_object_mut().unwrap().remove("claudeSubagent").is_some());
+        legacy.session_id = Some("unclassified".into());
+        let mut prices = snapshot(3., 9.);
+        prices.entries[0].provider = legacy.provider.clone();
+        prices.entries[0].model = legacy.model.clone();
+        prices.entries[0].rates.cache_read_input_token_cost = Some(1e-6);
+        let original = save_snapshot(&mut db, prices.clone()).unwrap();
+        prices.entries[0].rates.input_cost_per_token = Some(60e-6);
+        save_snapshot(&mut db, prices).unwrap();
+        legacy.price_snapshot_id = Some(original.clone());
+        legacy.estimated_cost_usd = Some(0.02);
+        put_record(&db.connection, "local", "", &legacy).unwrap();
+        db.connection.execute("INSERT INTO coverage_choices VALUES (?1,'claude','local','')", [&legacy.date]).unwrap();
+        for i in 0..130 {
+            let mut padding = record();
+            padding.key = format!("padding-{i}");
+            put_record(&db.connection, "padding", "", &padding).unwrap();
+        }
+        let mut history = tokenory::cache_savings::Backfill::default();
+        assert!(!history.step(&mut db.connection).unwrap());
+        if finish_before_rescan {
+            assert!(history.step(&mut db.connection).unwrap());
+        }
+        let rescanned = persist(&mut db, scan).unwrap();
+        assert_eq!(rescanned.updated, 1);
+        let saved = |db: &mut Database| report(db, &Filter::default()).unwrap().summary.known_cache_savings_usd;
+        if !finish_before_rescan {
+            assert_eq!(saved(&mut db), None);
+            assert!(history.step(&mut db.connection).unwrap());
+        }
+        assert!((saved(&mut db).unwrap() - 0.02).abs() < 1e-12);
+        let stored = report(&mut db, &Filter::default()).unwrap().details.remove(0).record;
+        assert_eq!(stored.price_snapshot_id, Some(original));
+        assert_ne!(stored.session_id, legacy.session_id);
+        assert!(!stored.metadata["claudeSubagent"].is_null());
+        let repeat = collect_once(&config, &mut cache).await.unwrap();
+        assert_eq!(persist(&mut db, repeat).unwrap().changed, 0);
+    }
+}
+
+#[test]
+fn pre_upgrade_import_and_reprice_previews_keep_their_frozen_cache_savings() {
+    for finished in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(dir.path()).unwrap();
+        let mut prices = snapshot(3., 9.);
+        prices.entries[0].rates.cache_read_input_token_cost = Some(1e-6);
+        let archived = save_snapshot(&mut db, prices.clone()).unwrap();
+        let mut priced = record();
+        priced.tokens.cache_read = 10_000;
+        tokenory::pricing::assign("legacy", &mut priced, &archived, &prices);
+        priced.estimated_cost_usd = Some(12.34);
+        let mut missing = priced.clone();
+        missing.key = "missing".into();
+        missing.price_snapshot_id = Some("lost-price-snapshot".into());
+        let preview = preview_records(&mut db, "legacy", b"old", vec![priced.clone(), missing],
+                                      Some("Asia/Shanghai".into())).unwrap();
+        // Reproduce the saved JSON written by the pre-insights app before upgrading.
+        db.connection.execute("UPDATE import_previews SET body=json_remove(body,
+            '$.records[0].cacheSavingsUsd','$.records[1].cacheSavingsUsd') WHERE id=?1", [&preview.id]).unwrap();
+        prices.entries[0].rates.input_cost_per_token = Some(60e-6);
+        let current = save_snapshot(&mut db, prices.clone()).unwrap();
+        drop(db);
+
+        let mut db = Database::open(dir.path()).unwrap();
+        let mut history = tokenory::cache_savings::Backfill::default();
+        if finished { assert!(history.step(&mut db.connection).unwrap()); }
+        apply_import(&mut db, &preview.id, &ApplyOptions::default()).unwrap();
+        let summary = |db: &mut Database| report(db, &Filter::default()).unwrap().summary;
+        assert_eq!(summary(&mut db).known_estimated_cost_usd, Some(24.68));
+        if !finished {
+            assert_eq!(summary(&mut db).known_cache_savings_usd, None);
+            assert!(history.step(&mut db.connection).unwrap());
+        }
+        assert_eq!(summary(&mut db).priced_cache_tokens, Some(10_000));
+        assert!((summary(&mut db).known_cache_savings_usd.unwrap() - 0.02).abs() < 1e-12);
+
+        let repriced = preview_reprice(&mut db, &Filter::default(), &current).unwrap();
+        db.connection.execute("UPDATE reprice_previews SET body=json_remove(body,
+            '$.changes[0].after.cacheSavingsUsd','$.changes[1].after.cacheSavingsUsd') WHERE id=?1",
+            [&repriced.id]).unwrap();
+        prices.entries[0].rates.input_cost_per_token = Some(90e-6);
+        save_snapshot(&mut db, prices).unwrap();
+        apply_reprice(&mut db, &repriced.id).unwrap();
+        assert_eq!(summary(&mut db).priced_cache_tokens, Some(20_000));
+        assert!((summary(&mut db).known_cache_savings_usd.unwrap() - 1.18).abs() < 1e-12);
+    }
 }

@@ -5,7 +5,7 @@
 pub mod cc_switch;
 pub mod tokens_ci;
 use crate::{
-    db::{advance_revision, put_record, Database},
+    db::{advance_revision, Database},
     usage::UsageRecord,
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -355,8 +355,9 @@ pub fn apply_import(db: &mut Database, id: &str, options: &ApplyOptions) -> Resu
         ],
     )?;
     let batch = tx.last_insert_rowid().to_string();
+    let mut history = crate::cache_savings::Backfill::default();
     for r in &p.records {
-        put_record(&tx, &p.view.source, &batch, r)?;
+        history.put_preview_record(&tx, &p.view.source, &batch, r)?;
     }
     let mut changes = Vec::new();
     for scope in &p.scopes {

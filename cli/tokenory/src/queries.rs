@@ -254,6 +254,10 @@ pub struct Summary {
     pub fast_estimated_cost_usd: Option<f64>,
     pub token_breakdown: Tokens,
     pub known_estimated_cost_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub known_cache_savings_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priced_cache_tokens: Option<i64>,
     pub unpriced_tokens: i64,
     pub cost_status: String,
     pub record_count: i64,
@@ -383,7 +387,9 @@ pub(crate) const SUMMARY_SQL:&str="coalesce(sum(tokens),0),coalesce(sum(input),0
         THEN tokens END),
     sum(CASE WHEN json_extract(body, '$.metadata.inferenceSpeed.speed')='fast'
         AND json_extract(body, '$.metadata.inferenceSpeed.source') IN ('selected', 'reported')
-        THEN estimated_cost END)";
+        THEN estimated_cost END),
+    sum(cache_savings_usd),
+    sum(CASE WHEN cache_savings_usd IS NOT NULL THEN cache_read + cache_write END)";
 pub(crate) fn read_summary(row: &Row<'_>, start: usize) -> rusqlite::Result<Summary> {
     let known: Option<f64> = row.get(start + 6)?;
     let pending: i64 = row.get(start + 7)?;
@@ -415,6 +421,8 @@ pub(crate) fn read_summary(row: &Row<'_>, start: usize) -> rusqlite::Result<Summ
         partial_days: row.get(start + 11)?,
         fast_tokens: row.get(start + 12)?,
         fast_estimated_cost_usd: row.get(start + 13)?,
+        known_cache_savings_usd: row.get(start + 14)?,
+        priced_cache_tokens: row.get(start + 15)?,
     })
 }
 fn grouped(c: &Connection, f: &Filter, column: &str) -> Result<Vec<Group>> {

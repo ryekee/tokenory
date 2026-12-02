@@ -58,6 +58,7 @@ impl Database {
             db.connection
                 .execute_batch(include_str!("../migrations/007_antigravity_subagents.sql"))?;
         }
+        crate::cache_savings::install(&db.connection)?;
         next_preview_id(&db.connection)?;
         prune_previews(&db.connection)?;
         db.prune_automatic_backups()?;
@@ -190,6 +191,7 @@ impl Database {
             self.connection
                 .execute_batch(include_str!("../migrations/007_antigravity_subagents.sql"))?;
         }
+        crate::cache_savings::install(&self.connection)?;
         next_preview_id(&self.connection)?;
         prune_previews(&self.connection)?;
         self.connection.execute(

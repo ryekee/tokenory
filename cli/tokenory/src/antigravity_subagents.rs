@@ -668,6 +668,7 @@ mod tests {
             requests: Some(1),
             source_cost_usd: None,
             estimated_cost_usd: cost,
+            cache_savings_usd: None,
             cost_basis: cost.map(|_| "estimated".into()),
             price_snapshot_id: None,
             metadata: Value::Null,

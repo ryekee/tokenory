@@ -49,6 +49,8 @@ pub struct UsageRecord {
     pub price_snapshot_id: Option<String>,
     #[serde(default)]
     pub metadata: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_savings_usd: Option<f64>,
 }
 impl UsageRecord {
     pub fn validate(&self) -> Result<()> {

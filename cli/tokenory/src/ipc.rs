@@ -399,6 +399,8 @@ fn start_scan(
 }
 pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut cache_savings = Some(crate::cache_savings::Backfill::default());
+    let mut savings_due = Instant::now() + Duration::from_millis(250);
     let mut watcher = crate::codex_watch::start(&config)
         .map_err(|error| {
             eprintln!("Codex live watch unavailable; periodic scanning remains active: {error}");
@@ -445,6 +447,7 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
         tokio::select! {
          line=lines.next_line()=>{
           let Some(line)=line?else{break;};
+          savings_due = Instant::now() + Duration::from_millis(250);
           let parsed=(||->Result<Request>{ensure!(line.len()<=1_048_576,"request exceeds 1 MiB");let r:Request=serde_json::from_str(&line)?;ensure!(r.version==1,"unsupported protocol version");ensure!(!r.id.is_empty(),"request id is required");Ok(r)})();
           let r=match parsed {Ok(r)=>r,Err(e)=>{let id=serde_json::from_str::<Value>(&line).ok().and_then(|v|v["id"].as_str().map(str::to_owned)).unwrap_or_default();reply(&id,Err(e))?;continue;}};
           let before=revision(&db.connection)?;
@@ -475,6 +478,21 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
                reply(&r.id,result)?;},
           }
           let after=revision(&db.connection)?;if before!=after{send(json!({"version":1,"event":"usageChanged","revision":after}))?;}
+         },
+         _=tokio::time::sleep_until(savings_due), if cache_savings.is_some()=>{
+             let before = revision(&db.connection)?;
+             match cache_savings.as_mut().unwrap().step(&mut db.connection) {
+                 Ok(true) => {
+                     cache_savings = None;
+                     let after = revision(&db.connection)?;
+                     if after != before { send(json!({"version":1,"event":"usageChanged","revision":after}))?; }
+                 }
+                 Ok(false) => savings_due = Instant::now() + Duration::from_millis(2),
+                 Err(error) => {
+                     eprintln!("Cache savings history paused: {error:#}");
+                     savings_due = Instant::now() + Duration::from_secs(10);
+                 }
+             }
          },
          result=async {match &mut scan {Some(task)=>task.await,None=>std::future::pending().await}},if scan.is_some()=>{
           scan=None;

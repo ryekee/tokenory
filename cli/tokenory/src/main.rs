@@ -134,8 +134,9 @@ fn main() -> Result<()> {
         Command::ValidatePricing { .. } => unreachable!(),
         Command::Compact => {
             db.backup_before("storage-maintenance")?;
-            db.connection
-                .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+            // VACUUM can renumber rowids. Only an unfinished history projection uses that cursor.
+            db.connection.execute("UPDATE app_state SET value='0' WHERE key='cacheSavingsV1' AND value!='done'", [])?;
+            db.connection.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
             serde_json::json!({"compacted": true})
         }
         Command::Restore { source } => {
