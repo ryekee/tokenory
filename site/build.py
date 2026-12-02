@@ -46,43 +46,45 @@ def mac_archive(tag, assets):
 
 
 def refresh_releases(expect_tag):
-    result = subprocess.run(
-        ["gh", "api", "--paginate", "--slurp", "-H", "Accept: application/vnd.github.full+json",
-         "repos/ryekee/tokenory/releases?per_page=100"],
-        text=True, capture_output=True, check=True,
-    )
+    media_type = "Accept: application/vnd.github.full+json"
+    pages = json.loads(subprocess.check_output(
+        ["gh", "api", "--paginate", "--slurp", "-H", media_type, "repos/ryekee/tokenory/releases?per_page=100"],
+        text=True,
+    ))
+    latest = json.loads(subprocess.check_output(
+        ["gh", "api", "-H", media_type, "repos/ryekee/tokenory/releases/latest"], text=True,
+    ))
+    # The paginated index can lag behind the Latest endpoint after publication.
+    by_tag = {release["tag_name"]: release for page in pages for release in page}
+    by_tag[latest["tag_name"]] = latest
     releases = []
     china_time = timezone(timedelta(hours=8))
-    for page in json.loads(result.stdout):
-        for release in page:
-            tag = release["tag_name"]
-            if release["draft"] or release["prerelease"] or not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
-                continue
-            filename = mac_archive(tag, release["assets"])
-            if not filename or not release["published_at"]:
-                continue
-            date = datetime.fromisoformat(release["published_at"].replace("Z", "+00:00"))
-            notes = published_notes(release["body"] or "")
-            entry = {"tag": tag, "date": date.astimezone(china_time).date().isoformat()}
-            if filename != f"Tokenory-{tag[1:]}-macOS-arm64.zip":
-                entry["archive"] = filename
-            if notes:
-                entry["notes"] = notes
-            else:
-                # GitHub renders and sanitizes the original Markdown. The version
-                # already appears in the site's heading, so omit duplicate titles.
-                original = (release["body_html"] or "").removeprefix(f"<h1>Tokenory {tag[1:]}</h1>").strip()
-                entry["original_html"] = re.sub(r"<(/?)h[12]>", r"<\1h3>", original)
-            releases.append(entry)
+    for release in by_tag.values():
+        tag = release["tag_name"]
+        if release["draft"] or release["prerelease"] or not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+            continue
+        filename = mac_archive(tag, release["assets"])
+        if not filename or not release["published_at"]:
+            continue
+        date = datetime.fromisoformat(release["published_at"].replace("Z", "+00:00"))
+        notes = published_notes(release["body"] or "")
+        entry = {"tag": tag, "date": date.astimezone(china_time).date().isoformat()}
+        if filename != f"Tokenory-{tag[1:]}-macOS-arm64.zip":
+            entry["archive"] = filename
+        if notes:
+            entry["notes"] = notes
+        else:
+            # GitHub renders and sanitizes the original Markdown. The version
+            # already appears in the site's heading, so omit duplicate titles.
+            original = (release["body_html"] or "").removeprefix(f"<h1>Tokenory {tag[1:]}</h1>").strip()
+            entry["original_html"] = re.sub(r"<(/?)h[12]>", r"<\1h3>", original)
+        releases.append(entry)
 
     releases.sort(key=lambda item: tuple(map(int, item["tag"][1:].split("."))), reverse=True)
     if not releases or (expect_tag and not any(item["tag"] == expect_tag for item in releases)):
         raise ValueError("Could not find the expected public Tokenory release")
-    latest = subprocess.check_output(
-        ["gh", "api", "repos/ryekee/tokenory/releases/latest", "--jq", ".tag_name"], text=True,
-    ).strip()
-    if releases[0]["tag"] != latest:
-        raise ValueError(f"Newest Mac release does not match GitHub Latest: {latest}")
+    if releases[0]["tag"] != latest["tag_name"]:
+        raise ValueError(f"Newest Mac release does not match GitHub Latest: {latest['tag_name']}")
     METADATA.write_text(json.dumps(releases, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
