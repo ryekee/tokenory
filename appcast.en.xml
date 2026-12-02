@@ -3,31 +3,27 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.2.7</title>
-            <pubDate>Fri, 27 Nov 2026 01:47:09 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.2.7</link>
-            <sparkle:version>33</sparkle:version>
-            <sparkle:shortVersionString>0.2.7</sparkle:shortVersionString>
+            <title>0.2.8</title>
+            <pubDate>Thu, 03 Dec 2026 00:51:27 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.2.8</link>
+            <sparkle:version>34</sparkle:version>
+            <sparkle:shortVersionString>0.2.8</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.2.7/Tokenory-0.2.7-build33-macOS-arm64.zip" length="21681155" type="application/octet-stream" sparkle:edSignature="FbJjFujTy8vjU7g3bSf8YDN/o+8nmzOHeKDGC+/hgYo4vEzFq33KfcBk/dKNvCTelHWMKHFA7ol2N/OIpTYSDQ==" />
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.2.8/Tokenory-0.2.8-macOS-arm64.zip" length="22348364" type="application/octet-stream" sparkle:edSignature="QMkdenPc8zZBGKVDf0jIAC7ez7XIMhN/Z2BKOhR+N8GX7zKv2kzzQE6geikIp/kNZgh+IuHxYyM34T8/VcTeCQ==" />
         <description xml:lang="en" sparkle:format="markdown">## New Features
 
-- Overview card titles use matching symbols so you can find tools, insights, and charts at a glance.
-- The activity calendar fits the window and expands the hovered date, while chart highlights respond immediately and floating details wait for the pointer to settle.
-- The subagent card includes Antigravity usage from synced Macs, and the tool ranking shows separate figures for Antigravity App and CLI.
+- Overview now shows your active streak, monthly cost estimate, cache savings and other insights in separate cards. Hover over a chart to read a day, hour or share.
+- The Work time card adds up completed AI turns on this Mac for the dates you choose. Hover over the bar to see how much time each tool contributed. Sessions that run in parallel count separately.
+- Choose a Mac by name in the Overview filter, or select All to see combined usage. Mac snapshots now share daily work time and estimated cache savings with the mobile app.
+- The subagent card now includes Claude Code. You can see its subagent usage alongside Codex and Antigravity.
+- You can drag the sidebar edge to make more room for charts. Settings now groups related controls into five pages, with collection and sources together and backups under Data &amp; Sync.
 
 ## Fixes
 
-- Subagent rows with local activity keep their hover highlight and stay expandable while synced totals and details refresh.
-- Weekday and hourly bars in Coding patterns highlight immediately, with the readout appearing after a short pause.
-- Antigravity launches sync across Macs even when a subagent stops before using any tokens.
-- In the combined Overview, expanded Antigravity conversations use the same dates as the totals.
-- Clicking the expanded edge of a date in the activity calendar opens the same day shown by the pointer.
-- Overview, Records, and Speed reload their data after you restore a backup.
-- Records and This Mac only offer Retry when the full local report fails to load.
-- The refresh button keeps showing progress while a manual scan waits for an incremental scan to finish.
-- Turning off Follow pointer keeps the HUD on the display where it is currently visible.
+- Insight cards keep their positions when you change dates. Once work time has loaded, switching dates reuses the daily totals for the current filters.
+- On the Speed page, date labels and outlier dots line up with each day’s distribution. The turn list and the selected turn’s details show the saved conversation title when available.
+- Returning to Overview reuses its charts, and hidden dashboard pages pause their data requests. Reopening the window from the HUD restores the page you left.
 </description></item>
     </channel>
 </rss>

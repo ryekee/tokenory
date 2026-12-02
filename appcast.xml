@@ -3,48 +3,40 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.2.7</title>
-            <pubDate>Fri, 27 Nov 2026 01:47:09 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.2.7</link>
-            <sparkle:version>33</sparkle:version>
-            <sparkle:shortVersionString>0.2.7</sparkle:shortVersionString>
+            <title>0.2.8</title>
+            <pubDate>Thu, 03 Dec 2026 00:51:27 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.2.8</link>
+            <sparkle:version>34</sparkle:version>
+            <sparkle:shortVersionString>0.2.8</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.2.7/Tokenory-0.2.7-build33-macOS-arm64.zip" length="21681155" type="application/octet-stream" sparkle:edSignature="FbJjFujTy8vjU7g3bSf8YDN/o+8nmzOHeKDGC+/hgYo4vEzFq33KfcBk/dKNvCTelHWMKHFA7ol2N/OIpTYSDQ==" />
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.2.8/Tokenory-0.2.8-macOS-arm64.zip" length="22348364" type="application/octet-stream" sparkle:edSignature="QMkdenPc8zZBGKVDf0jIAC7ez7XIMhN/Z2BKOhR+N8GX7zKv2kzzQE6geikIp/kNZgh+IuHxYyM34T8/VcTeCQ==" />
         <description xml:lang="en" sparkle:format="markdown">## New Features
 
-- Overview card titles use matching symbols so you can find tools, insights, and charts at a glance.
-- The activity calendar fits the window and expands the hovered date, while chart highlights respond immediately and floating details wait for the pointer to settle.
-- The subagent card includes Antigravity usage from synced Macs, and the tool ranking shows separate figures for Antigravity App and CLI.
+- Overview now shows your active streak, monthly cost estimate, cache savings and other insights in separate cards. Hover over a chart to read a day, hour or share.
+- The Work time card adds up completed AI turns on this Mac for the dates you choose. Hover over the bar to see how much time each tool contributed. Sessions that run in parallel count separately.
+- Choose a Mac by name in the Overview filter, or select All to see combined usage. Mac snapshots now share daily work time and estimated cache savings with the mobile app.
+- The subagent card now includes Claude Code. You can see its subagent usage alongside Codex and Antigravity.
+- You can drag the sidebar edge to make more room for charts. Settings now groups related controls into five pages, with collection and sources together and backups under Data &amp; Sync.
 
 ## Fixes
 
-- Subagent rows with local activity keep their hover highlight and stay expandable while synced totals and details refresh.
-- Weekday and hourly bars in Coding patterns highlight immediately, with the readout appearing after a short pause.
-- Antigravity launches sync across Macs even when a subagent stops before using any tokens.
-- In the combined Overview, expanded Antigravity conversations use the same dates as the totals.
-- Clicking the expanded edge of a date in the activity calendar opens the same day shown by the pointer.
-- Overview, Records, and Speed reload their data after you restore a backup.
-- Records and This Mac only offer Retry when the full local report fails to load.
-- The refresh button keeps showing progress while a manual scan waits for an incremental scan to finish.
-- Turning off Follow pointer keeps the HUD on the display where it is currently visible.
+- Insight cards keep their positions when you change dates. Once work time has loaded, switching dates reuses the daily totals for the current filters.
+- On the Speed page, date labels and outlier dots line up with each day’s distribution. The turn list and the selected turn’s details show the saved conversation title when available.
+- Returning to Overview reuses its charts, and hidden dashboard pages pause their data requests. Reopening the window from the HUD restores the page you left.
 </description><description xml:lang="zh-Hans" sparkle:format="markdown">## 新功能
 
-- 总览卡片统一使用标题图标，一眼就能找到工具排行、洞察和图表。
-- 活动日历随窗口宽度调整，鼠标移到日期上会立即放大当前格，各图表的读数浮层在鼠标停留片刻后出现。
-- 子代理卡片汇总已同步 Mac 的 Antigravity 用量，工具排行分别显示 Antigravity App 和 CLI 的子代理数据。
+- 总览把当前连续、月度费用估算、缓存节省等洞察各放进一张小卡。鼠标停在图表上，就能查看某一天、某个小时的读数或某一项的占比。
+- 新增「工时」卡片，按所选日期汇总本机已完成 AI 回合的时长。悬停色条可查看各工具分别用了多久，同时运行的会话分别计时。
+- 在总览的筛选器中按名称选择一台 Mac，或选择「全部」查看合计。Mac 现在也会把每日工时和估算的缓存节省同步到移动端。
+- 子代理卡片新增 Claude Code，可以和 Codex、Antigravity 的子代理用量一起查看。
+- 拖动侧栏边缘就能给图表腾出空间。设置整合为五页，采集选项和来源放在一起，备份归入「数据与同步」。
 
 ## 修复
 
-- 有本机活动的子代理工具行在同步刷新期间仍可悬停高亮并展开。
-- 使用习惯里的每周和每小时柱形在悬停时立即提亮，读数浮层稍后出现。
-- Antigravity 子代理启动后即使在产生用量前停止，启动次数也会同步到其他 Mac。
-- 合并总览中，展开的 Antigravity 会话和汇总使用相同的日期范围。
-- 点击活动日历放大格的边缘，会打开鼠标所指日期的详情。
-- 恢复备份后，总览、明细和速度页会重新载入数据。
-- 完整本机报告加载失败时，明细页和「只看本机」会提供重试。
-- 手动扫描等待本次增量采集完成时，刷新按钮会持续显示进度。
-- 关闭「跟随光标」时，HUD 会固定在当前所在的显示器。
+- 切换日期时，洞察小卡会留在原位。工时首次加载后，在同一组筛选条件下更改日期会直接复用每日合计。
+- 速度趋势的日期标签和离群点与当天的分布对齐。回合列表和明细在有已保存的对话标题时都会显示该标题。
+- 返回总览会复用已有图表，隐藏的统计页会暂停查询。从 HUD 重新打开窗口时，会回到离开前的页面。
 </description></item>
     </channel>
 </rss>
