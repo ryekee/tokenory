@@ -1,5 +1,5 @@
 // [INPUT]: Selected-range and annual reports for all Macs, this Mac, or a specific synced Mac.
-// [OUTPUT]: Device-scoped overview with stable slots for asynchronous insights and local work time.
+// [OUTPUT]: Device-scoped overview that preserves the visible insight row through report and annual-history updates.
 // [POS]: The overview owns data requests above its lazy cards. Insight and work-time reads begin at first visibility.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -376,6 +376,22 @@ private struct CodexSubagentConversationView: View {
     }
 }
 
+// Geometry is sampled only for the insight section. A user scroll changes the viewport but
+// not the section's origin in the document, so it never writes a programmatic scroll position.
+struct OverviewInsightAnchor: Equatable {
+    let section: CGRect
+    let viewport: CGRect
+
+    func restoredOffset(from previous: Self) -> CGFloat? {
+        guard section.width == previous.section.width, viewport.size == previous.viewport.size,
+              section.minY != previous.section.minY, previous.viewport.minY > 0,
+              previous.section.minY <= previous.viewport.midY,
+              previous.section.maxY >= previous.viewport.midY else { return nil }
+        let target = section.minY - (previous.section.minY - previous.viewport.minY)
+        return abs(target - viewport.minY) >= 0.5 ? target : nil
+    }
+}
+
 struct OverviewView: View {
     let report: UsageReport
     let scope: OverviewDeviceScope
@@ -387,6 +403,8 @@ struct OverviewView: View {
     @State private var previousRange: (UsageDateRange, String?, String?)?
     @State private var calendarDrillDown: String?
     @State private var insightsRequested = false
+    @State private var scrollPosition = ScrollPosition()
+    @State private var isScrolling = false
 
     private var overview: UsageReport { scope == .all ? (store.combinedOverview ?? report) : report }
     private var localAtSync: UsageReport { scope == .all ? (store.cloudLocalOverview ?? report) : report }
@@ -402,15 +420,6 @@ struct OverviewView: View {
         }
     }
     private var multiDevice: Bool { scope == .all && !remoteReports.isEmpty }
-    private var totalRows: [OverviewDeviceRow] {
-        func row(_ id: String, _ name: String, _ source: UsageReport) -> OverviewDeviceRow {
-            OverviewDeviceRow(id: id, name: name, summary: source.summary, models: source.overviewModelCount)
-        }
-        return [row("total", L("cloud.overview.total"), overview), row("local", store.localDeviceName, localAtSync)]
-            + remoteReports.map { id, report in
-                row("remote:" + id, store.deviceName(id), report)
-            }
-    }
     private var reportFilter: UsageFilter { selectedRemote ? store.filter : (store.reportFilter ?? store.filter) }
     private var range: DashboardDateSpan? {
         isActive ? DashboardDateSpan(from: reportFilter.from, to: reportFilter.to) : nil
@@ -452,25 +461,31 @@ struct OverviewView: View {
         let workQuery = AgentWorkHistoryQuery(filter: reportFilter, timeZone: reportingCalendar.timeZone)
         let workVersion = WorkVersion(revision: report.revision, lastScan: store.status?.lastScan?.startedAt)
         let visible = isActive && store.dashboardIsVisible
-        let hasUsage = overview.summary.tokens > 0 || (annualCalendar?.activeDays ?? 0) > 0
+        let availability: UsageStore.AnnualInsightAvailability = overview.summary.tokens > 0 ? .available
+            : store.annualInsightAvailability(for: scope, filter: reportFilter)
 
         // The page owns each request, so recycling an offscreen tile cannot cancel or repeat it.
-        return OverviewQueryPanel(key: selection, version: version, isActive: visible && insightsRequested && hasUsage) {
+        return OverviewQueryPanel(key: selection, version: version, isActive: visible && insightsRequested && availability == .available) {
             try await store.insights(for: overview, filter: reportFilter, calendar: reportingCalendar, snapshotScope: snapshotScope)
         } content: { insights in
             OverviewQueryPanel(key: workQuery, version: workVersion, isActive: visible && insightsRequested && !selectedRemote,
                                retainWhileRefreshing: true) {
                 try await store.engine.request("agentWorkHistory", payload: .encode(workQuery), as: AgentWorkHistory.self)
             } content: { history in
-                dashboard(insights: insights, work: history.map { $0.report(from: reportFilter.from, through: reportFilter.to) },
-                          hasUsage: hasUsage)
+                let tiles: OverviewQueryState<DesktopUsageInsights>? = switch availability {
+                case .available: insights
+                case .loading: .loading
+                case .empty: nil
+                case .failed(let message): .failed(message) { Task { await store.retryAnnualActivity() } }
+                }
+                dashboard(insights: tiles, work: history.map { $0.report(from: reportFilter.from, through: reportFilter.to) })
             }
         }
     }
 
-    private func insightsSection(wide: Bool, hasUsage: Bool, insights: OverviewQueryState<DesktopUsageInsights>,
+    private func insightsSection(wide: Bool, insights: OverviewQueryState<DesktopUsageInsights>?,
                                  work: OverviewQueryState<AgentWorkReport>) -> some View {
-        DesktopInsightsView(wide: wide, insights: hasUsage ? insights : nil,
+        DesktopInsightsView(wide: wide, insights: insights,
                             work: selectedRemote ? nil : work, deviceName: multiDevice ? store.localDeviceName : nil)
         .onAppear { if !insightsRequested { insightsRequested = true } }
     }
@@ -486,8 +501,7 @@ struct OverviewView: View {
         return report
     }
 
-    private func dashboard(insights: OverviewQueryState<DesktopUsageInsights>, work: OverviewQueryState<AgentWorkReport>,
-                           hasUsage: Bool) -> some View {
+    private func dashboard(insights: OverviewQueryState<DesktopUsageInsights>?, work: OverviewQueryState<AgentWorkReport>) -> some View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 ScrollView {
@@ -504,18 +518,10 @@ struct OverviewView: View {
                             if scope == .all, let notice = store.cloud.compatibilityNotice {
                                 Label(notice, systemImage: "icloud.slash").font(.callout).foregroundStyle(.secondary)
                             }
-                            WorkspacePanel {
-                                VStack(alignment: .leading, spacing: 20) {
-                                    totals(wide: geometry.size.width >= 660)
-                                    TokenMixView(tokens: overview.summary.tokenBreakdown, range: range)
-                                        .padding(.bottom, 14)
-                                    UsageTrendChart(report: overview, localReport: localAtSync,
-                                                    remoteReports: multiDevice ? remoteReports : [:],
-                                                    scope: scope, timeZone: reportingCalendar.timeZone,
-                                                    localName: store.localDeviceName, deviceName: store.deviceName,
-                                                    filter: reportFilter, animateRangeChanges: isActive, openDatePicker: openDatePicker)
-                                }
-                            }
+                            OverviewSummaryCard(overview: overview, localAtSync: localAtSync,
+                                                remoteReports: multiDevice ? remoteReports : [:], scope: scope,
+                                                timeZone: reportingCalendar.timeZone, reportFilter: reportFilter,
+                                                range: range, availableWidth: geometry.size.width, openDatePicker: openDatePicker)
                             let localSubagents = localSubagentReport
                             let localAntigravitySubagents = multiDevice ? localSubagents?.sharedAntigravitySubagents : localSubagents?.antigravitySubagents
                             let localClaudeSubagents = multiDevice ? localSubagents?.sharedClaudeSubagents : localSubagents?.claudeSubagents
@@ -611,16 +617,27 @@ struct OverviewView: View {
                                     store.filter = filter
                                 }
                             }
-                            if hasUsage || !selectedRemote {
-                                insightsSection(wide: geometry.size.width >= 790, hasUsage: hasUsage, insights: insights, work: work)
+                            if insights != nil || !selectedRemote {
+                                insightsSection(wide: geometry.size.width >= 790, insights: insights, work: work)
+                                    .onGeometryChange(for: OverviewInsightAnchor?.self) { item in
+                                        guard let visible = item.bounds(of: .scrollView) else { return nil }
+                                        let section = item.frame(in: .named("overview-document"))
+                                        return OverviewInsightAnchor(section: section, viewport: visible.offsetBy(dx: section.minX, dy: section.minY))
+                                    } action: { old, new in
+                                        guard isActive, store.dashboardIsVisible, !isScrolling, calendarDrillDown == nil,
+                                              let old, let new, let y = new.restoredOffset(from: old) else { return }
+                                        scrollPosition.scrollTo(y: y)
+                                    }
                             }
                             if let activity, !activity.daily.isEmpty, let calendar = annualCalendar {
                                 UsageHabitsView(report: activity, activity: calendar, horizontal: geometry.size.width >= 760)
                                 UsageHistoryChart(report: activity, scope: scope)
                             }
                         }.padding(.horizontal, 22).padding(.bottom, 22).padding(.top, 4)
-                    }
+                    }.coordinateSpace(name: "overview-document")
                 }
+                .scrollPosition($scrollPosition)
+                .onScrollPhaseChange { _, phase in isScrolling = phase != .idle }
                 .onChange(of: reportFilter) { _, new in
                     if let day = calendarDrillDown, new.from == day, new.to == day {
                         proxy.scrollTo("overview-top", anchor: .top)
@@ -636,6 +653,61 @@ struct OverviewView: View {
         store.dateRange = previousRange.0
         var filter = store.filter; filter.from = previousRange.1; filter.to = previousRange.2; filter.offset = 0
         store.filter = filter; store.updateDateRange(); self.previousRange = nil
+    }
+}
+
+// Both the first-load placeholder and the live report lay out this card at the scroll viewport's width.
+struct OverviewSummaryCard: View {
+    @Environment(UsageStore.self) private var store
+    let overview: UsageReport
+    let localAtSync: UsageReport
+    let remoteReports: [String: UsageReport]
+    let scope: OverviewDeviceScope
+    let timeZone: TimeZone
+    let reportFilter: UsageFilter
+    let range: DashboardDateSpan?
+    let availableWidth: CGFloat
+    let openDatePicker: () -> Void
+
+    static func placeholder(for filter: UsageFilter, availableWidth: CGFloat) -> some View {
+        let summary = UsageSummary(tokens: 0, tokenBreakdown: .init(input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),
+                                   knownEstimatedCostUsd: 0, unpricedTokens: 0, costStatus: "complete", recordCount: 0,
+                                   activeDays: 0, partialDays: 0, requests: 0)
+        let isHourly = filter.from != nil && filter.from == filter.to
+        let report = UsageReport(revision: 0, summary: summary, daily: [], clients: [], providers: [], models: [],
+                                 details: [], hourly: isHourly ? HourlyUsage(buckets: [], unallocated: summary) : nil)
+        return Self(overview: report, localAtSync: report, remoteReports: [:], scope: .local,
+                    timeZone: Localization.reportingCalendar.timeZone, reportFilter: filter, range: nil,
+                    availableWidth: availableWidth, openDatePicker: {})
+            .redacted(reason: .placeholder)
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L("usage.loading_stats"))
+    }
+
+    private var multiDevice: Bool { !remoteReports.isEmpty }
+    private var totalRows: [OverviewDeviceRow] {
+        func row(_ id: String, _ name: String, _ source: UsageReport) -> OverviewDeviceRow {
+            OverviewDeviceRow(id: id, name: name, summary: source.summary, models: source.overviewModelCount)
+        }
+        return [row("total", L("cloud.overview.total"), overview), row("local", store.localDeviceName, localAtSync)]
+            + remoteReports.map { id, report in
+                row("remote:" + id, store.deviceName(id), report)
+            }
+    }
+
+    var body: some View {
+        WorkspacePanel {
+            VStack(alignment: .leading, spacing: 20) {
+                totals(wide: availableWidth >= 660)
+                TokenMixView(tokens: overview.summary.tokenBreakdown, range: range)
+                    .padding(.bottom, 14)
+                UsageTrendChart(report: overview, localReport: localAtSync, remoteReports: remoteReports,
+                                scope: scope, timeZone: timeZone, localName: store.localDeviceName,
+                                deviceName: store.deviceName, filter: reportFilter,
+                                animateRangeChanges: range != nil, openDatePicker: openDatePicker)
+            }
+        }
     }
     @ViewBuilder
     private func totals(wide: Bool) -> some View {

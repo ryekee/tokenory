@@ -5,6 +5,55 @@ import XCTest
 @testable import Tokenory
 
 final class PresentationDataTests: XCTestCase {
+    @MainActor func testOpenMenuKeepsItsFootprintAsReadingsAndErrorsChange() {
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let summary = UsageSummary(tokens: 100, tokenBreakdown: .init(input: 100, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),
+                                   knownEstimatedCostUsd: 1, unpricedTokens: 1, costStatus: "partial", recordCount: 1,
+                                   activeDays: 1, partialDays: 1, requests: 1)
+        func report(_ count: Int) -> LiveUsage {
+            LiveUsage(revision: 1, summary: summary, clients: (0..<count).map { UsageGroup(key: "tool-\($0)", summary: summary) })
+        }
+        let host = NSHostingView(rootView: MenuBarView().environment(store))
+        func size() -> NSSize {
+            host.rootView = MenuBarView().environment(store)
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize
+        }
+        let opening = size()
+        XCTAssertEqual(opening.width, 400, accuracy: 1)
+        for count in [0, 1, 3, 20] {
+            store.today = report(count)
+            XCTAssertEqual(size().height, opening.height, accuracy: 1)
+        }
+        store.fail(NSError(domain: "MenuFixture", code: 1,
+                           userInfo: [NSLocalizedDescriptionKey: String(repeating: "Failed to connect. ", count: 40)]))
+        XCTAssertEqual(size().height, opening.height, accuracy: 1)
+        store.today = nil
+        XCTAssertEqual(size().height, opening.height, accuracy: 1)
+    }
+
+    @MainActor func testWarningPopoverFitsShortErrorsAndScrollsLongOrConcurrentErrors() {
+        func size(_ messages: [String]) -> NSSize {
+            let view = WorkspaceWarningDetails {
+                VStack(spacing: 8) {
+                    ForEach(messages.indices, id: \.self) { index in
+                        WorkspacePanel(surface: WorkspaceStyle.warningSurface) {
+                            WorkspaceErrorMessage(title: "Couldn’t refresh", detail: messages[index]) {
+                                Button("Retry") {}
+                            }
+                        }
+                    }
+                }
+            }
+            return NSHostingView(rootView: view).fittingSize
+        }
+        let short = size(["Service stopped"])
+        let long = size([String(repeating: "Collection timed out. ", count: 80), "Report could not be refreshed"])
+        XCTAssertEqual(short.width, long.width, accuracy: 1)
+        XCTAssertGreaterThan(long.height, short.height + 60)
+        XCTAssertLessThanOrEqual(long.height, 336)
+    }
+
     @MainActor func testLineControlIconsAreDistinctNativeTemplates() throws {
         var artwork = Set<Data>()
         for glyph in DesktopLineGlyph.allCases {
@@ -510,24 +559,78 @@ final class PresentationDataTests: XCTestCase {
         XCTAssertEqual(providers.first { $0.id == "anthropic" }?.groups.count, 1)
     }
 
-    func testRecordsPageItemsUseStableSemanticIDsAcrossEllipsisChanges() {
+    func testRecordsPageItemsKeepTheirSlotCountAndSemanticIDsWhilePaging() {
         XCTAssertEqual(
-            RecordsView.PageItem.make(page: 0, pageCount: 10),
-            [.page(0), .page(1), .trailingEllipsis, .page(9)]
+            RecordsView.PageItem.make(page: 0, pageCount: 5),
+            [.page(0), .page(1), .page(2), .page(3), .page(4)]
         )
         XCTAssertEqual(
             RecordsView.PageItem.make(page: 2, pageCount: 10),
-            [.page(0), .page(1), .page(2), .page(3), .trailingEllipsis, .page(9)]
+            [.page(0), .page(1), .page(2), .page(3), .page(4), .trailingEllipsis, .page(9)]
         )
         XCTAssertEqual(
-            RecordsView.PageItem.make(page: 3, pageCount: 10),
-            [.page(0), .leadingEllipsis, .page(2), .page(3), .page(4), .trailingEllipsis, .page(9)]
+            RecordsView.PageItem.make(page: 4, pageCount: 10),
+            [.page(0), .leadingEllipsis, .page(3), .page(4), .page(5), .trailingEllipsis, .page(9)]
         )
         XCTAssertEqual(
             RecordsView.PageItem.make(page: 7, pageCount: 10),
-            [.page(0), .leadingEllipsis, .page(6), .page(7), .page(8), .page(9)]
+            [.page(0), .leadingEllipsis, .page(5), .page(6), .page(7), .page(8), .page(9)]
         )
+        for count in [2, 7, 8, 10, 1_000_000] {
+            for page in [0, 1, count / 2, count - 2, count - 1] {
+                let items = RecordsView.PageItem.make(page: page, pageCount: count)
+                XCTAssertEqual(items.count, min(count, 7))
+                XCTAssertEqual(Set(items).count, items.count)
+                XCTAssertTrue(items.contains(.page(page)))
+            }
+        }
         XCTAssertNil(DashboardMotion.animation(DashboardMotion.tab, reduceMotion: true))
         XCTAssertNotNil(DashboardMotion.animation(DashboardMotion.tab, reduceMotion: false))
+    }
+
+    @MainActor func testFilterButtonSizeIsIndependentOfCountAndScanIndicator() {
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        func size(isSpeed: Bool) -> CGSize {
+            let button = DashboardFilterButton(sectionKey: "test", isSpeed: isSpeed, deviceScope: nil)
+            return NSHostingView(rootView: button.environment(store)).fittingSize
+        }
+        let initial = size(isSpeed: false)
+        store.filter.client = "codex"
+        XCTAssertEqual(size(isSpeed: false), initial)
+        store.filter.model = "model"
+        store.filter.provider = "provider"
+        XCTAssertEqual(size(isSpeed: false), initial)
+        store.turnClient = "codex"
+        store.turnAnalytics = TurnPresentation(report: .init(revision: 1, models: [], turns: []))
+        store.turnsLoading = true
+        XCTAssertEqual(size(isSpeed: true), initial)
+    }
+
+    @MainActor func testRecordsFooterKeepsItsHeightNearTheWrapThreshold() {
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let tokens = TokenBreakdown(input: 1, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0)
+        let summary = UsageSummary(tokens: 50_000_000, tokenBreakdown: tokens, knownEstimatedCostUsd: 0,
+                                   unpricedTokens: 0, costStatus: "complete", recordCount: 50_000_000, activeDays: 1,
+                                   partialDays: 0, requests: 50_000_000)
+        let detail = UsageDetail(source: "test", batchId: "batch", key: "one", client: "codex", provider: "openai",
+                                 model: "m", date: "2026-12-02", timezone: nil, sessionId: nil, timestampMs: nil,
+                                 tokens: tokens, requests: 1, sourceCostUsd: nil, estimatedCostUsd: nil, costBasis: nil,
+                                 priceSnapshotId: nil, metadata: .null)
+        let report = UsageReport(revision: 1, summary: summary, daily: [], clients: [], providers: [], models: [],
+                                 details: [detail], hourly: nil)
+        func height(width: CGFloat, page: Int) -> CGFloat {
+            store.reportFilter = .init(offset: page * 50, limit: 50)
+            let view = RecordsView(report: report, isActive: false, selectedID: nil, compactColumns: false,
+                                   openDetail: { _ in }, openDatePicker: {})
+            return NSHostingView(rootView: view.environment(store).frame(width: width)
+                .fixedSize(horizontal: false, vertical: true)).fittingSize.height
+        }
+        XCTAssertGreaterThan(height(width: 500, page: 0), height(width: 1000, page: 0))
+        for width: CGFloat in [500, 620, 700, 760, 1000] {
+            let initial = height(width: width, page: 0)
+            for page in [2, 499_999, 999_999] {
+                XCTAssertEqual(height(width: width, page: page), initial, accuracy: 0.5)
+            }
+        }
     }
 }

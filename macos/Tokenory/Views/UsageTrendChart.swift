@@ -1,6 +1,6 @@
 // [INPUT]: Selected device scope, its reporting time zone and daily or hourly usage buckets.
 // [OUTPUT]: Dual-axis trend in the reporting time zone, with immediate hover emphasis, delayed readouts and instant pinning.
-// [POS]: Upper overview chart; preserves unknown prices and unallocated hours.
+// [POS]: Upper overview chart; the placeholder shares its header, units and plot height.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import SwiftUI
@@ -40,6 +40,8 @@ struct UsageTrendChart: View {
     @State private var transition = DashboardPlotTransition()
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.redactionReasons) private var redaction
+    private static let plotHeight: CGFloat = 210
     private var range: DashboardDateSpan { DashboardDateSpan(from: filter.from, to: filter.to) }
     private var canAnimateRange: Bool { animateRangeChanges && !reduceMotion }
     private var costColor: Color { WorkspaceStyle.costColor(scheme) }
@@ -105,9 +107,11 @@ struct UsageTrendChart: View {
                 Spacer()
                 Text("USD").foregroundStyle(WorkspaceStyle.subtext)
             }.font(.caption2).monospacedDigit()
-            if hasHourlyData {
+            if redaction.contains(.placeholder) {
+                RoundedRectangle(cornerRadius: 5).fill(.quaternary).frame(height: Self.plotHeight)
+            } else if hasHourlyData {
                 let selected = inspection.selection.flatMap { trend.point(containing: $0) }
-                plot(trend, sources: sources, selected: selected, presence: presence).frame(height: 210)
+                plot(trend, sources: sources, selected: selected, presence: presence).frame(height: Self.plotHeight)
                 if let selected, inspection.pinned == selected.id {
                     PinnedChartReadout(clear: {
                         DashboardMotion.withAnimation(DashboardMotion.disclosure, reduceMotion: reduceMotion) {
@@ -125,7 +129,7 @@ struct UsageTrendChart: View {
                         Text(L("usage.no_hourly")).font(.callout).foregroundStyle(WorkspaceStyle.subtext)
                     }
                 }
-                .frame(height: 210)
+                .frame(height: Self.plotHeight)
             }
         }
         .onChange(of: presence, initial: true) { _, next in transition.commit(next) }

@@ -1,7 +1,7 @@
 // From Uiverse.io by NK2552003 - https://uiverse.io/NK2552003/silly-moth-73
 // MIT License, Copyright (c) NK2552003 (Nitish)
 // [INPUT]: Committed range, calendar-based turn distributions, and selected turn identity.
-// [OUTPUT]: Bucket-centered speed marks and date labels, with pointer and keyboard inspection of original turn times.
+// [OUTPUT]: A constant-height trend area with bucket-centered marks and pointer or keyboard inspection of original turn times.
 // [POS]: Tracks replacement reports by identity and uses the reporting calendar's time axis.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -45,12 +45,12 @@ struct TurnSpeedChart: View {
 
     var body: some View {
         let presence = DashboardPlotPresence(range: range, hasData: data.speedTimeline?.buckets.isEmpty == false)
-        VStack(alignment: .leading, spacing: 12) {
+        ZStack {
             if let timeline = data.speedTimeline, let domain = timeline.domain, !timeline.buckets.isEmpty {
                 plot(timeline, domain: domain)
-                    .frame(height: 190)
             }
         }
+        .frame(height: 190)
         .onChange(of: presence, initial: true) { _, next in
             let shouldReveal = animateRangeChanges && !reduceMotion && next.hasData
                 && previousPresence.map { $0.range != next.range } == true

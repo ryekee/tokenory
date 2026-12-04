@@ -1,5 +1,5 @@
 // [INPUT]: 接收统计报告、筛选状态和记录详情。
-// [OUTPUT]: 按设备范围加载统计报告，远端日期随窗口恢复更新，工具栏显示扫描进度。
+// [OUTPUT]: 按设备范围加载统计报告，远端日期随窗口恢复更新，工具栏显示扫描进度，已有报告的刷新错误在侧栏打开。
 // [POS]: 可拖宽的侧栏与统计页共享窗口材质，工具栏跟随两列交界处对齐。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -109,6 +109,48 @@ struct DashboardView: View {
         }
     }
 
+    private var retainedReportError: String? {
+        guard section != .turns, let error = activeReportError, hasVisibleReport else { return nil }
+        return error
+    }
+
+    private var retainedTurnError: String? {
+        guard section == .turns, let error = store.turnsError, store.turnAnalytics?.points.isEmpty == false,
+              store.turnsQuery != nil else { return nil }
+        return error
+    }
+
+    private var globalWarningAction: UsageStore.ErrorAction? {
+        guard let action = store.errorAction else { return nil }
+        // Show independent failures together. Only the identical reconnect action is already covered by report retry.
+        if action == .reconnect, section != .turns, !store.connected, activeReportError == store.error { return nil }
+        return action
+    }
+
+    private var warningTitle: String? {
+        if retainedReportError != nil { return L("usage.report_failed") }
+        if retainedTurnError != nil { return L("turns.load_failed") }
+        return globalWarningAction.map(ErrorBanner.title)
+    }
+
+    private var warningDetails: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let error = retainedReportError {
+                let note = store.reportFilter.map { filter in
+                    let range = filter.from.flatMap { from in filter.to.map { Localization.dateRange(from, $0) } }
+                    return LF("usage.previous_report", range ?? L("range.all"))
+                }
+                WorkspacePanel(surface: WorkspaceStyle.warningSurface) {
+                    WorkspaceErrorMessage(title: L("usage.report_failed"), note: note, detail: error) { reportRetryButton }
+                }
+            }
+            if let error = retainedTurnError, let displayed = store.turnsQuery {
+                TurnsView.errorCard(error, in: store, displayed: displayed)
+            }
+            if globalWarningAction != nil { ErrorBanner() }
+        }
+    }
+
     private var sidebar: some View {
         VStack(spacing: 0) {
             WorkspaceTabs(items: DashboardSection.allCases.map { WorkspaceTab(id: $0, title: $0.title, icon: $0.icon) }, selection: $section)
@@ -116,10 +158,14 @@ struct DashboardView: View {
         }
         .safeAreaInset(edge: .bottom) {
             HStack(spacing: 7) {
-                Circle().fill(store.connected ? Color.green : Color.orange).frame(width: 5, height: 5)
-                    .animation(DashboardMotion.animation(DashboardMotion.state, reduceMotion: reduceMotion), value: store.connected)
-                Text(store.statusText).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let warningTitle {
+                    WorkspaceWarningButton(title: warningTitle) { warningDetails }
+                } else {
+                    Circle().fill(store.connected ? Color.green : Color.orange).frame(width: 5, height: 5)
+                        .animation(DashboardMotion.animation(DashboardMotion.state, reduceMotion: reduceMotion), value: store.connected)
+                    Text(store.statusText).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer(minLength: 0)
                 SettingsLink {
                     DesktopSymbol(.globalSettings, size: 18)
@@ -133,56 +179,47 @@ struct DashboardView: View {
     }
 
     private var detail: some View {
-        VStack(spacing: 0) {
-            let showsErrorBanner = store.error != nil && (dashboardSelection == nil || store.connected || activeReportError == nil)
-            if showsErrorBanner {
-                ErrorBanner().padding(.horizontal, 22).padding(.top, 12)
-                    .transition(.opacity)
-            }
-            ZStack {
-                // Keep the overview mounted so navigation reuses chart layouts and scroll state.
-                VStack(spacing: 0) {
-                    usageReport(allowConversationReport: false, allowProvisional: allowsOverviewPreview) { report in
-                        OverviewView(report: report, scope: overviewScope, isActive: section == .overview, openDatePicker: openDatePicker)
-                            #if CLOUD_DEVELOPMENT
-                            .onAppear {
-                                if ProcessInfo.processInfo.arguments.contains("--cloud-sync-receipt") {
-                                    FileHandle.standardError.write(Data("TOKENORY_OVERVIEW_READY \(Date().timeIntervalSince1970)\n".utf8))
-                                }
+        ZStack {
+            // Keep the overview mounted so navigation reuses chart layouts and scroll state.
+            VStack(spacing: 0) {
+                usageReport(allowConversationReport: false, allowProvisional: allowsOverviewPreview) { report in
+                    OverviewView(report: report, scope: overviewScope, isActive: section == .overview, openDatePicker: openDatePicker)
+                        #if CLOUD_DEVELOPMENT
+                        .onAppear {
+                            if ProcessInfo.processInfo.arguments.contains("--cloud-sync-receipt") {
+                                FileHandle.standardError.write(Data("TOKENORY_OVERVIEW_READY \(Date().timeIntervalSince1970)\n".utf8))
                             }
-                            #endif
-                    }
-                }
-                .opacity(section == .overview ? 1 : 0)
-                .offset(y: section == .overview || reduceMotion ? 0 : 4)
-                .allowsHitTesting(section == .overview)
-                .disabled(section != .overview)
-                .accessibilityHidden(section != .overview)
-                if section == .turns || visited.contains(.turns) {
-                    TurnsView(isActive: section == .turns, openDatePicker: openDatePicker)
-                        .opacity(section == .turns ? 1 : 0)
-                        .offset(y: section == .turns || reduceMotion ? 0 : 4)
-                        .allowsHitTesting(section == .turns)
-                        .disabled(section != .turns)
-                        .accessibilityHidden(section != .turns)
-                }
-                if section == .details || visited.contains(.details) {
-                    VStack(spacing: 0) {
-                        usageReport { report in
-                            RecordWorkspace(report: report, isActive: section == .details, openDatePicker: openDatePicker)
                         }
-                    }
-                    .opacity(section == .details ? 1 : 0)
-                    .offset(y: section == .details || reduceMotion ? 0 : 4)
-                    .allowsHitTesting(section == .details)
-                    .disabled(section != .details)
-                    .accessibilityHidden(section != .details)
+                        #endif
                 }
             }
-            .animation(DashboardMotion.animation(DashboardMotion.load, reduceMotion: reduceMotion), value: section)
+            .opacity(section == .overview ? 1 : 0)
+            .offset(y: section == .overview || reduceMotion ? 0 : 4)
+            .allowsHitTesting(section == .overview)
+            .disabled(section != .overview)
+            .accessibilityHidden(section != .overview)
+            if section == .turns || visited.contains(.turns) {
+                TurnsView(isActive: section == .turns, openDatePicker: openDatePicker)
+                    .opacity(section == .turns ? 1 : 0)
+                    .offset(y: section == .turns || reduceMotion ? 0 : 4)
+                    .allowsHitTesting(section == .turns)
+                    .disabled(section != .turns)
+                    .accessibilityHidden(section != .turns)
+            }
+            if section == .details || visited.contains(.details) {
+                VStack(spacing: 0) {
+                    usageReport { report in
+                        RecordWorkspace(report: report, isActive: section == .details, openDatePicker: openDatePicker)
+                    }
+                }
+                .opacity(section == .details ? 1 : 0)
+                .offset(y: section == .details || reduceMotion ? 0 : 4)
+                .allowsHitTesting(section == .details)
+                .disabled(section != .details)
+                .accessibilityHidden(section != .details)
+            }
         }
-        .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion),
-                   value: store.error != nil && (dashboardSelection == nil || store.connected || activeReportError == nil))
+        .animation(DashboardMotion.animation(DashboardMotion.load, reduceMotion: reduceMotion), value: section)
     }
 
     private var toolbarSidebarSpace: some View {
@@ -289,19 +326,6 @@ struct DashboardView: View {
                         .transition(.opacity)
                 }
             } else if let report {
-                if let error {
-                    let note = store.reportFilter.map { filter in
-                        let range = filter.from.flatMap { from in filter.to.map { Localization.dateRange(from, $0) } }
-                        return LF("usage.previous_report", range ?? L("range.all"))
-                    }
-                    WorkspacePanel(surface: WorkspaceStyle.warningSurface) {
-                        WorkspaceErrorMessage(title: L("usage.report_failed"), note: note, detail: error) {
-                            reportRetryButton
-                        }
-                    }
-                    .padding(.horizontal, 22).padding(.bottom, 12)
-                    .transition(.opacity)
-                }
                 content(report)
                     .transition(.opacity)
             } else if let error {
@@ -319,7 +343,6 @@ struct DashboardView: View {
             }
         }
         .animation(DashboardMotion.animation(DashboardMotion.load, reduceMotion: reduceMotion), value: phase)
-        .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: error != nil)
     }
 
     private var reportRetryButton: some View {
@@ -356,36 +379,13 @@ private struct SidebarResizeHandle: View {
 }
 
 private struct OverviewLoadingPlaceholder: View {
-    var body: some View {
-        VStack(spacing: 0) {
-            WorkspacePanel {
-                VStack(alignment: .leading, spacing: 20) {
-                    HStack(alignment: .top, spacing: 16) {
-                        metric("Tokens", value: "000.00", primary: true)
-                        metric(L("cost.estimate"), value: "$0,000.00", primary: true)
-                        metric(L("overview.models"), value: "00", primary: false)
-                    }
-                    Capsule().fill(.quaternary).frame(height: 5)
-                    Divider()
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(L("usage.trend")).font(.headline)
-                        RoundedRectangle(cornerRadius: 5).fill(.quaternary).frame(height: 210)
-                    }
-                }
-                .redacted(reason: .placeholder)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 22).padding(.top, 4)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(L("usage.loading_stats"))
-    }
+    @Environment(UsageStore.self) private var store
 
-    private func metric(_ label: String, value: String, primary: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(label).font(.caption)
-            Text(value).font(DisplayNumberFont.font(size: primary ? 32 : 23))
-        }.frame(maxWidth: primary ? .infinity : nil, alignment: .leading)
+    var body: some View {
+        GeometryReader { geometry in
+            OverviewSummaryCard.placeholder(for: store.filter, availableWidth: geometry.size.width)
+                .padding(.horizontal, 22).padding(.top, 4)
+        }
     }
 }
 

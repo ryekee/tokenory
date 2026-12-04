@@ -1,5 +1,5 @@
 // [INPUT]: 当前日期范围的报表和明细操作。
-// [OUTPUT]: 显示当前筛选的记录和合计，数据缩减时自动回到有效页。
+// [OUTPUT]: 显示当前筛选的记录和合计，翻页时保留箭头与页脚位置，数据缩减时自动回到有效页。
 // [POS]: 主工作区明细页；按可见行显示归档日期及可靠的记录时间，保留记录身份与分页。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -65,15 +65,15 @@ struct RecordsView: View {
         case trailingEllipsis
 
         static func make(page: Int, pageCount: Int) -> [Self] {
-            let candidates = Set([0, pageCount - 1, page - 1, page, page + 1].filter { $0 >= 0 && $0 < pageCount }).sorted()
-            var result: [Self] = []
-            for candidate in candidates {
-                if let previous = result.last, case .page(let prev) = previous, candidate - prev > 1 {
-                    result.append(prev == 0 ? .leadingEllipsis : .trailingEllipsis)
-                }
-                result.append(.page(candidate))
+            guard pageCount > 7 else { return (0..<max(0, pageCount)).map(Self.page) }
+            let last = pageCount - 1
+            if page <= 3 {
+                return (0...4).map(Self.page) + [.trailingEllipsis, .page(last)]
             }
-            return result
+            if page >= last - 3 {
+                return [.page(0), .leadingEllipsis] + ((last - 4)...last).map(Self.page)
+            }
+            return [.page(0), .leadingEllipsis, .page(page - 1), .page(page), .page(page + 1), .trailingEllipsis, .page(last)]
         }
     }
 
@@ -241,9 +241,12 @@ struct RecordsView: View {
         }.lineLimit(1).truncationMode(.middle).padding(.horizontal, layout.inset)
     }
     private var rangeLabel: some View {
-        Text(LF("record.range", report.details.isEmpty ? 0 : displayedFilter.offset + 1,
-                displayedFilter.offset + report.details.count, report.summary.recordCount))
-            .font(.caption).foregroundStyle(.secondary).monospacedDigit().fixedSize()
+        let count = report.summary.recordCount
+        return ZStack(alignment: .leading) {
+            Text(LF("record.range", count, count, count)).hidden().accessibilityHidden(true)
+            Text(LF("record.range", report.details.isEmpty ? 0 : displayedFilter.offset + 1,
+                    displayedFilter.offset + report.details.count, count))
+        }.font(.caption).foregroundStyle(.secondary).monospacedDigit().fixedSize()
     }
     private var pageSize: some View {
         WorkspaceDropdown(
@@ -263,12 +266,15 @@ struct RecordsView: View {
             ForEach(pageItems, id: \.self) { item in
                 switch item {
                 case .leadingEllipsis, .trailingEllipsis:
-                    Text("…").foregroundStyle(.secondary).frame(width: 20)
+                    pageSlot.overlay { Text("…").foregroundStyle(.secondary) }
                 case .page(let number):
                     Button { go(to: number) } label: {
-                        Text("\(number + 1)").monospacedDigit()
-                            .fontWeight(number == page ? .semibold : .regular)
-                            .frame(minWidth: 28, minHeight: 28).contentShape(Rectangle())
+                        pageSlot
+                            .overlay {
+                                Text("\(number + 1)").monospacedDigit()
+                                    .fontWeight(number == page ? .semibold : .regular)
+                            }
+                            .contentShape(Rectangle())
                             .background {
                                 if number == page {
                                     RoundedRectangle(cornerRadius: 6).fill(WorkspaceStyle.selection.opacity(0.15))
@@ -283,6 +289,10 @@ struct RecordsView: View {
             pageArrow("chevron.right", title: L("action.next"), destination: page + 1).disabled(page == pageCount - 1 || store.loading)
         }.font(.callout).fixedSize()
             .animation(DashboardMotion.animation(DashboardMotion.pagination, reduceMotion: reduceMotion), value: page)
+    }
+    private var pageSlot: some View {
+        Text("\(pageCount)").monospacedDigit().fontWeight(.semibold)
+            .frame(minWidth: 28, minHeight: 28).hidden().accessibilityHidden(true)
     }
     private func pageArrow(_ icon: String, title: String, destination: Int) -> some View {
         Button { go(to: destination) } label: { Image(systemName: icon).frame(width: 28, height: 28).contentShape(Rectangle()) }

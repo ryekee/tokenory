@@ -120,6 +120,26 @@ final class DeviceCloudSyncTests: XCTestCase {
                 .init(backend: cloud, preferences: .init(defaults: defaults, host: "B")))
     }
 
+    func testOverviewPlaceholderKeepsSummaryCardHeightAcrossWidthAndDateRanges() {
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory)
+        let device = snapshot(tokens: 1200)
+        func height<V: View>(_ view: V, width: CGFloat) -> CGFloat {
+            NSHostingView(rootView: view.environment(store).frame(width: width - 44)
+                .fixedSize(horizontal: false, vertical: true)).fittingSize.height
+        }
+        for filter in [UsageFilter(from: "2026-11-23", to: "2026-11-23"),
+                       UsageFilter(from: "2026-11-17", to: "2026-11-23")] {
+            let report = DeviceUsageSnapshot.overview(devices: ["local": device], filter: filter)
+            for width: CGFloat in [610, 659, 660, 920] {
+                let live = OverviewSummaryCard(overview: report, localAtSync: report, remoteReports: [:], scope: .local,
+                                               timeZone: Localization.reportingCalendar.timeZone, reportFilter: filter,
+                                               range: nil, availableWidth: width, openDatePicker: {})
+                XCTAssertEqual(height(OverviewSummaryCard.placeholder(for: filter, availableWidth: width), width: width),
+                               height(live, width: width), accuracy: 1, "Viewport width \(width), filter \(filter)")
+            }
+        }
+    }
+
     func testTokenMixKeepsItsVerticalPositionWhenSwitchingToThisMac() async throws {
         let transport = FakeDeviceCloud(), (local, peer) = devices(transport)
         try await local.enable()

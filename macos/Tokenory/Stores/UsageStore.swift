@@ -1,5 +1,5 @@
 // [INPUT]: 接收引擎报告、目录和设置协议。
-// [OUTPUT]: 当日实时刷新只读取用量和工具分组。复用后台设备快照投影，按设备读取洞察、活动日历与历史趋势；后台整理回合与价格目录，按设置分区取数。
+// [OUTPUT]: 当日实时刷新只读取用量和工具分组。复用后台设备快照投影，按设备读取洞察、活动日历与历史趋势，区分所选维度的全年读取、空态与重试；后台整理回合与价格目录，按设置分区取数。
 // [POS]: 原生界面与 worker 的状态边界。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -88,6 +88,36 @@ final class UsageStore {
         case .local: activityCalendar
         case .remote(let id): remoteActivityCalendars[id]
         }
+    }
+
+    enum AnnualInsightAvailability: Equatable {
+        case loading, empty, available, failed(String)
+    }
+
+    func annualInsightAvailability(for scope: OverviewDeviceScope, filter selection: UsageFilter) -> AnnualInsightAvailability {
+        func availability(_ calendar: UsageActivity?) -> AnnualInsightAvailability {
+            calendar?.weekdayTokens.contains { $0 > 0 } == true ? .available : .empty
+        }
+        switch scope {
+        case .remote(let id):
+            return availability(remoteActivityCalendars[id])
+        case .all where cloud.overview(for: selection) != nil:
+            return availability(combinedActivityCalendar)
+        default:
+            // A report for the previous tool/model cannot confirm that this selection is empty.
+            func matches(_ annual: UsageFilter) -> Bool {
+                guard let from = annual.from, let to = annual.to else { return false }
+                return annual == annualFilter(for: selection, from: from, to: to)
+            }
+            if let activityFilter, matches(activityFilter) { return availability(activityCalendar) }
+            if let activityFailure, matches(activityFailure.filter) { return .failed(activityFailure.message) }
+            return .loading
+        }
+    }
+
+    func retryAnnualActivity() async {
+        guard requestedActivityFilter == nil else { return }
+        await refreshActivity(for: filter, now: .now, force: true)
     }
 
     func insights(for report: UsageReport, filter: UsageFilter, calendar: Calendar,
@@ -187,6 +217,7 @@ final class UsageStore {
     private var requestedReportFilter: UsageFilter?
     private var reportFailure: (selection: UsageFilter, message: String)?
     private var activityFilter: UsageFilter?
+    private var activityFailure: (filter: UsageFilter, message: String)?
     private var requestedActivityFilter: UsageFilter?
     private var activityGeneration = 0
 
@@ -530,6 +561,7 @@ final class UsageStore {
         let generation = activityGeneration
         let previous = failure
         requestedActivityFilter = annual
+        activityFailure = nil
         defer { if generation == activityGeneration { requestedActivityFilter = nil } }
         do {
             let newActivity = try await engine.request("activity", payload: .encode(annual), as: ActivityReport.self)
@@ -543,6 +575,7 @@ final class UsageStore {
             resolveFailure(previous, for: .activity)
         } catch {
             if generation == activityGeneration, annual == annualFilter(for: filter, from: from, to: to) {
+                activityFailure = (annual, error.localizedDescription)
                 fail(error, recovery: .activity)
             }
         }
@@ -634,6 +667,7 @@ final class UsageStore {
         requestedActivityFilter = nil
         activity = nil
         activityFilter = nil
+        activityFailure = nil
         activityCalendar = nil
         catalog = nil
         priceGeneration += 1

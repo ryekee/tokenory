@@ -345,10 +345,13 @@ final class UsageStoreTests: XCTestCase {
             XCTAssertEqual(store.activity?.hourly?.buckets.first?.key, "09")
             XCTAssertEqual(store.activity?.hourly?.buckets.first?.summary.tokens, 1000)
             XCTAssertEqual(store.activityCalendar?.activeDays, 1)
+            XCTAssertEqual(store.annualInsightAvailability(for: .local, filter: store.filter), .available)
             XCTAssertEqual(store.history(metric: .tokens, average: true, client: nil)?.total, 1000)
             XCTAssertEqual(store.activity?.modelDays.reduce(0) { $0 + $1.summary.tokens }, 1000)
             store.filter.model = "not-a-model"
+            XCTAssertEqual(store.annualInsightAvailability(for: .local, filter: store.filter), .loading)
             await store.refreshSelection(store.filter, now: nextDay)
+            XCTAssertEqual(store.annualInsightAvailability(for: .local, filter: store.filter), .empty)
             XCTAssertTrue(store.activity?.modelDays.isEmpty == true)
             store.filter.model = nil
             await store.refreshSelection(store.filter, now: nextDay)
@@ -455,6 +458,19 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appending(path: "activity-retried").path))
         XCTAssertEqual(store.activity?.revision, 1)
         XCTAssertNil(store.error)
+    }
+
+    func testEmptyRangeReservesInsightsUntilAnnualHistoryConfirmsOrRetries() async throws {
+        let (store, _) = try await makeScanRecoveryStore()
+        XCTAssertEqual(store.annualInsightAvailability(for: .local, filter: store.filter), .loading)
+        await store.refresh()
+        XCTAssertEqual(store.annualInsightAvailability(for: .local, filter: store.filter), .failed("Activity timed out"))
+        var other = store.filter
+        other.client = "claude"
+        XCTAssertEqual(store.annualInsightAvailability(for: .local, filter: other), .loading)
+        await store.retryAnnualActivity()
+        XCTAssertEqual(store.annualInsightAvailability(for: .local, filter: store.filter), .empty)
+        XCTAssertEqual(store.annualInsightAvailability(for: .local, filter: other), .loading)
     }
 
     func testQueuedManualScanRetainsProgressAndReportsFailure() async throws {

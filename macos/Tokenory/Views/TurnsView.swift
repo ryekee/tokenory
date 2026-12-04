@@ -1,6 +1,6 @@
 // [INPUT]: Lazy turn report, shared dates and toolbar tool/model selection.
 // [OUTPUT]: Turn analytics with saved conversation names in both the list and selected turn heading. The project folder is identified in the detail popover.
-// [POS]: Native speed analysis. The chart and list share turn selection across filters and pages.
+// [POS]: Native speed analysis; initial errors replace unloaded content, retained reports expose retry in the dashboard sidebar.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
 
@@ -15,24 +15,20 @@ struct TurnsView: View {
     private enum ContentPhase: Equatable {
         case content, loading, error, empty
     }
-    private var query: TurnQuery {
+    private static func selectedQuery(in store: UsageStore) -> TurnQuery {
         TurnQuery(from: store.filter.from, to: store.filter.to, model: store.turnModel, client: store.turnClient)
     }
+    private var query: TurnQuery { Self.selectedQuery(in: store) }
+
     var body: some View {
         let visible = isActive && store.dashboardIsVisible
         let requestedQuery = visible ? query : nil
         let waiting = visible && (store.turnsLoading || (store.turnsQuery != requestedQuery && store.turnsError == nil))
-        let hasContent = store.turnAnalytics.map { !$0.points.isEmpty } == true
-            && store.turnsQuery != nil
-            && (requestedQuery == nil || store.turnsQuery == requestedQuery || waiting)
+        let hasContent = store.turnAnalytics?.points.isEmpty == false && store.turnsQuery != nil
         let phase: ContentPhase = hasContent ? .content : waiting ? .loading : store.turnsError != nil ? .error : .empty
         VStack(spacing: 0) {
             if let data = store.turnAnalytics, let displayed = store.turnsQuery,
-               requestedQuery == nil || displayed == requestedQuery || waiting {
-                if let error = store.turnsError {
-                    errorCard(error).padding(.bottom, 12)
-                        .transition(.opacity)
-                }
+               store.turnsError == nil || hasContent {
                 TurnsContent(data: data, range: DashboardDateSpan(from: displayed.from, to: displayed.to),
                              isActive: visible, selectedID: $selectedID, order: $order, page: $page)
                     .transition(.opacity)
@@ -41,7 +37,7 @@ struct TurnsView: View {
                     .transition(.opacity)
             } else if let error = store.turnsError {
                 ScrollView {
-                    errorCard(error).padding(.bottom, 22)
+                    Self.errorCard(error, in: store).padding(.horizontal, 22).padding(.bottom, 22)
                 }
                 .transition(.opacity)
             } else {
@@ -62,7 +58,6 @@ struct TurnsView: View {
             }
         }
         .animation(DashboardMotion.animation(DashboardMotion.load, reduceMotion: reduceMotion), value: phase)
-        .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: store.turnsError != nil)
         .task(id: requestedQuery) {
             guard !Task.isCancelled else { return }
             if let requestedQuery { await store.loadAgentTurns(requestedQuery) }
@@ -71,13 +66,18 @@ struct TurnsView: View {
         .onDisappear { store.pauseAgentTurns() }
     }
 
-    private func errorCard(_ detail: String) -> some View {
-        WorkspacePanel(surface: WorkspaceStyle.warningSurface) {
-            WorkspaceErrorMessage(title: L("turns.load_failed"), detail: detail) {
-                Button(L("turns.retry")) { Task { await store.loadAgentTurns(query, force: true) } }
+    static func errorCard(_ detail: String, in store: UsageStore, displayed: TurnQuery? = nil) -> some View {
+        let note = displayed.map { previous in
+            let range = previous.from.flatMap { from in previous.to.map { Localization.dateRange(from, $0) } }
+            let scope = [range ?? L("range.all"), previous.client.map(clientName), previous.model]
+                .compactMap { $0 }.joined(separator: " · ")
+            return LF("usage.previous_report", scope)
+        }
+        return WorkspacePanel(surface: WorkspaceStyle.warningSurface) {
+            WorkspaceErrorMessage(title: L("turns.load_failed"), note: note, detail: detail) {
+                Button(L("turns.retry")) { Task { await store.loadAgentTurns(selectedQuery(in: store), force: true) } }
             }
         }
-        .padding(.horizontal, 22)
     }
 }
 
@@ -241,14 +241,10 @@ private struct TurnsContent: View {
                             Text("tokens/s").font(.caption).foregroundStyle(WorkspaceStyle.subtext)
                         }
                     }) {
-                        if data.speedTimeline?.buckets.isEmpty == false {
-                            TurnSpeedChart(data: data, range: range, animateRangeChanges: isActive,
-                                           selected: selected, selectedBucketStart: selectedBucket?.start,
-                                           hasChartSelection: chartTurn != nil || selectedBucket != nil,
-                                           onSelect: select, onClearSelection: clearChartSelection)
-                        } else {
-                            Color.clear.frame(height: 210)
-                        }
+                        TurnSpeedChart(data: data, range: range, animateRangeChanges: isActive,
+                                       selected: selected, selectedBucketStart: selectedBucket?.start,
+                                       hasChartSelection: chartTurn != nil || selectedBucket != nil,
+                                       onSelect: select, onClearSelection: clearChartSelection)
                     }
                     let wide = geometry.size.width - 44 >= 720
                     let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 18)) : AnyLayout(VStackLayout(spacing: 18))

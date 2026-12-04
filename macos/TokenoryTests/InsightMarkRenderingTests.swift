@@ -1,5 +1,5 @@
 // [INPUT]: Insight charts and revision-scoped queries hosted in a native window.
-// [OUTPUT]: Verifies fixed grid geometry during query replacement, chart focus and revision-scoped query behavior.
+// [OUTPUT]: Verifies the insight reading position, fixed slots, chart focus and revision-scoped query behavior.
 // [POS]: Protects the overview's compact insight chart against clipping and focus overlays.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -9,6 +9,26 @@ import XCTest
 
 @MainActor
 final class InsightMarkRenderingTests: XCTestCase {
+    func testOverviewRestoresVisibleInsightAfterEarlierSectionsChangeHeight() {
+        func geometry(sectionY: CGFloat, viewportY: CGFloat, width: CGFloat = 800) -> OverviewInsightAnchor {
+            OverviewInsightAnchor(section: CGRect(x: 22, y: sectionY, width: width - 44, height: 880),
+                                  viewport: CGRect(x: 0, y: viewportY, width: width, height: 540))
+        }
+
+        let reading = geometry(sectionY: 960, viewportY: 904)
+        let compact = geometry(sectionY: 908, viewportY: 904)
+        XCTAssertEqual(compact.restoredOffset(from: reading), 852)
+        // The scroll view may already have compensated, for example near the end of the document.
+        XCTAssertNil(geometry(sectionY: 908, viewportY: 852).restoredOffset(from: reading))
+        // Ordinary scrolling, resizing, and content below the fold must not set a scroll target.
+        XCTAssertNil(geometry(sectionY: 960, viewportY: 924).restoredOffset(from: reading))
+        XCTAssertNil(geometry(sectionY: 908, viewportY: 904, width: 600).restoredOffset(from: reading))
+        XCTAssertNil(compact.restoredOffset(from: geometry(sectionY: 960, viewportY: 128)))
+        // A glimpse of insights below the ranking being expanded is not the reading position.
+        XCTAssertNil(compact.restoredOffset(from: geometry(sectionY: 960, viewportY: 520)))
+        XCTAssertNil(compact.restoredOffset(from: geometry(sectionY: 430, viewportY: 0)))
+    }
+
     func testInsightGridKeepsItsRowsAcrossLoadingFailureAndResults() {
         let summary = UsageSummary(tokens: 100, tokenBreakdown: .init(input: 80, output: 20, cacheRead: 0, cacheWrite: 0, reasoning: 0),
                                    knownEstimatedCostUsd: 1, unpricedTokens: 0, costStatus: "complete",

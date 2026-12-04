@@ -2,6 +2,7 @@
 // [OUTPUT]: Verifies summary definitions, search, chronological pagination, speed distributions and alignment of labels, sparse turns, outliers and selections.
 // [POS]: Native turn analytics contract; no synthetic observations in gaps.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
+import SwiftUI
 import XCTest
 @testable import Tokenory
 
@@ -41,6 +42,20 @@ final class TurnAnalyticsTests: XCTestCase {
         XCTAssertEqual(data.averageReasoning, 50)
         XCTAssertEqual(data.reasoningCoverage, 2)
         XCTAssertEqual(data.reasoningShare!, 100.0 / 300, accuracy: 0.0001)
+    }
+    @MainActor func testTrendKeepsItsHeightWhenSpeedDataArrives() {
+        let query = TurnQuery(from: nil, to: nil)
+        func height(_ rows: [AgentTurn]) -> CGFloat {
+            let data = TurnPresentation(report: .init(revision: 1, models: [], turns: rows), query: query)
+            XCTAssertEqual(data.speedTimeline?.buckets.isEmpty, rows.isEmpty)
+            let chart = TurnSpeedChart(data: data, range: .init(from: nil, to: nil), animateRangeChanges: false,
+                                       selected: nil, selectedBucketStart: nil, hasChartSelection: false,
+                                       onSelect: { _, _ in }, onClearSelection: {})
+            return NSHostingView(rootView: chart.frame(width: 540)).fittingSize.height
+        }
+        let loaded = height([turn("timed", start: 1000, duration: 3000, tokens: 60)])
+        XCTAssertGreaterThan(loaded, 0)
+        XCTAssertEqual(height([]), loaded)
     }
     func testChartKeepsOnlyObservedTurnsAndSortIsIndependent() {
         let rows = [turn("late", start: 100_000_000, duration: 3000, tokens: 100),

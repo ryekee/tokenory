@@ -1,5 +1,5 @@
 // [INPUT]: 接收用量存储、更新服务及系统登录项状态。
-// [OUTPUT]: 可调宽的设置窗口切换分区时从首张卡片的顶边距开始显示。采集及来源共用读取，价格目录按分区加载。
+// [OUTPUT]: 可调宽的设置窗口侧栏底部显示待处理错误，切换分区时从首张卡片的顶边距开始显示。采集及来源共用读取，价格目录按分区加载。
 // [POS]: 设置窗口入口；价格目录交给 PriceCatalogView 展示。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -169,13 +169,16 @@ struct SettingsView: View {
             VStack(spacing: 0) {
                 WorkspaceTabs(items: SettingsSection.allCases.map { WorkspaceTab(id: $0, title: $0.title, icon: $0.icon) }, selection: $tab)
                 Spacer()
+                if let action = store.errorAction {
+                    WorkspaceWarningButton(title: ErrorBanner.title(for: action)) { ErrorBanner() }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                }
             }.frame(width: 212).workspaceColumnBackground(.sidebar)
             VStack(alignment: .leading, spacing: 0) {
                 ScrollViewReader { scroll in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
-                            ErrorBanner()
-                                .transition(.opacity)
                             Group {
                                 switch tab {
                                 case .general:
@@ -195,7 +198,6 @@ struct SettingsView: View {
                             .transition(.opacity)
                         }.padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 24)
                             .id("settings-top")
-                            .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: store.error != nil)
                             .animation(DashboardMotion.animation(DashboardMotion.load, reduceMotion: reduceMotion), value: tab)
                     }
                     .onChange(of: tab) { _, _ in

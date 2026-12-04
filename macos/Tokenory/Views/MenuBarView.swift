@@ -1,5 +1,5 @@
 // [INPUT]: Today-only usage and weighted turn speed, independent of dashboard filters.
-// [OUTPUT]: Compact Tokens / cost / speed menu with cached readings, inline retry, scan progress and HUD visibility.
+// [OUTPUT]: Today’s scrollable readings retain their opening footprint as data, coverage and errors change.
 // [POS]: Menu bar popover; missing speed remains unavailable.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -15,33 +15,26 @@ struct MenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack { Text(L("range.today")).font(.headline); Spacer(); Text("Tokenory").font(.caption).foregroundStyle(.secondary) }
-            if let report = store.today {
-                MenuBarSummary(summary: report.summary, turns: store.todayTurns, speedError: store.todaySpeedError)
-                if !report.clients.isEmpty {
-                    Divider()
-                    ForEach(report.clients) { group in
-                        HStack { BrandLabel(name: group.key, kind: .tool, title: clientName(group.key)); Spacer(); Text(compactTokens(group.summary.tokens)).monospacedDigit().foregroundStyle(.secondary) }
-                    }
-                }
-            } else if store.todayUsageError == nil && (store.connected || store.error == nil) {
-                ProgressView(L("usage.loading")).frame(maxWidth: .infinity, minHeight: 60)
-            }
-            if store.today == nil, let error = store.todayUsageError, store.connected {
-                WorkspaceErrorMessage(
-                    title: L("usage.report_failed"),
-                    detail: error,
-                    lineIcon: true
-                ) {
-                    if retrying {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Button(L("action.retry")) {
-                            retrying = true
-                            Task { await store.refreshToday(); retrying = false }
+            MenuReadingsViewport(report: store.today) {
+                if let report = store.today {
+                    MenuBarSummary(summary: report.summary, turns: store.todayTurns, speedError: store.todaySpeedError)
+                    if !report.clients.isEmpty {
+                        Divider()
+                        ForEach(report.clients) { group in
+                            HStack {
+                                BrandLabel(name: group.key, kind: .tool, title: clientName(group.key))
+                                Spacer()
+                                Text(compactTokens(group.summary.tokens)).monospacedDigit().foregroundStyle(.secondary)
+                            }
                         }
                     }
+                } else if let error = store.error, !store.connected {
+                    WorkspaceErrorMessage(title: L("status.stopped"), detail: error, lineIcon: true) {}
+                } else if let error = store.todayUsageError {
+                    usageError(error)
+                } else {
+                    ProgressView(L("usage.loading")).frame(maxWidth: .infinity, minHeight: 60)
                 }
-                .transition(.opacity)
             }
             Divider()
             HStack(spacing: 7) {
@@ -49,8 +42,17 @@ struct MenuBarView: View {
                     .animation(DashboardMotion.animation(DashboardMotion.state, reduceMotion: reduceMotion), value: store.connected)
                     .animation(DashboardMotion.animation(DashboardMotion.state, reduceMotion: reduceMotion), value: store.scanInProgress)
                 Text(LF("menu.collection_status", store.connected && store.scanInProgress ? L("status.scanning") : store.statusText))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
+                if store.today != nil {
+                    if !store.connected, store.error != nil {
+                        WorkspaceWarningButton(title: L("status.stopped"), showsTitle: false) { ErrorBanner() }
+                    } else if let error = store.todayUsageError {
+                        WorkspaceWarningButton(title: L("usage.report_failed"), showsTitle: false) {
+                            WorkspacePanel(surface: WorkspaceStyle.warningSurface) { usageError(error) }
+                        }
+                    }
+                }
                 if store.connected && store.scanInProgress {
                     ProgressView().controlSize(.small).frame(width: 24, height: 24).accessibilityLabel(L("status.scanning"))
                 } else {
@@ -60,10 +62,6 @@ struct MenuBarView: View {
                     }
                     .buttonStyle(WorkspaceHoverStyle()).accessibilityLabel(title)
                 }
-            }
-            if !store.connected, let error = store.error {
-                WorkspaceErrorMessage(title: error, lineIcon: true) {}.lineLimit(3)
-                    .transition(.opacity)
             }
             Button { hud.enabled.toggle() } label: {
                 HStack(spacing: 6) {
@@ -94,8 +92,6 @@ struct MenuBarView: View {
                 .buttonStyle(WorkspaceHoverStyle()).accessibilityLabel(L("action.quit"))
             }
         }.padding(20).frame(width: 400)
-        .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: store.today == nil && store.todayUsageError != nil && store.connected)
-        .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: !store.connected && store.error != nil)
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in dayClock += 1 }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in dayClock += 1 }
         .task(id: dayClock) {
@@ -106,6 +102,56 @@ struct MenuBarView: View {
                 do { try await Task.sleep(for: .seconds(max(0, midnight.timeIntervalSinceNow))) }
                 catch { return }
             }
+        }
+    }
+    private func usageError(_ detail: String) -> some View {
+        WorkspaceErrorMessage(title: L("usage.report_failed"), detail: detail, lineIcon: true) {
+            Button {
+                retrying = true
+                Task { await store.refreshToday(); retrying = false }
+            } label: {
+                Text(L("action.retry")).opacity(retrying ? 0 : 1)
+                    .overlay { if retrying { ProgressView().controlSize(.small) } }
+            }
+            .disabled(retrying)
+            .accessibilityLabel(L("action.retry"))
+        }
+    }
+}
+
+// Size once when the popover opens. Later tools and long diagnostics scroll above the stationary actions.
+private struct MenuReadingsViewport<Content: View>: View {
+    let report: LiveUsage?
+    @ViewBuilder let content: Content
+    @ScaledMetric(relativeTo: .body) private var summaryHeight = 54.0
+    @ScaledMetric(relativeTo: .body) private var toolHeight = 16.0
+    @ScaledMetric(relativeTo: .caption) private var noteHeight = 14.0
+    @State private var openingRows: Int
+    @State private var openingNotes: Int
+
+    init(report: LiveUsage?, @ViewBuilder content: () -> Content) {
+        self.report = report
+        self.content = content()
+        _openingRows = State(initialValue: Self.rows(report))
+        _openingNotes = State(initialValue: Self.notes(report))
+    }
+
+    private static func rows(_ report: LiveUsage?) -> Int { min(6, report?.clients.count ?? 3) }
+    private static func notes(_ report: LiveUsage?) -> Int {
+        ((report?.summary.partialDays ?? 0) > 0 ? 1 : 0) + ((report?.summary.unpricedTokens ?? 0) > 0 ? 1 : 0)
+    }
+
+    var body: some View {
+        let listHeight = openingRows == 0 ? 0 : 20 + Double(openingRows) * (18 + toolHeight)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) { content }
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: summaryHeight + Double(openingNotes) * (12 + noteHeight) + listHeight)
+        .onAppear {
+            openingRows = Self.rows(report)
+            openingNotes = Self.notes(report)
         }
     }
 }

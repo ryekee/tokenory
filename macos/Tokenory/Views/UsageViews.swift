@@ -1,5 +1,5 @@
 // [INPUT]: Typed usage summaries and today-only turn statistics.
-// [OUTPUT]: Locale-aware usage formats, source and Fast shares with delayed readouts, menu summary and warning panel.
+// [OUTPUT]: Locale-aware usage formats, source and Fast shares with delayed readouts, menu summary and a sidebar warning button with recoverable details.
 // [POS]: Shared native usage presentation; speed does not depend on dashboard filters.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -86,13 +86,54 @@ struct MenuBarSummary: View {
         }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
     }
 }
+// The button lives outside the reading pane. Its popover holds the full diagnostic and recovery actions.
+struct WorkspaceWarningButton<Details: View>: View {
+    let title: String
+    var showsTitle = true
+    @ViewBuilder var details: Details
+    @State private var showing = false
+
+    var body: some View {
+        Button { showing.toggle() } label: {
+            HStack(spacing: 6) {
+                DesktopLineSymbol(.alert, size: 16)
+                if showsTitle { Text(title).font(.caption.weight(.medium)).lineLimit(1) }
+            }
+            .foregroundStyle(WorkspaceStyle.warning)
+            .frame(minWidth: 24, minHeight: 24, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspaceHoverStyle())
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("workspace-warning")
+        .help(title)
+        .popover(isPresented: $showing) {
+            WorkspaceWarningDetails { details }
+        }
+    }
+}
+
+struct WorkspaceWarningDetails<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            content.fixedSize(horizontal: false, vertical: true)
+            ScrollView { content }.frame(height: 320)
+        }
+        .padding(8)
+        .frame(width: 376)
+        .frame(maxHeight: 336)
+    }
+}
+
 struct ErrorBanner: View {
     @Environment(UsageStore.self) private var store
 
     var body: some View {
         if let error = store.error, let action = store.errorAction {
             WorkspacePanel(surface: WorkspaceStyle.warningSurface) {
-                WorkspaceErrorMessage(title: title(for: action), detail: error) {
+                WorkspaceErrorMessage(title: Self.title(for: action), detail: error) {
                     Group {
                         switch action {
                         case .refresh:
@@ -111,7 +152,7 @@ struct ErrorBanner: View {
         }
     }
 
-    private func title(for action: UsageStore.ErrorAction) -> String {
+    static func title(for action: UsageStore.ErrorAction) -> String {
         switch action {
         case .refresh: L("error.refresh_failed")
         case .reconnect: L("status.stopped")
