@@ -1,7 +1,8 @@
 // [INPUT]: Drum tooth crossings and user changes to mute/volume.
-// [OUTPUT]: Synthesized mechanical clicks for rolling and independent volume previews.
-// [POS]: Local audio only; no assets, microphone access or external service.
+// [OUTPUT]: Independent one-shot drum clicks and previews, with retry after playback fails.
+// [POS]: Plays the bundled HUDDrumClick sample through the default audio output.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
+import AppKit
 import AVFoundation
 import Observation
 
@@ -9,106 +10,62 @@ import Observation
 final class HUDSound {
     static let shared = HUDSound()
     private(set) var error: String?
-    @ObservationIgnored private var engine: AVAudioEngine?
-    @ObservationIgnored private var player: AVAudioPlayerNode?
-    @ObservationIgnored private var previewPlayer: AVAudioPlayerNode?
-    @ObservationIgnored private var previewGeneration = 0
-    @ObservationIgnored private var buffer: AVAudioPCMBuffer?
-    @ObservationIgnored private var lastClick: TimeInterval = 0
+    @ObservationIgnored private var rollPlayer: AVAudioPlayer?
+    @ObservationIgnored private var previewPlayer: AVAudioPlayer?
+    @ObservationIgnored private var nextTickTime: TimeInterval = 0
+    private let startPlayback: (AVAudioPlayer) -> Bool
+
+    init(startPlayback: @escaping (AVAudioPlayer) -> Bool = { $0.play() }) {
+        self.startPlayback = startPlayback
+    }
 
     func update(preferences: HUDPreferences) {
-        player?.volume = Float(preferences.volume)
+        rollPlayer?.volume = Float(preferences.volume)
         previewPlayer?.volume = Float(preferences.volume)
         if !preferences.soundEnabled || preferences.volume == 0 {
-            stopPreview()
             stop()
+            previewPlayer?.stop()
         }
     }
 
-    func tick(preferences: HUDPreferences) {
-        guard preferences.soundEnabled, preferences.volume > 0 else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastClick >= 0.04 else { return }
-        do {
-            try startEngine()
-            guard let player, let buffer else { return }
-            player.volume = Float(preferences.volume)
-            if !player.isPlaying { player.play() }
-            player.scheduleBuffer(buffer)
-            lastClick = now; error = nil
-        } catch {
-            reportFailure(error)
-        }
+    func tick(preferences: HUDPreferences, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard preferences.soundEnabled, preferences.volume > 0, now >= nextTickTime else { return }
+        rollPlayer = play(rollPlayer, volume: preferences.volume)
+        // Avoid asking for an unavailable output on each drum crossing.
+        nextTickTime = now + (rollPlayer == nil ? 1 : 0.04)
     }
 
     func preview(preferences: HUDPreferences) {
         update(preferences: preferences)
         guard preferences.soundEnabled, preferences.volume > 0 else { return }
-        do {
-            try startEngine()
-            guard let previewPlayer, let buffer else { return }
-            previewGeneration += 1
-            let generation = previewGeneration
-            previewPlayer.volume = Float(preferences.volume)
-            // Replace a previous preview while dragging rather than queuing clicks.
-            previewPlayer.scheduleBuffer(buffer, at: nil, options: .interrupts, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self, previewGeneration == generation else { return }
-                    stopPreview()
-                }
-            }
-            if !previewPlayer.isPlaying { previewPlayer.play() }
-            error = nil
-        } catch {
-            reportFailure(error)
-        }
-    }
-
-    private func startEngine() throws {
-        if engine == nil {
-            let engine = AVAudioEngine()
-            let player = AVAudioPlayerNode()
-            let previewPlayer = AVAudioPlayerNode()
-            let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
-            let count: AVAudioFrameCount = 1544
-            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count)!
-            buffer.frameLength = count
-            let samples = buffer.floatChannelData![0]
-            for index in 0..<Int(count) {
-                let t = Double(index) / format.sampleRate
-                let noise = Double.random(in: -1...1) * 0.48 * exp(-t * 270)
-                let upper = 0.3 * sin(t * 2 * .pi * 1250) * exp(-t * 190)
-                let lower = 0.2 * sin(t * 2 * .pi * 360) * exp(-t * 130)
-                samples[index] = Float(noise + upper + lower)
-            }
-            for node in [player, previewPlayer] {
-                engine.attach(node)
-                engine.connect(node, to: engine.mainMixerNode, format: format)
-            }
-            self.engine = engine
-            self.player = player
-            self.previewPlayer = previewPlayer
-            self.buffer = buffer
-        }
-        if let engine, !engine.isRunning { try engine.start() }
-    }
-
-    private func reportFailure(_ error: Error) {
-        self.error = error.localizedDescription
-        stopPreview()
-        stop()
-    }
-
-    private func stopPreview() {
-        if previewPlayer?.isPlaying == true {
-            previewGeneration += 1
-            previewPlayer?.stop()
-            if player?.isPlaying != true { engine?.stop() }
-        }
+        previewPlayer = play(previewPlayer, volume: preferences.volume)
     }
 
     func stop() {
-        player?.stop()
-        if previewPlayer?.isPlaying != true { engine?.stop() }
+        rollPlayer?.stop()
+    }
+
+    private func play(_ existing: AVAudioPlayer?, volume: Double) -> AVAudioPlayer? {
+        do {
+            let player = try existing ?? Self.makePlayer()
+            player.volume = Float(volume)
+            player.currentTime = 0
+            guard startPlayback(player) else {
+                error = L("hud.sound.unavailable")
+                return nil
+            }
+            error = nil
+            return player
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
+    private static func makePlayer() throws -> AVAudioPlayer {
+        guard let sample = NSDataAsset(name: "HUDDrumClick") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        return try AVAudioPlayer(data: sample.data, fileTypeHint: AVFileType.wav.rawValue)
     }
 }

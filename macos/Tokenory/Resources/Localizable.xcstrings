@@ -7187,6 +7187,23 @@
         }
       }
     },
+    "hud.sound.unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t play the roller sound."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂时无法播放滚轮音效。"
+          }
+        }
+      }
+    },
     "hud.volume": {
       "extractionState": "manual",
       "localizations": {

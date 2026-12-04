@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 import XCTest
 @testable import Tokenory
@@ -221,6 +222,70 @@ final class HUDTests: XCTestCase {
         defaults.set(8, forKey: "hud.volume")
         XCTAssertEqual(HUDPreferences(defaults: defaults).volume, 1)
     }
+    func testFailedRollSoundSkipsTicksThenRetriesWithFreshPlayer() throws {
+        let name = "Tokenory-HUD-audio-\(UUID())"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preferences = HUDPreferences(defaults: defaults)
+        preferences.soundEnabled = true
+        var attempts: [AVAudioPlayer] = []
+        let sound = HUDSound { player in
+            attempts.append(player)
+            return attempts.count > 1
+        }
+
+        sound.tick(preferences: preferences, now: 10)
+        XCTAssertNotNil(sound.error)
+        sound.tick(preferences: preferences, now: 10.5)
+        XCTAssertEqual(attempts.count, 1)
+        sound.tick(preferences: preferences, now: 11)
+        XCTAssertNil(sound.error)
+        sound.tick(preferences: preferences, now: 11.01)
+        sound.tick(preferences: preferences, now: 11.05)
+        XCTAssertEqual(attempts.count, 3)
+        guard attempts.count == 3 else { return }
+        XCTAssertFalse(attempts[0] === attempts[1])
+        XCTAssertTrue(attempts[1] === attempts[2])
+        XCTAssertEqual(attempts[1].duration, 0.035, accuracy: 0.001)
+        XCTAssertEqual(attempts[1].numberOfChannels, 1)
+    }
+
+    func testPreviewFailureLeavesRollPlayerUsableAndMuteSkipsBoth() {
+        let name = "Tokenory-HUD-preview-\(UUID())"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preferences = HUDPreferences(defaults: defaults)
+        preferences.soundEnabled = true
+        var attempts: [AVAudioPlayer] = []
+        let sound = HUDSound { player in
+            attempts.append(player)
+            return attempts.count != 2
+        }
+
+        sound.tick(preferences: preferences, now: 10)
+        sound.preview(preferences: preferences)
+        XCTAssertNotNil(sound.error)
+        preferences.volume = 0.6
+        sound.preview(preferences: preferences)
+        XCTAssertNil(sound.error)
+        sound.stop()
+        sound.preview(preferences: preferences)
+        sound.tick(preferences: preferences, now: 11)
+        preferences.soundEnabled = false
+        sound.preview(preferences: preferences)
+        sound.tick(preferences: preferences, now: 12)
+        preferences.soundEnabled = true
+        preferences.volume = 0
+        sound.preview(preferences: preferences)
+        sound.tick(preferences: preferences, now: 13)
+        XCTAssertEqual(attempts.count, 5)
+        guard attempts.count == 5 else { return }
+        XCTAssertFalse(attempts[0] === attempts[1])
+        XCTAssertFalse(attempts[1] === attempts[2])
+        XCTAssertTrue(attempts[2] === attempts[3])
+        XCTAssertTrue(attempts[0] === attempts[4])
+    }
+
     func testPlacementUsesCompactScreenEdgesIncludingOffsetDisplays() {
         let bounds = CGRect(x: -1440, y: 80, width: 1440, height: 790)
         let screen = CGRect(x: -1440, y: 0, width: 1440, height: 900)

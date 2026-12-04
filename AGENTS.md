@@ -17,7 +17,7 @@ Swift 6 + SwiftUI + Rust + SQLite + Sparkle 2.10.1
 - `local-data/design-assets/`：本地设计原型、草图和审阅记录。
 - `local-data/dev-assets/`：本地开发笔记、决策、验收记录和工具配置副本。编译结果存放在忽略的 `.build/` 和 Cargo `target/`。
 - `codex/upstream-sync`：本地分支，跟踪 `upstream/main`。审阅 `cli/tokens-core/` 的增量，测试通过后合入。
-- 原生 HUD：`Views/MechanicalHUDView.swift`、`Services/HUDController.swift`；处理双击、三击、闲置自动隐藏、用量唤醒和屏幕跟随或固定。界面和交互约定见 `DESIGN.md`。
+- 原生 HUD：`Views/MechanicalHUDView.swift`、`Services/HUDController.swift`；处理双击、三击、闲置自动隐藏、用量唤醒和屏幕跟随或固定。滚轮或试听音效播放失败时，后续播放可重试。界面和交互约定见 `DESIGN.md`。
 
 ## 入口和约束
 - `macos/project.yml`：XcodeGen 项目源。不要手改生成的 Xcode 项目。
