@@ -272,6 +272,7 @@ def build():
     shutil.copyfile(SITE / "icons/LICENSE.txt", assets / "Phosphor-LICENSE.txt")
     for name in ("mechanical-digits.ttf", "SairaExtraCondensed-OFL.txt"):
         shutil.copyfile(SITE / "fonts" / name, assets / name)
+    analytics = (SITE / "analytics.html").read_text(encoding="utf-8")
     template = Template((SITE / "page.html").read_text(encoding="utf-8"))
 
     for language, base in LOCALES.items():
@@ -302,6 +303,7 @@ def build():
                 alternate_label=escape(copy["switch"]), content=content,
                 language_icon=ICONS["language"], download_icon=ICONS["download"],
                 download_url=download(latest), download_label=escape(copy["nav_download"]),
+                analytics=analytics if page != "privacy/" else "",
                 stylesheet=asset_urls["style.css"],
                 script=f'<script type="module" src="{asset_urls["demo.js"]}"></script>' if not page else "",
             ), encoding="utf-8")
