@@ -1,5 +1,5 @@
 // [INPUT]: Today-only usage and weighted turn speed, independent of dashboard filters.
-// [OUTPUT]: Today’s scrollable readings retain their opening footprint as data, coverage and errors change.
+// [OUTPUT]: Today’s scrollable readings retain their opening footprint, with consistent sizes for supporting text and actions.
 // [POS]: Menu bar popover; missing speed remains unavailable.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -14,7 +14,11 @@ struct MenuBarView: View {
     @State private var hud = HUDPreferences.shared
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack { Text(L("range.today")).font(.headline); Spacer(); Text("Tokenory").font(.caption).foregroundStyle(.secondary) }
+            HStack {
+                Text(L("range.today")).font(.headline)
+                Spacer()
+                Text("Tokenory").font(.subheadline).foregroundStyle(.secondary)
+            }
             MenuReadingsViewport(report: store.today) {
                 if let report = store.today {
                     MenuBarSummary(summary: report.summary, turns: store.todayTurns, speedError: store.todaySpeedError)
@@ -42,7 +46,7 @@ struct MenuBarView: View {
                     .animation(DashboardMotion.animation(DashboardMotion.state, reduceMotion: reduceMotion), value: store.connected)
                     .animation(DashboardMotion.animation(DashboardMotion.state, reduceMotion: reduceMotion), value: store.scanInProgress)
                 Text(LF("menu.collection_status", store.connected && store.scanInProgress ? L("status.scanning") : store.statusText))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 if store.today != nil {
                     if !store.connected, store.error != nil {
@@ -91,7 +95,9 @@ struct MenuBarView: View {
                 }
                 .buttonStyle(WorkspaceHoverStyle()).accessibilityLabel(L("action.quit"))
             }
-        }.padding(20).frame(width: 400)
+        }
+        .font(.body)
+        .padding(20).frame(width: 400)
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in dayClock += 1 }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in dayClock += 1 }
         .task(id: dayClock) {
@@ -125,7 +131,7 @@ private struct MenuReadingsViewport<Content: View>: View {
     @ViewBuilder let content: Content
     @ScaledMetric(relativeTo: .body) private var summaryHeight = 54.0
     @ScaledMetric(relativeTo: .body) private var toolHeight = 16.0
-    @ScaledMetric(relativeTo: .caption) private var noteHeight = 14.0
+    @ScaledMetric(relativeTo: .subheadline) private var noteHeight = 14.0
     @State private var openingRows: Int
     @State private var openingNotes: Int
 

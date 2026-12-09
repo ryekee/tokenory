@@ -1,5 +1,5 @@
 // [INPUT]: Typed usage summaries and today-only turn statistics.
-// [OUTPUT]: Locale-aware usage formats, source and Fast shares with delayed readouts, menu summary and a sidebar warning button with recoverable details.
+// [OUTPUT]: Locale-aware usage formats, source and Fast shares with delayed readouts, a menu summary with a shared reading size, and a sidebar warning button with recoverable details.
 // [POS]: Shared native usage presentation; speed does not depend on dashboard filters.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import SwiftUI
@@ -60,30 +60,51 @@ struct MenuBarSummary: View {
     let turns: TurnPresentation?
     let speedError: String?
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let tokens = Text(compactTokens(summary.tokens))
+        let cost = Text(usd(summary.knownEstimatedCostUsd))
+        let speed = Text(TurnFormat.number(turns?.averageSpeed))
+        let unit = turns?.averageSpeed == nil ? Text("") : Text(verbatim: " tokens/s").font(.subheadline).foregroundColor(.secondary)
+
+        func readings(size: CGFloat) -> some View {
             HStack(alignment: .top, spacing: 14) {
-                metric(L("usage.tokens"), compactTokens(summary.tokens))
-                metric(L("menubar.cost"), usd(summary.knownEstimatedCostUsd))
-                metric(L("menubar.speed"), (turns?.containsEstimates == true ? "≈ " : "") + TurnFormat.number(turns?.averageSpeed), unit: turns?.averageSpeed == nil ? "" : "tokens/s")
+                metric(L("usage.tokens"), value: tokens)
+                metric(L("menubar.cost"), value: cost)
+                metric(L("menubar.speed"), value: Text("\(speed)\(unit)"))
+            }
+            .font(DisplayNumberFont.font(size: size))
+        }
+
+        return VStack(alignment: .leading, spacing: 12) {
+            ViewThatFits(in: .horizontal) {
+                readings(size: 25)
+                readings(size: 21)
+                readings(size: 18)
+                readings(size: 15)
+                ScrollView(.horizontal) { readings(size: 15) }
+                    .scrollIndicators(.hidden)
             }
             if let partial = summary.partialDays, partial > 0 {
                 Label { Text(LF("usage.partial_days", partial)) } icon: {
                     DesktopLineSymbol(.partialDay, size: 12)
-                }.font(.caption).foregroundStyle(.secondary)
+                }.font(.subheadline).foregroundStyle(.secondary)
             }
             if summary.unpricedTokens > 0 {
                 Label { Text(LF("usage.unpriced", compactTokens(summary.unpricedTokens))) } icon: {
                     DesktopLineSymbol(.unpriced, size: 12)
-                }.font(.caption).foregroundStyle(.secondary)
+                }.font(.subheadline).foregroundStyle(.secondary)
             }
         }.accessibilityElement(children: .contain)
     }
-    private func metric(_ title: String, _ value: String, unit: String = "") -> some View {
+
+    private func metric(_ title: String, value: Text) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.subheadline).foregroundStyle(.secondary)
-            (Text(value).font(DisplayNumberFont.font(size: 25)) + Text(unit.isEmpty ? "" : " " + unit).font(.caption).foregroundColor(.secondary))
-                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-        }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
+            value.monospacedDigit()
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
 // The button lives outside the reading pane. Its popover holds the full diagnostic and recovery actions.
