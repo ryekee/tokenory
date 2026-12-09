@@ -4,10 +4,10 @@ Swift 6 + SwiftUI + Rust + SQLite + Sparkle 2.10.1
 ## 模块地图
 - `macos/Tokenory/`：原生菜单栏和统计窗口。通过 IPC 调用 Rust worker。超时记录在 macOS 统一日志的 `ee.ryek.tokenory / EngineIPC`。后台读取保留可用读数和内部诊断，需要重试或确认的错误卡片使用警告底色和文字按钮。全年活动日历和回合统计在后台整理，记录按账本版本分页并显示归档时区的时分，详情按需加载价格快照。设置按通用、HUD、采集与来源、价格、数据与同步五个分区取数，内容区直接展示设置卡片。统计窗口侧栏常驻，边界可拖动调宽，主窗口与设置共用延伸至顶边的分栏材质，页面筛选悬浮在左上角，总览可按名称查看单台 Mac 或所有设备的合计，明细另设对话筛选，日期和扫描位于右上角。主窗口关闭后隐藏，HUD 的三击动作选为忽略时，第二击直接唤回窗口。总览按所选设备和日期显示九项用量洞察，另在同一网格的「工时」小卡中展示本机累计工时和各工具时长。各小卡等高，切换日期时保留洞察在视口中的位置。首次慢加载沿用总览指标和图表布局。明细翻页的左右箭头及筛选右侧的对话按钮保持原位，速度空图与成图等高。菜单栏弹窗的读数区域可滚动，底部操作位置固定。已有报告的刷新错误和设置错误在侧栏打开。工时按工具、模型、供应商和报告时区预载每日累计量，日期切换复用本地日汇总。支持原位日期检查、固定图表读数及工具下的模型聚合。历史导入由 worker 识别格式，保存与重估在原有卡片内反馈。
 - `macos/TokenoryTests/`：原生状态、展示和协议测试。
-- `cli/tokenory/`：本地账本、采集、导入、计价和 IPC。SQLite 实时监听跳过共享内存通知，手动扫描可在增量采集结束后执行。子代理查询在 `src/codex_subagents`、`src/antigravity_subagents.rs` 和 `src/claude_subagents.rs`；data 保存离线全量目录。
+- `cli/tokenory/`：本地账本、采集、导入、计价和 IPC。全量扫描在写入成功后复用未变化的来源，关联来源共同去重。SQLite 实时监听跳过共享内存通知，手动扫描可在增量采集结束后执行。子代理查询在 `src/codex_subagents`、`src/antigravity_subagents.rs` 和 `src/claude_subagents.rs`；data 保存离线全量目录。
 - 手机洞察同步：设备快照按北京时间和工具传输已完成回合的 Agent 工时，也传输按历史费率计算的缓存净节省及已计价的缓存 token 数。旧版快照可省略这些字段。
 - 多 Mac 同步：`cli/tokenory/src/device_snapshot.rs` 导出有效账本的用量及子代理汇总。原生代码位于 `macos/Tokenory/`，其中 `Models/DeviceUsageSnapshot.swift` 按设备计算总览与活动图，`Services/DeviceCloudSync.swift` 管理私有库的设备授权、快照替换和撤回，`Stores/DeviceSyncStore.swift` 对接本机 worker、云端和界面。
-- `cli/tokens-core/`：上游日志解析及价格数据适配。Codex 补计上下文压缩用量，采集 `.jsonl.zst` 历史归档并与文本副本去重。Pi 按日志条目及时间区分独立请求。Devin CLI 按会话内请求去重，Antigravity App、Insiders 与 CLI 直读本地 SQLite 并与旧缓存去重。Copilot 合并 SDK 日志与既有来源，Hermes 按助手消息时间分配累计用量，TRAE CLI 直接读取独立的本机日志。
+- `cli/tokens-core/`：上游日志解析及价格数据适配。Codex 补计上下文压缩用量，采集 `.jsonl.zst` 历史归档并与文本副本去重。Pi 按日志条目及时间区分独立请求。Devin CLI 按会话内请求去重并标出已覆盖的 Desktop 事件，Antigravity App、Insiders 与 CLI 直读本地 SQLite 并与旧缓存去重。Copilot 合并 SDK 日志与既有来源，Hermes 按助手消息时间分配累计用量，TRAE CLI 直接读取独立的本机日志。
 - `assets/line/`：菜单栏弹窗和 Liquid Glass 工具栏使用 Kubai 单色轮廓图标，模板跟随控件前景色。
 - `assets/duotone/`：与移动端共用图形的 Kubai 双色功能图标，由 `script/generate_duotone_icons.mjs` 生成桌面主题的明暗素材。
 - `assets/brand/`：产品图标和原生品牌资源的生成源；providers 为生成的全量供应商品牌源。

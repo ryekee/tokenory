@@ -347,7 +347,7 @@ fn is_kiro_chat_path(path: &Path) -> bool {
 /// Kiro source format has one. IDE sessions use `messages.jsonl`; CLI session
 /// headers use the same stem with a `.jsonl` extension. Global-storage and
 /// `.chat` snapshots are self-contained.
-pub(crate) fn kiro_related_messages_path(path: &Path) -> Option<PathBuf> {
+pub fn kiro_related_messages_path(path: &Path) -> Option<PathBuf> {
     if is_kiro_ide_session_path(path) {
         return Some(path.with_file_name("messages.jsonl"));
     }

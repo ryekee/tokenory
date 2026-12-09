@@ -60,15 +60,25 @@ impl Filter {
         Ok(())
     }
 
-    // Bound date columns directly so SQLite can seek the date/client index.
-    // Timestamp selection has its own archive-day fallback and must retain the original predicate.
+    // Bound date or timestamp columns directly so SQLite can use B-tree indexes.
+    // When a timestamp window is active, split the CASE predicate into an equivalent
+    // MULTI-INDEX OR over `usage_timestamp_ms` and `usage_day_fallback`, preserving
+    // exact timestamp-first semantics even when archive `date` differs from request day.
     fn indexed_where(&self) -> String {
-        let mut sql = WHERE_SQL.to_owned();
         if self.timestamp_from_ms.is_none() {
+            let mut sql = WHERE_SQL.to_owned();
             if self.from.is_some() { sql.push_str(" AND date >= ?1"); }
             if self.to.is_some() { sql.push_str(" AND date <= ?2"); }
+            return sql;
         }
-        sql
+        let mut fallback = String::from(
+            "(json_extract(body,'$.timestampMs') IS NULL OR json_extract(body,'$.metadata.granularity')='day')",
+        );
+        if self.from.is_some() { fallback.push_str(" AND date>=?1"); }
+        if self.to.is_some() { fallback.push_str(" AND date<=?2"); }
+        format!(
+            " WHERE ((json_extract(body,'$.timestampMs') IS NOT NULL AND json_extract(body,'$.timestampMs')>=?7 AND json_extract(body,'$.timestampMs')<?8 AND coalesce(json_extract(body,'$.metadata.granularity')!='day',1)) OR ({fallback})) AND (?3 IS NULL OR client=?3) AND (?4 IS NULL OR provider=?4) AND (?5 IS NULL OR model=?5) AND (?6 IS NULL OR source=?6) AND (?9 IS NULL OR client=?9 AND json_extract(body, '$.sessionId')=?10)"
+        )
     }
 
     pub(crate) fn sql_parameters(&self) -> [&dyn ToSql; 10] {

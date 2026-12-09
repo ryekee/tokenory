@@ -4,6 +4,15 @@ import SwiftUI
 import XCTest
 @testable import Tokenory
 
+private final class HUDClickCompletion: NSObject, AVAudioPlayerDelegate {
+    let finished = XCTestExpectation(description: "The preview finished playing")
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        XCTAssertTrue(flag)
+        finished.fulfill()
+    }
+}
+
 @MainActor
 final class HUDTests: XCTestCase {
     private func reading(_ tokens: Int64, day: String = "2026-11-16", metric: HUDMetric = .tokens,
@@ -654,4 +663,75 @@ final class HUDTests: XCTestCase {
         XCTAssertNotEqual(animator.positions.map { Int($0) % 10 }, [0, 0, 0, 2, 5, 0])
     }
 
+    func testPreviewPlaysToCompletionAndMuteStopsTheNextClick() async throws {
+        let name = "Tokenory-HUD-click-\(UUID())"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preferences = HUDPreferences(defaults: defaults)
+        preferences.soundEnabled = true
+        let completion = HUDClickCompletion()
+        var preview: AVAudioPlayer?
+        let sound = HUDSound { player in
+            player.volume = 0
+            player.delegate = completion
+            preview = player
+            return player.play()
+        }
+
+        sound.preview(preferences: preferences)
+        let player = try XCTUnwrap(preview)
+        XCTAssertNil(sound.error)
+        await fulfillment(of: [completion.finished], timeout: 3)
+        XCTAssertFalse(player.isPlaying)
+
+        preview = nil
+        sound.preview(preferences: preferences)
+        XCTAssertTrue(preview === player)
+        XCTAssertNil(sound.error)
+        preferences.volume = 0
+        sound.update(preferences: preferences)
+        XCTAssertFalse(player.isPlaying)
+    }
+
+    func testHiddenDockExpiresIconsOnceAndKeepsIdleTicksCheap() {
+        let prefs = HUDDisplayMetrics.DockPreferencesSnapshot(tileSize: 48, autohide: true, orientation: .bottom)
+        var cache = HUDDisplayMetrics.DockCache()
+        cache.icons = (12, 0)
+        cache.preferences = (prefs, 10)
+        cache.expire(at: 14.99)
+        XCTAssertEqual(cache.version, 0)
+        XCTAssertEqual(cache.icons?.count, 12)
+
+        cache.expire(at: 15)
+        XCTAssertEqual(cache.version, 1)
+        XCTAssertNil(cache.icons)
+        XCTAssertNotNil(cache.preferences)
+
+        // With the Dock hidden, only the preferences need to be read again.
+        var refreshes: [TimeInterval] = []
+        for tick in 1...120 {
+            let now = 15 + Double(tick) / 4
+            let previous = cache.version
+            cache.expire(at: now)
+            if previous != cache.version {
+                refreshes.append(now)
+                cache.preferences = (prefs, now)
+            }
+        }
+        XCTAssertEqual(refreshes, [20, 30, 40])
+        XCTAssertNil(cache.icons)
+    }
+
+    func testVisibleDockCanRefreshItsIconCountRepeatedly() {
+        var cache = HUDDisplayMetrics.DockCache()
+        cache.icons = (12, 0)
+        cache.expire(at: 15)
+        XCTAssertNil(cache.icons)
+        cache.icons = (14, 15)
+        cache.expire(at: 29)
+        XCTAssertEqual(cache.icons?.count, 14)
+        cache.expire(at: 30)
+        XCTAssertNil(cache.icons)
+        XCTAssertEqual(cache.version, 2)
+    }
 }

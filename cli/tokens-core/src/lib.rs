@@ -27,7 +27,7 @@ pub mod wiki;
 pub use aggregator::*;
 pub use bucket_tz::BucketTimezone;
 pub use clients::{ClientCounts, ClientDef, ClientId, PathRoot};
-pub use message_cache::parser_generation;
+pub use message_cache::{claude_cache_paths, parser_generation};
 pub use model_alias::ModelAliasMap;
 pub use parser::*;
 pub use scanner::*;
@@ -829,6 +829,15 @@ trait MessageSink {
     fn accept(&mut self, message: UnifiedMessage);
     fn source_error(&mut self, _client: ClientId, _error: String) {}
     fn incomplete_copilot_sdk_session(&mut self, _session_id: String) {}
+    fn covered_devin_desktop(&mut self, _path: &Path, _message: &UnifiedMessage) {}
+}
+
+/// An exact Desktop event superseded by nonzero CLI usage in this scan.
+/// Before CLI metadata was available, the ledger may have used the file stem.
+pub struct DevinDesktopOverlap {
+    pub session_id: String,
+    pub file_session_id: String,
+    pub event: String,
 }
 
 /// Parsing diagnostics let the ledger retain the previous snapshot of a failed source.
@@ -839,6 +848,7 @@ pub struct ScannedMessages {
     /// A rotated SDK journal lacks its original start. Keep earlier ledger rows
     /// for this session while accepting increments from the remaining journal.
     pub incomplete_copilot_sdk_sessions: HashSet<String>,
+    pub covered_devin_desktop: Vec<DevinDesktopOverlap>,
 }
 
 impl MessageSink for ScannedMessages {
@@ -852,6 +862,16 @@ impl MessageSink for ScannedMessages {
 
     fn incomplete_copilot_sdk_session(&mut self, session_id: String) {
         self.incomplete_copilot_sdk_sessions.insert(session_id);
+    }
+
+    fn covered_devin_desktop(&mut self, path: &Path, message: &UnifiedMessage) {
+        if let Some(event) = &message.dedup_key {
+            self.covered_devin_desktop.push(DevinDesktopOverlap {
+                session_id: message.session_id.clone(),
+                file_session_id: sessions::devin::session_id_from_ndjson_path(path),
+                event: event.clone(),
+            });
+        }
     }
 }
 
@@ -3535,13 +3555,18 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 )
             })
             .collect();
-        for outcome in devin_desktop_outcomes {
-            all_messages.extend(
-                outcome
-                    .messages
-                    .into_iter()
-                    .filter(|message| !devin_cli_session_ids.contains(&message.session_id)),
-            );
+        for (path, outcome) in scan_result
+            .get(ClientId::DevinDesktop)
+            .iter()
+            .zip(devin_desktop_outcomes)
+        {
+            for message in outcome.messages {
+                if devin_cli_session_ids.contains(&message.session_id) {
+                    sink.covered_devin_desktop(path, &message);
+                } else {
+                    all_messages.push(message);
+                }
+            }
             if let Some(entry) = outcome.cache_entry {
                 source_cache.insert(entry);
             }

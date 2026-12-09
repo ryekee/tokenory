@@ -13,6 +13,7 @@ use std::{
 pub struct Database {
     pub(crate) overview_rollup_revision: Option<i64>,
     pub(crate) daily_insights: Option<crate::queries::DailyInsightCache>,
+    pub(crate) persisted_records: Option<crate::collector::PersistedRecordCache>,
     pub connection: Connection,
     pub directory: PathBuf,
 }
@@ -37,6 +38,7 @@ impl Database {
         let mut db = Self {
             daily_insights: None,
             overview_rollup_revision: None,
+            persisted_records: None,
             connection,
             directory: directory.to_owned(),
         };
@@ -204,6 +206,7 @@ impl Database {
             "UPDATE meta SET value=?1 WHERE key='revision'",
             [restored_revision],
         )?;
+        self.persisted_records = None;
         Ok(())
     }
     pub fn backup_before(&self, action: &str) -> Result<PathBuf> {
@@ -285,8 +288,25 @@ pub fn prune_previews(connection: &Connection) -> Result<()> {
 
 // Subagent queries select local rows for one tool, sometimes across all dates
 // to find the first observed request. The date-first index cannot serve this lookup.
+// Session-snapshot reconciliation, timestamp windows, and turn windows also need
+// targeted indexes so live incremental scans never full-scan historical JSON bodies.
 fn index_tool_usage(connection: &Connection) -> Result<()> {
-    connection.execute_batch("CREATE INDEX IF NOT EXISTS usage_tool_source_date ON usage_records(client,source,date)")?;
+    connection.execute_batch(
+        "CREATE INDEX IF NOT EXISTS usage_tool_source_date ON usage_records(client,source,date);
+         CREATE INDEX IF NOT EXISTS usage_local_session_snapshots
+           ON usage_records(client, json_extract(body, '$.sessionId'))
+           WHERE source = 'local' AND batch_id = ''
+             AND json_extract(body, '$.metadata.collectionMode') = 'sessionSnapshot';
+         CREATE INDEX IF NOT EXISTS usage_timestamp_ms
+           ON usage_records(json_extract(body, '$.timestampMs'))
+           WHERE json_extract(body, '$.timestampMs') IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS usage_day_fallback
+           ON usage_records(date)
+           WHERE json_extract(body, '$.timestampMs') IS NULL
+              OR json_extract(body, '$.metadata.granularity') = 'day';
+         CREATE INDEX IF NOT EXISTS codex_turns_start_ms
+           ON codex_turns(json_extract(body, '$.startMs'));",
+    )?;
     Ok(())
 }
 

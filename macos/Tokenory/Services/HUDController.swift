@@ -1,4 +1,4 @@
-// [INPUT]: HUD preferences, shared usage store, live display/Dock metrics, and drag gestures.
+// [INPUT]: HUD preferences, shared usage store, display metrics, Dock cache version and drag gestures.
 // [OUTPUT]: Nonactivating panel with edge docking, Dock/menu-bar avoidance, and a pin captured when pointer following stops.
 // [POS]: Main-run-loop panel and motion owner; a HUD never changes the app's Dock activation policy.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -30,6 +30,16 @@ final class HUDController {
     private struct DragSample {
         let point: CGPoint
         let time: TimeInterval
+    }
+
+    private struct EnvironmentTickState: Equatable {
+        let pointer: CGPoint
+        let screenCount: Int
+        let screenFrame: CGRect
+        let visibleFrame: CGRect
+        let anchor: HUDDockAnchor
+        let followPointer: Bool
+        let dockCacheVersion: UInt64
     }
 
     static let shared = HUDController()
@@ -74,6 +84,9 @@ final class HUDController {
     private var switchingTargetScreen: NSScreen?
     private var dockWasRevealed = false
     private var menuWasRevealed = false
+    private var lastEnvironmentTick: EnvironmentTickState?
+    private var lastDockAutoHidden = false
+    private var lastMenuBarAutoHidden = false
 
     init(preferences: HUDPreferences = .shared, store: UsageStore = .shared,
          idleTimeout: Duration = .seconds(30), openStatistics: (() -> Void)? = nil,
@@ -503,6 +516,7 @@ final class HUDController {
     }
 
     private func handleScreenParametersChanged() {
+        lastEnvironmentTick = nil
         guard visibility == .visible, let panel, panel.isVisible, !isHiding else { return }
         if case .dragging = motionMode { return }
         if isSwitchingScreen { return }
@@ -512,11 +526,12 @@ final class HUDController {
 
     private func startMonitoringEnvironment() {
         monitorTask?.cancel()
+        lastEnvironmentTick = nil
         monitorTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
                 let fastPoll = self.evaluateEnvironmentTick()
-                let interval: Duration = fastPoll ? .milliseconds(80) : .milliseconds(220)
+                let interval: Duration = fastPoll ? .milliseconds(80) : .milliseconds(250)
                 do { try await Task.sleep(for: interval) } catch { return }
             }
         }
@@ -530,6 +545,21 @@ final class HUDController {
 
         let pointer = NSEvent.mouseLocation
         let screens = NSScreen.screens
+        let dockCacheVersion = HUDDisplayMetrics.dockCacheVersion
+
+        if !dockWasRevealed, !menuWasRevealed, pendingSwitchDisplayID == nil, !isSwitchingScreen,
+           let screen = currentOrTargetScreen(),
+           let previous = lastEnvironmentTick {
+            let staticUnchanged = previous.screenCount == screens.count
+                && previous.screenFrame == screen.frame
+                && previous.visibleFrame == screen.visibleFrame
+                && previous.anchor == preferences.anchor
+                && previous.followPointer == preferences.followPointer
+                && previous.dockCacheVersion == dockCacheVersion
+            if staticUnchanged && (previous.pointer == pointer || (!preferences.followPointer && !lastDockAutoHidden && !lastMenuBarAutoHidden)) {
+                return false
+            }
+        }
 
         // 1. Pointer-following screen switch (with 120ms hysteresis).
         if preferences.followPointer,
@@ -582,6 +612,17 @@ final class HUDController {
         )
         dockWasRevealed = metrics.dockAutoHidden && metrics.dockRect != nil
         menuWasRevealed = metrics.menuBarAutoHidden && metrics.menuBarHeight > 0
+        lastDockAutoHidden = metrics.dockAutoHidden
+        lastMenuBarAutoHidden = metrics.menuBarAutoHidden
+        lastEnvironmentTick = EnvironmentTickState(
+            pointer: pointer,
+            screenCount: screens.count,
+            screenFrame: screen.frame,
+            visibleFrame: screen.visibleFrame,
+            anchor: preferences.anchor,
+            followPointer: preferences.followPointer,
+            dockCacheVersion: dockCacheVersion
+        )
         let desired = HUDLayoutSolver.origin(for: preferences.anchor, in: metrics, size: panel.frame.size)
         let currentTarget: CGPoint = if case .spring(let target, _, _, _) = motionMode {
             target

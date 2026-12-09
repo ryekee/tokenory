@@ -415,11 +415,15 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
         })
         .ok();
     let mut active_files = crate::codex_watch::ActiveFiles::new(&config);
-    let mut active_poll = tokio::time::interval(Duration::from_millis(500));
+    const ACTIVE_POLL_INTERVAL: Duration = Duration::from_millis(1000);
+    const LIVE_DEBOUNCE: Duration = Duration::from_millis(250);
+    const LIVE_MIN_GAP: Duration = Duration::from_millis(1500);
+    let mut active_poll = tokio::time::interval(ACTIVE_POLL_INTERVAL);
     active_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut live_paths = std::collections::HashSet::new();
     let mut live_rescan = false;
     let mut live_due: Option<Instant> = None;
+    let mut last_live_scan: Option<Instant> = None;
     let mut scan_is_live = false;
     let mut manual_scan_pending = false;
     let mut overview_refresh_pending = false;
@@ -508,8 +512,21 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
           if !was_live { next_scan=Instant::now()+Duration::from_secs(config.interval_seconds); }
 
           let before_collection = revision(&db.connection)?;
-          let result=match result {Ok((c,b))=>{active_files.track(c.recent_files());cache=Some(c);b.and_then(|b|collector::persist(db,b))},Err(e)=>Err(e.into())};
+          let result=match result {
+              Ok((mut c, b)) => {
+                  active_files.track(c.recent_files());
+                  let persisted = b.and_then(|b| collector::persist_with_cache(db, b, &mut c));
+                  cache = Some(c);
+                  persisted
+              },
+              Err(e) => Err(e.into()),
+          };
           if was_live {
+              let completed_at = Instant::now();
+              last_live_scan = Some(completed_at);
+              if let Some(due) = live_due {
+                  live_due = Some(due.max(completed_at + LIVE_MIN_GAP));
+              }
               match result {
                   Ok(r) => {
                       overview_refresh_pending |= r.revision != before_collection;
@@ -545,7 +562,10 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
              let changed = active_files.changed();
              if !changed.is_empty() {
                  live_paths.extend(changed);
-                 if live_due.is_none() { live_due = Some(Instant::now()); }
+                 if live_due.is_none() {
+                     let now = Instant::now();
+                     live_due = Some(last_live_scan.map_or(now, |last| (last + LIVE_MIN_GAP).max(now)));
+                 }
              }
          },
          change=async { match &mut watcher { Some((_, rx)) => rx.recv().await, None => std::future::pending().await } }=>{
@@ -559,7 +579,11 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
                  }
                  None => { watcher = None; }
              }
-             if live_due.is_none() { live_due = Some(Instant::now()+Duration::from_millis(250)); }
+             if live_due.is_none() {
+                 let now = Instant::now();
+                 let debounced = now + LIVE_DEBOUNCE;
+                 live_due = Some(last_live_scan.map_or(debounced, |last| (last + LIVE_MIN_GAP).max(debounced)));
+             }
          },
          _=async { match live_due { Some(due) => tokio::time::sleep_until(due).await, None => std::future::pending().await } },if scan.is_none()=>{
              let paths = if live_rescan { None } else { Some(live_paths.drain().collect()) };

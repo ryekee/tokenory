@@ -1,6 +1,6 @@
 // [INPUT]: 读取各客户端日志和当前价格快照。
 // [OUTPUT]: 全量或变更 Codex/Antigravity 文件增量采集，生成规范化用量、完成回合、Codex 代理活动、Claude 子代理归因与诊断。
-// [POS]: 采集与账本边界；更新 Antigravity、Devin、Hermes 和 Pi 历史记录时保留已有计价依据。
+// [POS]: 采集与账本边界；同轮解析关联来源，按已确认的事件消除 Devin 重复项，并在写入成功后缓存输入。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     clients::{source_paths, CLIENTS},
@@ -13,13 +13,45 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::File,
+    hash::{Hash, Hasher},
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     time::{Instant, SystemTime},
 };
 mod hermes;
+mod scan_cache;
+use scan_cache::CachedClientScan;
+
+#[derive(Default)]
+pub(crate) struct PersistedRecordCache {
+    revision: i64,
+    snapshot_id: Option<String>,
+    fingerprints: HashMap<String, u64>,
+}
+
+fn record_fingerprint(record: &UsageRecord) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    record.key.hash(&mut hasher);
+    record.date.hash(&mut hasher);
+    record.client.hash(&mut hasher);
+    record.provider.hash(&mut hasher);
+    record.model.hash(&mut hasher);
+    record.tokens.input.hash(&mut hasher);
+    record.tokens.output.hash(&mut hasher);
+    record.tokens.cache_read.hash(&mut hasher);
+    record.tokens.cache_write.hash(&mut hasher);
+    record.tokens.reasoning.hash(&mut hasher);
+    record.source_cost_usd.map(f64::to_bits).hash(&mut hasher);
+    record.requests.hash(&mut hasher);
+    record.timestamp_ms.hash(&mut hasher);
+    record.session_id.hash(&mut hasher);
+    if let Ok(meta) = serde_json::to_string(&record.metadata) {
+        meta.hash(&mut hasher);
+    }
+    hasher.finish()
+}
 
 #[derive(Default)]
 pub struct DiagnosticCache {
@@ -28,6 +60,10 @@ pub struct DiagnosticCache {
     turns: crate::codex_turns::Cache,
     codex_activity: crate::codex_subagents::Cache,
     other_turns: crate::turn_analytics::Cache,
+    full_scan_home: PathBuf,
+    full_scan_timezone: Option<String>,
+    full_scan_extra_paths: BTreeMap<String, Vec<PathBuf>>,
+    full_scan_clients: HashMap<tokens_core::ClientId, CachedClientScan>,
 }
 impl DiagnosticCache {
     pub fn recent_files(&self) -> Vec<PathBuf> {
@@ -77,11 +113,14 @@ pub struct ScanBatch {
     prior_keys: HashMap<String, String>,
     pi_legacy_keys: HashMap<String, String>,
     incomplete_copilot_sdk_sessions: HashSet<String>,
+    covered_devin_keys: HashSet<String>,
     pub codex_turns: Vec<crate::codex_turns::CodexTurn>,
     codex_activity: Vec<crate::codex_subagents::ThreadActivity>,
     antigravity_spawns: Vec<crate::antigravity_subagents::ClientSpawn>,
     pub invalidated_turn_ids: Vec<String>,
     pub timezone: String,
+    pub is_live: bool,
+    pending_client_scans: Vec<(tokens_core::ClientId, CachedClientScan)>,
     pub result: ScanResult,
 }
 fn diagnose(
@@ -355,8 +394,58 @@ async fn collect(
             &options.scanner_settings,
         )
     };
-    let scan = discover();
-    let mut sources: Vec<_> = selected
+    let mut scan = discover();
+    let is_live = live_scan.is_some();
+    let scan_cache::Plan {
+        active: active_selected,
+        skipped: mut skipped_statuses,
+        before: mut before_stamps,
+    } = scan_cache::plan(config, &mut scan, selected, cache, is_live);
+    let skipped_unchanged = skipped_statuses.values().map(|s| s.records).sum();
+    if active_selected.is_empty() {
+        let sources: Vec<SourceStatus> = selected
+            .iter()
+            .filter_map(|c| skipped_statuses.remove(c))
+            .collect();
+        return Ok(ScanBatch {
+            records: Vec::new(),
+            prior_keys: HashMap::new(),
+            pi_legacy_keys: HashMap::new(),
+            incomplete_copilot_sdk_sessions: HashSet::new(),
+            covered_devin_keys: HashSet::new(),
+            codex_turns: Vec::new(),
+            codex_activity: Vec::new(),
+            antigravity_spawns: crate::antigravity_subagents::collect_spawns(
+                &config.home_dir,
+                selected,
+            ),
+            invalidated_turn_ids: Vec::new(),
+            timezone: config.timezone.clone(),
+            is_live,
+            pending_client_scans: Vec::new(),
+            result: ScanResult {
+                started_at,
+                duration_ms: start.elapsed().as_millis() as u64,
+                changed: 0,
+                added: 0,
+                updated: 0,
+                unchanged: skipped_unchanged,
+                removed: 0,
+                rejected: Some(0),
+                revision: 0,
+                sources,
+            },
+        });
+    }
+    let active_clients: Vec<String> = active_selected
+        .iter()
+        .map(|c| c.as_str().to_string())
+        .collect();
+    let active_options = tokens_core::LocalParseOptions {
+        clients: Some(active_clients.clone()),
+        ..options.clone()
+    };
+    let mut sources: Vec<_> = active_selected
         .iter()
         .map(|c| diagnose(config, *c, &source_paths(&scan, *c), cache))
         .collect();
@@ -364,25 +453,27 @@ async fn collect(
     let mut codex_activity = Vec::new();
     let mut invalidated_turn_ids = Vec::new();
     let mut analytics_errors = Vec::new();
-    for path in source_paths(&scan, tokens_core::ClientId::Codex) {
-        match cache.codex_activity.read(&path) {
-            Ok(Some(activity)) => codex_activity.push(activity),
-            Ok(None) => {}
-            Err(e) => analytics_errors.push((
-                "codex",
-                format!("{}: subagent activity: {e}", path.display()),
-            )),
-        }
-        match cache.turns.read(&path) {
-            Ok(turns) => codex_turns.extend(turns),
-            Err(e) => {
-                analytics_errors.push(("codex", format!("{}: turn analytics: {e}", path.display())))
+    if active_selected.contains(&tokens_core::ClientId::Codex) {
+        for path in source_paths(&scan, tokens_core::ClientId::Codex) {
+            match cache.codex_activity.read(&path) {
+                Ok(Some(activity)) => codex_activity.push(activity),
+                Ok(None) => {}
+                Err(e) => analytics_errors.push((
+                    "codex",
+                    format!("{}: subagent activity: {e}", path.display()),
+                )),
+            }
+            match cache.turns.read(&path) {
+                Ok(turns) => codex_turns.extend(turns),
+                Err(e) => {
+                    analytics_errors.push(("codex", format!("{}: turn analytics: {e}", path.display())))
+                }
             }
         }
     }
     let mut open_code_sqlite_ids = HashSet::new();
     for &client in crate::turn_analytics::COLLECTED_CLIENTS {
-        if !selected.contains(&client) {
+        if !active_selected.contains(&client) {
             continue;
         }
         for path in source_paths(&scan, client) {
@@ -410,7 +501,7 @@ async fn collect(
         }
     }
     let open_code_legacy = scan.get(tokens_core::ClientId::OpenCode);
-    if !open_code_legacy.is_empty() {
+    if active_selected.contains(&tokens_core::ClientId::OpenCode) && !open_code_legacy.is_empty() {
         match crate::turn_analytics::parse_opencode_legacy(open_code_legacy) {
             Ok(outcome) => {
                 codex_turns.extend(
@@ -433,11 +524,12 @@ async fn collect(
     let mut prior_keys = HashMap::new();
     let mut pi_legacy_keys = HashMap::new();
     let incomplete_copilot_sdk_sessions;
+    let mut covered_devin_keys = HashSet::new();
     {
         let parsed = tokens_core::parse_scanned_files(
-            options.clone(),
+            active_options,
             scan,
-            clients.clone(),
+            active_clients,
             cache.persistent,
         )
         .map_err(|e| anyhow!(e))?;
@@ -510,16 +602,11 @@ async fn collect(
                         ("antigravity", Some(response)) => antigravity_response_key(response),
                         // Forks can replay a request under a different session ID.
                         ("pi", Some(request)) => request.to_owned(),
-                        _ => {
-                            let identity = match event {
-                                Some(key) => json!(["event", key]),
-                                None => json!(["position", index]),
-                            };
-                            format!(
-                                "snapshot:{}",
-                                serde_json::to_string(&(&m.client, &m.session_id, identity))?
-                            )
-                        }
+                        (_, Some(key)) => snapshot_event_key(&m.client, &m.session_id, key)?,
+                        (_, None) => format!(
+                            "snapshot:{}",
+                            serde_json::to_string(&(&m.client, &m.session_id, json!(["position", index])))?
+                        ),
                     }
                 } else {
                     let identity = m
@@ -603,12 +690,8 @@ async fn collect(
                     pi_legacy_keys.insert(r.key.clone(), legacy.unwrap_or(current).to_owned());
                 }
                 if let Some((_, row_key)) = &devin_keys {
-                    let legacy_key = serde_json::to_string(&(
-                        &m.client,
-                        &m.session_id,
-                        ["event", row_key.as_str()],
-                    ))?;
-                    prior_keys.insert(r.key.clone(), format!("snapshot:{legacy_key}"));
+                    let legacy_key = snapshot_event_key(&m.client, &m.session_id, row_key)?;
+                    prior_keys.insert(r.key.clone(), legacy_key);
                 }
                 Ok(r)
             })();
@@ -631,11 +714,19 @@ async fn collect(
         // Logs can change while the parser is working. Recheck changed files
         // before accepting a cumulative source snapshot.
         let after_scan = discover();
-        for (source, client) in sources.iter_mut().zip(selected) {
-            let after = diagnose(config, *client, &source_paths(&after_scan, *client), cache);
+        for (source, client) in sources.iter_mut().zip(&active_selected) {
+            let after_paths = source_paths(&after_scan, *client);
+            let after = diagnose(config, *client, &after_paths, cache);
             if after.status == "partial" {
                 source.status = after.status;
                 source.errors.extend(after.errors);
+            } else if cache.persistent && !is_live {
+                if let Some(before) = before_stamps.get(client) {
+                    let after = scan_cache::inputs(config, &after_scan, *client, &after_paths, Some(before));
+                    if after.as_ref() != Some(before) {
+                        before_stamps.remove(client);
+                    }
+                }
             }
         }
         // A damaged cumulative log can change later deltas. Preserve that source's
@@ -645,6 +736,26 @@ async fn collect(
                 .iter()
                 .any(|s| s.client == r.client && s.status == "ok")
         });
+        // Only withdraw exact local Desktop events observed in this pass, and
+        // only when the authoritative CLI usage survived validation. A missing
+        // Desktop file or a partial source cannot retire historical usage.
+        if !parsed.covered_devin_desktop.is_empty()
+            && sources.iter().any(|s| s.client == "devin-desktop" && s.status == "ok")
+        {
+            let cli_sessions: HashSet<_> = records.iter()
+                .filter(|r| r.client == "devin-cli")
+                .filter_map(|r| r.session_id.as_deref())
+                .collect();
+            for overlap in parsed.covered_devin_desktop {
+                if cli_sessions.contains(overlap.session_id.as_str()) {
+                    for session in [overlap.session_id, overlap.file_session_id] {
+                        covered_devin_keys.insert(snapshot_event_key(
+                            "devin-desktop", &session, &overlap.event,
+                        )?);
+                    }
+                }
+            }
+        }
     }
     // Analytics has a narrower schema contract than usage collection. Report
     // its errors after deciding which usage snapshots are safe to reconcile.
@@ -661,23 +772,49 @@ async fn collect(
         source.errors.sort();
         source.errors.dedup();
     }
+    let pending_client_scans = active_selected.iter().zip(&sources)
+        .filter(|(_, source)| source.errors.is_empty())
+        .filter_map(|(client, source)| {
+            let files = before_stamps.remove(client)?;
+            Some((*client, CachedClientScan { files, status: source.clone() }))
+        })
+        .collect();
+    let mut active_status_map: HashMap<tokens_core::ClientId, SourceStatus> = active_selected
+        .iter()
+        .copied()
+        .zip(sources)
+        .collect();
+    let sources: Vec<SourceStatus> = selected
+        .iter()
+        .filter_map(|c| {
+            active_status_map
+                .remove(c)
+                .or_else(|| skipped_statuses.remove(c))
+        })
+        .collect();
     Ok(ScanBatch {
         records,
         prior_keys,
         pi_legacy_keys,
         incomplete_copilot_sdk_sessions,
+        covered_devin_keys,
         codex_turns,
         codex_activity,
-        antigravity_spawns: crate::antigravity_subagents::collect_spawns(&config.home_dir, selected),
+        antigravity_spawns: crate::antigravity_subagents::collect_spawns(
+            &config.home_dir,
+            selected,
+        ),
         invalidated_turn_ids,
         timezone: config.timezone.clone(),
+        is_live,
+        pending_client_scans,
         result: ScanResult {
             started_at,
             duration_ms: start.elapsed().as_millis() as u64,
             changed: 0,
             added: 0,
             updated: 0,
-            unchanged: 0,
+            unchanged: skipped_unchanged,
             removed: 0,
             rejected: if sources.iter().any(|s| s.status == "partial") {
                 None
@@ -689,6 +826,11 @@ async fn collect(
         },
     })
 }
+fn snapshot_event_key(client: &str, session: &str, event: &str) -> Result<String> {
+    let key = serde_json::to_string(&(client, session, ["event", event]))?;
+    Ok(format!("snapshot:{key}"))
+}
+
 fn antigravity_response_key(response: &str) -> String {
     format!("antigravity:response:{response}")
 }
@@ -712,9 +854,35 @@ fn pi_legacy_event(key: &str) -> Option<String> {
     (client == "pi" && kind == "event").then_some(event)
 }
 
+pub fn persist_with_cache(
+    db: &mut Database,
+    mut batch: ScanBatch,
+    cache: &mut DiagnosticCache,
+) -> Result<ScanResult> {
+    let pending = std::mem::take(&mut batch.pending_client_scans);
+    let result = persist(db, batch)?;
+    cache.full_scan_clients.extend(pending);
+    Ok(result)
+}
+
 pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
     let snapshot = crate::pricing::active_snapshot(&db.connection)?;
+    let snapshot_id = snapshot.as_ref().map(|(id, _)| id.clone());
+    let mut persisted_cache = db.persisted_records.take();
     let tx = db.connection.transaction()?;
+    let current_rev = crate::db::revision(&tx)?;
+    let cache_valid = persisted_cache
+        .as_ref()
+        .is_some_and(|c| c.revision == current_rev && c.snapshot_id == snapshot_id);
+    let mut record_cache = if cache_valid {
+        persisted_cache.take().unwrap()
+    } else {
+        PersistedRecordCache {
+            revision: current_rev,
+            snapshot_id,
+            fingerprints: HashMap::new(),
+        }
+    };
     hermes::reconcile(&tx, &mut batch.records)?;
     let sessions: HashSet<_> = batch
         .records
@@ -739,22 +907,18 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
     let mut saved_copilot_sessions_from_other_sources = HashSet::new();
     // Only replace sessions successfully read in this scan. Missing files and
     // failed sources keep their saved history, as do every imported batch.
-    let obsolete = {
-        let mut stmt = tx.prepare(
-            "SELECT item_key, client, json_extract(body, '$.sessionId'),
-                  coalesce(json_extract(body, '$.metadata.antigravitySqlite'), 0),
-                  coalesce(json_extract(body, '$.metadata.copilotSdk'), 0),
-                  CASE WHEN client = 'pi' THEN body END
-             FROM usage_records WHERE source = 'local' AND batch_id = ''
-               AND json_extract(body, '$.metadata.collectionMode') = 'sessionSnapshot'
-             ORDER BY rowid",
-        )?;
-        let mut saved = stmt.query([])?;
+    let mut obsolete = if sessions.is_empty()
+        && pi_candidates.is_empty()
+        && batch.incomplete_copilot_sdk_sessions.is_empty()
+    {
+        Vec::new()
+    } else {
         let mut obsolete = Vec::new();
-        while let Some(row) = saved.next()? {
+        let mut seen_keys = HashSet::new();
+        let mut handle_row = |row: &rusqlite::Row<'_>| -> Result<()> {
             let key: String = row.get(0)?;
-            if incoming.contains(key.as_str()) {
-                continue;
+            if incoming.contains(key.as_str()) || !seen_keys.insert(key.clone()) {
+                return Ok(());
             }
             let client: String = row.get(1)?;
             let session: Option<String> = row.get(2)?;
@@ -784,7 +948,7 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
                             .entry(record.key.clone())
                             .or_insert_with(|| key.clone());
                         obsolete.push(key);
-                        continue;
+                        return Ok(());
                     }
                 }
             }
@@ -799,7 +963,7 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
                         saved_copilot_sessions_from_other_sources.insert(id.clone());
                     }
                     // A missing archive cannot invalidate saved history.
-                    continue;
+                    return Ok(());
                 }
             }
             if client == "antigravity" {
@@ -813,7 +977,7 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
                             .entry(new_key)
                             .or_insert_with(|| key.clone());
                         obsolete.push(key);
-                        continue;
+                        return Ok(());
                     }
                 }
                 if row.get::<_, bool>(3)?
@@ -822,15 +986,105 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
                         .is_some_and(|id| sqlite_sessions.contains(id))
                 {
                     // A missing or unreadable DB leaves history intact when only RPC is available.
-                    continue;
+                    return Ok(());
                 }
             }
             if sessions.contains(&(client, session)) {
                 obsolete.push(key);
             }
+            Ok(())
+        };
+
+        let mut by_session = tx.prepare_cached(
+            "SELECT item_key, client, json_extract(body, '$.sessionId'),
+                    coalesce(json_extract(body, '$.metadata.antigravitySqlite'), 0),
+                    coalesce(json_extract(body, '$.metadata.copilotSdk'), 0),
+                    CASE WHEN client = 'pi' THEN body END
+             FROM usage_records
+             WHERE source = 'local' AND batch_id = ''
+               AND json_extract(body, '$.metadata.collectionMode') = 'sessionSnapshot'
+               AND client = ?1 AND json_extract(body, '$.sessionId') = ?2
+             ORDER BY rowid",
+        )?;
+        let mut by_null_session = tx.prepare_cached(
+            "SELECT item_key, client, json_extract(body, '$.sessionId'),
+                    coalesce(json_extract(body, '$.metadata.antigravitySqlite'), 0),
+                    coalesce(json_extract(body, '$.metadata.copilotSdk'), 0),
+                    CASE WHEN client = 'pi' THEN body END
+             FROM usage_records
+             WHERE source = 'local' AND batch_id = ''
+               AND json_extract(body, '$.metadata.collectionMode') = 'sessionSnapshot'
+               AND client = ?1 AND json_extract(body, '$.sessionId') IS NULL
+             ORDER BY rowid",
+        )?;
+        let mut target_sessions: Vec<(&str, Option<&str>)> = sessions
+            .iter()
+            .map(|(c, s)| (c.as_str(), s.as_deref()))
+            .collect();
+        for id in &batch.incomplete_copilot_sdk_sessions {
+            target_sessions.push(("copilot", Some(id.as_str())));
+        }
+        target_sessions.sort_unstable();
+        target_sessions.dedup();
+        for (client, session) in target_sessions {
+            if let Some(session_id) = session {
+                let mut rows = by_session.query(params![client, session_id])?;
+                while let Some(row) = rows.next()? {
+                    handle_row(row)?;
+                }
+            } else {
+                let mut rows = by_null_session.query([client])?;
+                while let Some(row) = rows.next()? {
+                    handle_row(row)?;
+                }
+            }
+        }
+        if !pi_candidates.is_empty() {
+            let mut stmt = tx.prepare_cached(
+                "SELECT item_key, client, json_extract(body, '$.sessionId'),
+                        coalesce(json_extract(body, '$.metadata.antigravitySqlite'), 0),
+                        coalesce(json_extract(body, '$.metadata.copilotSdk'), 0),
+                        body
+                 FROM usage_records
+                 WHERE source = 'local' AND batch_id = ''
+                   AND json_extract(body, '$.metadata.collectionMode') = 'sessionSnapshot'
+                   AND client = 'pi'
+                 ORDER BY rowid",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                handle_row(row)?;
+            }
+        }
+        if has_antigravity {
+            // Legacy v0.1.11 rows can match across session IDs by response key.
+            // The compact JSON key begins with the client. The byte after
+            // the comma is '-' in the binary ordering of this primary key.
+            let mut stmt = tx.prepare_cached(
+                "SELECT item_key, client, json_extract(body, '$.sessionId'),
+                        coalesce(json_extract(body, '$.metadata.antigravitySqlite'), 0),
+                        coalesce(json_extract(body, '$.metadata.copilotSdk'), 0),
+                        NULL
+                 FROM usage_records
+                 WHERE source = 'local' AND batch_id = ''
+                   AND item_key >= 'snapshot:[\"antigravity\",' AND item_key < 'snapshot:[\"antigravity\"-'
+                   AND client = 'antigravity'
+                   AND json_extract(body, '$.metadata.collectionMode') = 'sessionSnapshot'
+                 ORDER BY rowid",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                handle_row(row)?;
+            }
         }
         obsolete
     };
+    // These keys are generated by the same snapshot identity as the parser.
+    // Do not remove a key still owned by a visible Desktop message in this batch.
+    obsolete.extend(
+        batch.covered_devin_keys.into_iter().filter(|key| !incoming.contains(key.as_str())),
+    );
+    let obsolete_set: HashSet<&str> = obsolete.iter().map(String::as_str).collect();
     let mut read_prior = tx.prepare_cached(
         "SELECT r.body, r.estimated_cost, h.usd FROM usage_records r
          LEFT JOIN cache_savings_history h USING(source, batch_id, item_key)
@@ -845,18 +1099,27 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
             batch.result.unchanged += 1;
             continue;
         }
+        let has_hermes_allocation = record.metadata["hermesUsageGroup"].is_string();
+        let is_incomplete_copilot = record.client == "copilot"
+            && record
+                .session_id
+                .as_ref()
+                .is_some_and(|id| batch.incomplete_copilot_sdk_sessions.contains(id));
+        let raw_fingerprint = record_fingerprint(&record);
+        if !has_hermes_allocation
+            && !is_incomplete_copilot
+            && !obsolete_set.contains(record.key.as_str())
+            && record_cache.fingerprints.get(&record.key) == Some(&raw_fingerprint)
+        {
+            batch.result.unchanged += 1;
+            continue;
+        }
         let read_prior_row = |row: &rusqlite::Row<'_>| {
             Ok((row.get::<_, String>(0)?, row.get::<_, Option<f64>>(1)?, row.get::<_, Option<f64>>(2)?))
         };
         let mut prior = read_prior.query_row([&record.key], read_prior_row).optional()?;
         let is_new = prior.is_none();
-        if !is_new
-            && record.client == "copilot"
-            && record
-                .session_id
-                .as_ref()
-                .is_some_and(|id| batch.incomplete_copilot_sdk_sessions.contains(id))
-        {
+        if !is_new && is_incomplete_copilot {
             // An incomplete journal can only append deltas. A missing
             // baseline may make it interpret known events differently.
             batch.result.unchanged += 1;
@@ -867,7 +1130,6 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
                 prior = read_prior.query_row([key], read_prior_row).optional()?;
             }
         }
-        let has_hermes_allocation = record.metadata["hermesUsageGroup"].is_string();
         let retained_hermes_estimate = has_hermes_allocation && record.estimated_cost_usd.is_some();
         if !retained_hermes_estimate {
             if let Some((id, p)) = &snapshot {
@@ -973,10 +1235,14 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
             batch.result.unchanged += 1;
         }
         tx.execute("INSERT OR IGNORE INTO coverage_choices(date,client,source,batch_id) VALUES (?1,?2,'local','')",params![record.date,record.client])?;
+        if !has_hermes_allocation && !is_incomplete_copilot {
+            record_cache.fingerprints.insert(record.key, raw_fingerprint);
+        }
     }
     drop(read_prior);
     // Keep legacy rows available until their replacement has inherited pricing.
     for key in obsolete {
+        record_cache.fingerprints.remove(&key);
         batch.result.removed += tx.execute(
             "DELETE FROM usage_records WHERE source='local' AND batch_id='' AND item_key=?1",
             [key],
@@ -993,20 +1259,28 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
     batch.result.changed += crate::codex_turns::persist(&tx, &batch.codex_turns, &batch.timezone)?;
     let activity_changed = crate::codex_subagents::persist(&tx, &batch.codex_activity, &batch.timezone)?;
     let antigravity_changed = crate::antigravity_subagents::persist(&tx, &batch.antigravity_spawns)?;
-    batch.result.revision = if batch.result.changed > 0 || activity_changed || antigravity_changed {
+    let ledger_changed = batch.result.changed > 0 || activity_changed || antigravity_changed;
+    batch.result.revision = if ledger_changed {
         advance_revision(&tx)?
     } else {
-        crate::db::revision(&tx)?
+        current_rev
     };
-    tx.execute(
-        "INSERT INTO scan_runs(started_at,body) VALUES (?1,?2)",
-        params![
-            batch.result.started_at,
-            serde_json::to_string(&batch.result)?
-        ],
-    )?;
-    // Scan diagnostics are operational state, not usage history.
-    tx.execute("DELETE FROM scan_runs WHERE id NOT IN (SELECT id FROM scan_runs ORDER BY id DESC LIMIT 100)",[])?;
+    let skip_noop_live_log = batch.is_live
+        && !ledger_changed
+        && batch.result.sources.iter().all(|s| s.errors.is_empty());
+    if !skip_noop_live_log {
+        tx.execute(
+            "INSERT INTO scan_runs(started_at,body) VALUES (?1,?2)",
+            params![
+                batch.result.started_at,
+                serde_json::to_string(&batch.result)?
+            ],
+        )?;
+        // Scan diagnostics are operational state, not usage history.
+        tx.execute("DELETE FROM scan_runs WHERE id NOT IN (SELECT id FROM scan_runs ORDER BY id DESC LIMIT 100)",[])?;
+    }
     tx.commit()?;
+    record_cache.revision = batch.result.revision;
+    db.persisted_records = Some(record_cache);
     Ok(batch.result)
 }

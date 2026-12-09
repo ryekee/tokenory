@@ -613,7 +613,7 @@ pub fn parse_devin_desktop_ndjson_with_lookup(
     legacy_messages
 }
 
-fn session_id_from_ndjson_path(path: &Path) -> String {
+pub(crate) fn session_id_from_ndjson_path(path: &Path) -> String {
     path.file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("unknown")

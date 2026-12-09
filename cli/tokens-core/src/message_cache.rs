@@ -301,17 +301,7 @@ impl SourceFingerprint {
         path: &Path,
         home_dir: Option<&Path>,
     ) -> Option<Self> {
-        let mut related = Vec::new();
-
-        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-            let meta_filename = format!("{}.meta.json", stem);
-            related.push((".meta.json".to_string(), path.with_file_name(meta_filename)));
-        }
-
-        if let Some(variant_path) = crate::cc_mirror::variant_file_for_session_path(path, home_dir)
-        {
-            related.push(("cc-mirror/variant.json".to_string(), variant_path));
-        }
+        let mut related = claude_sidecars(path, home_dir);
         for (index, parent_path) in
             crate::sessions::claudecode::parent_session_paths_for_cache(path)
                 .into_iter()
@@ -532,18 +522,7 @@ impl SourceFingerprint {
         home_dir: Option<&Path>,
         mode: ContentHashMode,
     ) -> Option<FingerprintStatus> {
-        let mut related = Vec::new();
-
-        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-            let meta_filename = format!("{}.meta.json", stem);
-            related.push((".meta.json".to_string(), path.with_file_name(meta_filename)));
-        }
-
-        if let Some(variant_path) = crate::cc_mirror::variant_file_for_session_path(path, home_dir)
-        {
-            related.push(("cc-mirror/variant.json".to_string(), variant_path));
-        }
-
+        let mut related = claude_sidecars(path, home_dir);
         let primary_matches =
             cached.and_then(|fingerprint| primary_fingerprint_matches(path, fingerprint));
         let parent_paths = cached
@@ -788,6 +767,25 @@ fn fx_related_paths(path: &Path) -> Vec<(String, PathBuf)> {
         "session.json".to_string(),
         crate::sessions::fx::fx_session_meta_path(path),
     )]
+}
+
+fn claude_sidecars(path: &Path, home_dir: Option<&Path>) -> Vec<(String, PathBuf)> {
+    let mut related = Vec::new();
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+        let meta_filename = format!("{}.meta.json", stem);
+        related.push((".meta.json".to_string(), path.with_file_name(meta_filename)));
+    }
+    if let Some(variant_path) = crate::cc_mirror::variant_file_for_session_path(path, home_dir) {
+        related.push(("cc-mirror/variant.json".to_string(), variant_path));
+    }
+    related
+}
+
+/// Metadata read in addition to Claude Code's JSONL transcripts.
+pub fn claude_cache_paths(path: &Path, home: &Path) -> impl Iterator<Item = PathBuf> {
+    claude_sidecars(path, Some(home))
+        .into_iter()
+        .map(|(_, path)| path)
 }
 
 fn cached_claude_parent_paths(cached: &SourceFingerprint) -> Vec<(String, PathBuf)> {

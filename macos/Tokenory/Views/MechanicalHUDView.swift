@@ -186,7 +186,7 @@ private struct HUDReadoutView<ClickGesture: Gesture>: View {
     @State private var stopSoundTask: Task<Void, Never>?
 
     var body: some View {
-        TimelineView(.animation(paused: !animator.isRolling)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !animator.isRolling)) { context in
             drums
                 .onChange(of: context.date) { _, _ in
                     guard animator.isRolling else { return }

@@ -1,4 +1,4 @@
-// [INPUT]: Screen geometry, live Dock/menu bar bounds, pointer coordinates, and visible Dock icon counts on demand.
+// [INPUT]: Screen geometry, live menu bar bounds, pointer coordinates and expiring Dock metrics with on-demand icon counts.
 // [OUTPUT]: Edge-anchored HUD placement with Dock/menu-bar/notch avoidance, magnetic snap math, and spring physics.
 // [POS]: Pure layout and motion math for HUDController; no direct AppKit window mutation.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -118,7 +118,9 @@ struct HUDDisplayMetrics: Equatable, Sendable {
         let dockAutoHidden = dockPrefs.autohide && !hasStaticDockOnThisScreen
 
         let notchRect = Self.notchRect(for: screen)
-        let probedMenuHeight = menuBarAutoHidden
+        let shouldProbeMenuBar = menuBarAutoHidden
+            && (menuWasRevealed || (screenFrame.contains(pointer) && (screenFrame.maxY - pointer.y) <= 80))
+        let probedMenuHeight = shouldProbeMenuBar
             ? probeAutoHiddenMenuBarHeight(in: screenFrame, primaryMaxY: primaryMaxY)
             : nil
 
@@ -173,14 +175,84 @@ struct HUDDisplayMetrics: Equatable, Sendable {
         return CGRect(x: minX, y: minY, width: maxX - minX, height: height)
     }
 
-    private struct DockPreferencesSnapshot {
+    @MainActor
+    static var dockCacheVersion: UInt64 {
+        DockPreferencesSnapshot.installObserversIfNeeded()
+        DockPreferencesSnapshot.cache.expire(at: ProcessInfo.processInfo.systemUptime)
+        return DockPreferencesSnapshot.cache.version
+    }
+
+    struct DockCache {
+        var preferences: (snapshot: DockPreferencesSnapshot, timestamp: TimeInterval)?
+        var icons: (count: Int, timestamp: TimeInterval)?
+        var version: UInt64 = 0
+
+        // Consume each expiry once. A hidden Dock does not need a new icon count
+        // until it reappears, and must not keep the environment monitor busy.
+        mutating func expire(at now: TimeInterval) {
+            if let preferences, now - preferences.timestamp >= 10 {
+                self.preferences = nil
+                version &+= 1
+            }
+            if let icons, now - icons.timestamp >= 15 {
+                self.icons = nil
+                version &+= 1
+            }
+        }
+    }
+
+    struct DockPreferencesSnapshot {
         let tileSize: CGFloat
         let autohide: Bool
         let orientation: HUDEdge
         @MainActor private static let defaults = UserDefaults(suiteName: "com.apple.dock")
+        @MainActor private static var observersInstalled = false
+        @MainActor static var cache = DockCache()
+
+        @MainActor
+        static func installObserversIfNeeded() {
+            guard !observersInstalled else { return }
+            observersInstalled = true
+            let invalidateIcons: @Sendable (Notification) -> Void = { _ in
+                Task { @MainActor in
+                    cache.icons = nil
+                    cache.version &+= 1
+                }
+            }
+            let workspaceCenter = NSWorkspace.shared.notificationCenter
+            workspaceCenter.addObserver(
+                forName: NSWorkspace.didLaunchApplicationNotification,
+                object: nil,
+                queue: nil,
+                using: invalidateIcons
+            )
+            workspaceCenter.addObserver(
+                forName: NSWorkspace.didTerminateApplicationNotification,
+                object: nil,
+                queue: nil,
+                using: invalidateIcons
+            )
+            NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification,
+                object: nil,
+                queue: nil
+            ) { _ in
+                Task { @MainActor in
+                    cache.preferences = nil
+                    cache.icons = nil
+                    cache.version &+= 1
+                }
+            }
+        }
 
         @MainActor
         static func current() -> DockPreferencesSnapshot {
+            installObserversIfNeeded()
+            let now = ProcessInfo.processInfo.systemUptime
+            cache.expire(at: now)
+            if let cached = cache.preferences {
+                return cached.snapshot
+            }
             let rawTile = defaults?.double(forKey: "tilesize") ?? 48
             let tileSize = CGFloat(rawTile > 12 ? rawTile : 48)
             let autohide = defaults?.bool(forKey: "autohide") ?? false
@@ -191,11 +263,18 @@ struct HUDDisplayMetrics: Equatable, Sendable {
             default: .bottom
             }
 
-            return DockPreferencesSnapshot(tileSize: tileSize, autohide: autohide, orientation: orientation)
+            let snapshot = DockPreferencesSnapshot(tileSize: tileSize, autohide: autohide, orientation: orientation)
+            cache.preferences = (snapshot, now)
+            return snapshot
         }
 
         @MainActor
         static func currentIconCount() -> Int {
+            installObserversIfNeeded()
+            let now = ProcessInfo.processInfo.systemUptime
+            if let cached = cache.icons {
+                return cached.count
+            }
             let persistentApps = (defaults?.array(forKey: "persistent-apps") as? [[String: Any]]) ?? []
             let persistentOthers = (defaults?.array(forKey: "persistent-others") as? [[String: Any]]) ?? []
             let showRecents = defaults?.object(forKey: "show-recents") as? Bool ?? true
@@ -214,8 +293,9 @@ struct HUDDisplayMetrics: Equatable, Sendable {
             }.count
 
             // Finder + pinned apps + unpinned running apps + recent apps + others + Trash.
-            let totalIcons = 2 + persistentApps.count + extraRunning + recentApps.count + persistentOthers.count
-            return max(4, totalIcons)
+            let totalIcons = max(4, 2 + persistentApps.count + extraRunning + recentApps.count + persistentOthers.count)
+            cache.icons = (totalIcons, now)
+            return totalIcons
         }
     }
 

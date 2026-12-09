@@ -201,7 +201,7 @@ const PARENT_PROBE_MAX_BYTES: u64 = 8 * 1024 * 1024;
 /// sidechain row, then returns every candidate in parser precedence order.
 /// Missing candidates are retained so their later appearance invalidates the
 /// cache.
-pub(crate) fn parent_session_paths_for_cache(sidechain_path: &Path) -> Vec<PathBuf> {
+pub fn parent_session_paths_for_cache(sidechain_path: &Path) -> Vec<PathBuf> {
     parent_session_paths_for_cache_bounded(sidechain_path, PARENT_PROBE_MAX_BYTES)
 }
 

@@ -1,6 +1,6 @@
 // [INPUT]: Drum tooth crossings and user changes to mute/volume.
 // [OUTPUT]: Independent one-shot drum clicks and previews, with retry after playback fails.
-// [POS]: Plays the bundled HUDDrumClick sample through the default audio output.
+// [POS]: Reuses two AVAudioPlayer instances for the bundled HUDDrumClick sample. No persistent audio engine.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import AVFoundation
@@ -20,8 +20,9 @@ final class HUDSound {
     }
 
     func update(preferences: HUDPreferences) {
-        rollPlayer?.volume = Float(preferences.volume)
-        previewPlayer?.volume = Float(preferences.volume)
+        let vol = Float(preferences.volume)
+        rollPlayer?.volume = vol
+        previewPlayer?.volume = vol
         if !preferences.soundEnabled || preferences.volume == 0 {
             stop()
             previewPlayer?.stop()
@@ -45,6 +46,8 @@ final class HUDSound {
         rollPlayer?.stop()
     }
 
+    // Use the player's start result for retry. AVAudioPlayerNode.play() previously
+    // raised an Objective-C exception that Swift's catch could not handle.
     private func play(_ existing: AVAudioPlayer?, volume: Double) -> AVAudioPlayer? {
         do {
             let player = try existing ?? Self.makePlayer()

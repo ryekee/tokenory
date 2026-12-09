@@ -15,6 +15,7 @@ codex_turns.rs: 验证回合去重、用量对账、未知值、工具阻塞区�
 codex_archive.rs: 验证文本和压缩副本去重、归档中的新增用量、回合和子代理统计，以及损坏归档对已有记录和其他来源的隔离。
 codex_subagents.rs: 验证实际采集和入账中的启动去重、嵌套父会话、主代理开始回合、模型筛选、覆盖选择、费用缺失和既有总览口径。
 collection.rs: 验证采集和入账，覆盖 Devin CLI 重扫去重及原价格依据。
+perf_regressions.rs: 用常驻缓存验证 OpenClaw 与 Codex 去重、Devin 双向补采及旧快照纠错、Kiro 消息与 Copilot 归档单独变化、写入失败重试和 Antigravity 启动证据。另检查跨归档日期的实时用量和连续采集间隔。
 device_work_days.rs: 验证北京时间跨日、同会话去重、并行累加和只改回合的采集修订。
 coverage.rs: 验证 coverage 的账本接口和行为，包括更换和撤销选中来源后的逐日用量。快照的小时、子代理、隐私和 worker 入口回归分别位于 hourly.rs、codex_subagents.rs 与 ipc.rs。
 history_import.rs: 验证 history_import 的账本接口和行为。
