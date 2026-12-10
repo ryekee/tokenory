@@ -2,7 +2,7 @@
 // [OUTPUT]: Original-color, appearance-aware Kubai Duo Tone assets at the requested size.
 // [POS]: Shared workspace icon mapping; tool and provider brands use BrandIcon.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-import SwiftUI
+import AppKit
 
 enum DesktopGlyph: String, CaseIterable {
     case streak = "streak-flame"
@@ -46,24 +46,13 @@ enum DesktopGlyph: String, CaseIterable {
     var assetName: String { "Duo-" + rawValue }
 }
 
-struct DesktopSymbol: View {
-    let glyph: DesktopGlyph
-    let size: CGFloat
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.appearsActive) private var appearsActive
-
+final class DesktopSymbol: NSImageView {
     init(_ glyph: DesktopGlyph, size: CGFloat = 18) {
-        self.glyph = glyph
-        self.size = size
+        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        image = NativeImage.asset(glyph.assetName, size: size, template: false)
+        imageScaling = .scaleProportionallyUpOrDown
+        setAccessibilityElement(false)
     }
 
-    var body: some View {
-        Image(glyph.assetName)
-            .renderingMode(.original)
-            .resizable()
-            .scaledToFit()
-            .frame(width: size, height: size)
-            .opacity(isEnabled && appearsActive ? 1 : 0.45)
-            .accessibilityHidden(true)
-    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 }

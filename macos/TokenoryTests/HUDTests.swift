@@ -1,6 +1,5 @@
 import AppKit
 import AVFoundation
-import SwiftUI
 import XCTest
 @testable import Tokenory
 
@@ -376,7 +375,7 @@ final class HUDTests: XCTestCase {
         XCTAssertEqual(Localization.string("hud.sound", language: "zh-Hans"), "滚轮音效")
         XCTAssertEqual(Localization.string("hud.show", language: "zh-Hans"), "显示 HUD")
     }
-    func testFirstPanelOpenInstallsHostedCounterAndHideReleasesIt() async throws {
+    func testFirstPanelOpenInstallsNativeCounterAndHideReleasesIt() async throws {
         let name = "Tokenory-HUD-panel-\(UUID())"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
@@ -386,7 +385,7 @@ final class HUDTests: XCTestCase {
         controller.start()
         defer { controller.stop() }
         let content = try XCTUnwrap(controller.panel?.contentView)
-        XCTAssertTrue(String(reflecting: type(of: content)).contains("NSHostingView"))
+        XCTAssertTrue(content is MechanicalHUDView)
         XCTAssertFalse(controller.panel?.isKeyWindow ?? true)
         preferences.placement = .topLeft
         try await Task.sleep(for: .milliseconds(50))
@@ -409,7 +408,7 @@ final class HUDTests: XCTestCase {
         preferences.enabled = true
         try await Task.sleep(for: .milliseconds(50))
         let reopened = try XCTUnwrap(controller.panel?.contentView)
-        XCTAssertTrue(String(reflecting: type(of: reopened)).contains("NSHostingView"))
+        XCTAssertTrue(reopened is MechanicalHUDView)
     }
 
     func testDisablingPointerFollowPinsTheVisibleDisplayOverAnOlderPin() async throws {
@@ -601,6 +600,134 @@ final class HUDTests: XCTestCase {
         XCTAssertFalse(panel.isVisible)
     }
 
+    func testNativeKeysChangeMetricAndSoundAndDraggingCancelsAPendingOpen() async throws {
+        let name = "Tokenory-HUD-keys-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preferences = HUDPreferences(defaults: defaults)
+        preferences.volume = 0
+        preferences.dismissal = .disable
+        var opens = 0, dismissals = 0, drags = 0, ends = 0
+        let view = MechanicalHUDView(store: UsageStore(), preferences: preferences, canPlaySound: { false },
+                                     dismiss: { dismissals += 1 }, openStatistics: { opens += 1 },
+                                     onDragChanged: { drags += 1 }, onDragEnded: { ends += 1 })
+        let panel = NSPanel(contentRect: view.bounds, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.contentView = view
+        panel.orderFrontRegardless()
+        defer { panel.orderOut(nil); panel.contentView = nil }
+        func send(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, count: Int = 1) throws {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [],
+                                                       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                                                       context: nil, eventNumber: count, clickCount: count, pressure: type == .leftMouseUp ? 0 : 1))
+            panel.sendEvent(event)
+        }
+        func press(_ x: CGFloat, _ y: CGFloat, count: Int = 1) throws {
+            try send(.leftMouseDown, x, y, count: count)
+            try send(.leftMouseUp, x, y, count: count)
+        }
+        try press(49, 20)
+        XCTAssertEqual(preferences.metric, .cost)
+        try press(28, 20)
+        XCTAssertEqual(preferences.metric, .tokens)
+        try press(196, 20)
+        XCTAssertTrue(preferences.soundEnabled)
+        try press(196, 20, count: 2)
+        XCTAssertFalse(preferences.soundEnabled)
+        try press(110, 59)
+        try press(110, 59, count: 2)
+        try send(.leftMouseDown, 49, 20)
+        try send(.leftMouseDragged, 51, 20)
+        XCTAssertEqual(drags, 0)
+        try send(.leftMouseDragged, 57, 20)
+        try send(.leftMouseUp, 57, 20)
+        XCTAssertEqual(drags, 1)
+        XCTAssertEqual(ends, 1)
+        XCTAssertEqual(preferences.metric, .tokens)
+        try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        XCTAssertEqual(opens, 0)
+        XCTAssertEqual(dismissals, 0)
+    }
+
+    func testMenuReadingsShareOneFontAndOnlyMeasuredSpeedShowsItsUnit() throws {
+        let turn = AgentTurn(id: "turn", sessionId: "session", turnId: "turn", project: "project", model: "model",
+                             effort: "medium", startMs: 0, endMs: 5000, durationMs: 5000, ttftMs: nil, generatedTokens: 262,
+                             reasoningTokens: nil, requests: 1, toolCalls: 0, toolWaitMs: 0)
+        let turns = TurnPresentation(report: TurnReport(revision: 1, models: [], turns: [turn]))
+        func check(_ tokens: Int64, _ cost: Double, _ measurement: TurnPresentation?) throws -> CGFloat {
+            let summary = UsageSummary(tokens: tokens, tokenBreakdown: .init(input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),
+                                       knownEstimatedCostUsd: cost, unpricedTokens: 1, costStatus: "partial", recordCount: 1,
+                                       activeDays: 1, partialDays: 1, requests: 1)
+            let view = MenuBarSummary(summary: summary, turns: measurement)
+            let first = try XCTUnwrap(view.subviews.first)
+            let columns = (first as? NSScrollView)?.documentView ?? first
+            let values = columns.subviews.compactMap { $0 as? NSTextField }.filter { $0.frame.minY > 0 }
+            XCTAssertEqual(values.count, 3)
+            for value in values {
+                let font = try XCTUnwrap(value.attributedStringValue.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+                XCTAssertEqual(font.pointSize, view.readingSize)
+                XCTAssertFalse(value.stringValue.contains("≈"))
+            }
+            let speed = try XCTUnwrap(values.last)
+            XCTAssertEqual(speed.stringValue, TurnFormat.number(measurement?.averageSpeed) + (measurement == nil ? "" : " tokens/s"))
+            XCTAssertEqual(view.frame.height, columns.frame.height + 52)
+            return view.readingSize
+        }
+        let regular = try check(1000, 5.68, nil)
+        let long = try check(14_022_344, 1_234_567_890.12, turns)
+        XCTAssertLessThan(long, regular)
+    }
+
+    func testMenuShellUsesNativeGlassAndAnOpaqueReducedTransparencyFallback() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 400, height: 363)
+        let content = NSView(frame: bounds)
+        let surface = MenuBarSurface(content: content, reduceTransparency: false, increaseContrast: false)
+        XCTAssertEqual(surface.frame.size, bounds.size)
+        if #available(macOS 26, *) {
+            let glass = try XCTUnwrap(surface.subviews.first as? NSGlassEffectView)
+            XCTAssertTrue(glass.contentView === content)
+            XCTAssertEqual(glass.cornerRadius, 22)
+            XCTAssertEqual(glass.style, .regular)
+            XCTAssertEqual(surface.subviews.count, 1)
+        } else {
+            XCTAssertTrue(surface.subviews.first is NSVisualEffectView)
+        }
+        let accessible = MenuBarSurface(content: NSView(frame: bounds), reduceTransparency: true, increaseContrast: true)
+        XCTAssertFalse(accessible.usesGlass)
+        let solid = try XCTUnwrap(accessible.subviews.first as? NSBox)
+        XCTAssertEqual(solid.layer?.cornerCurve, .continuous)
+        XCTAssertEqual(solid.layer?.cornerRadius, 22)
+        XCTAssertEqual(accessible.subviews.count, 2)
+    }
+
+    func testMenuScrollKeepsHUDActionAndUnchangedReadingsInPlace() throws {
+        let name = "Tokenory-menu-HUD-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preferences = HUDPreferences(defaults: defaults)
+        let store = UsageStore()
+        let summary = UsageSummary(tokens: 100, tokenBreakdown: .init(input: 100, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),
+                                   knownEstimatedCostUsd: 5, unpricedTokens: 0, costStatus: "complete", recordCount: 1,
+                                   activeDays: 1, partialDays: nil, requests: 1)
+        store.today = LiveUsage(revision: 1, summary: summary, clients: [.init(key: "codex", summary: summary)])
+        let menu = MenuBarView(store: store, hud: preferences)
+        let button = try XCTUnwrap(menu.subviews.compactMap { $0 as? ActionButton }.first { $0.title == L("hud.show") })
+        let frame = button.frame
+        let scroll = try XCTUnwrap(menu.subviews.compactMap { $0 as? NSScrollView }.first)
+        let document = try XCTUnwrap(scroll.documentView)
+        store.today = LiveUsage(revision: 1, summary: summary, clients: (0..<20).map { .init(key: "tool-\($0)", summary: summary) })
+        menu.refresh()
+        XCTAssertGreaterThan(document.frame.height, scroll.bounds.height)
+        scroll.contentView.scroll(to: .init(x: 0, y: 100))
+        let original = try XCTUnwrap(document.subviews.first)
+        button.invoke()
+        menu.refresh()
+        XCTAssertTrue(preferences.enabled)
+        XCTAssertTrue(original === document.subviews.first)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 100, accuracy: 1)
+        XCTAssertEqual(button.frame, frame)
+    }
+
     func testHUDFadeOutIsInterruptibleByReshowAndCompletesWhenNotInterrupted() async throws {
         let name = "Tokenory-HUD-fade-\(UUID())"
         let defaults = UserDefaults(suiteName: name)!
@@ -628,7 +755,7 @@ final class HUDTests: XCTestCase {
         XCTAssertNil(panel.contentView)
     }
 
-    func testHostedHUDRollsAcrossFramesInsteadOfSnappingOnFirstTick() async throws {
+    func testNativeHUDRollsAcrossFramesInsteadOfSnappingOnFirstTick() async throws {
         let name = "Tokenory-HUD-roll-\(UUID())"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
@@ -644,9 +771,9 @@ final class HUDTests: XCTestCase {
         let animator = HUDAnimator()
         let panel = NSPanel(contentRect: NSRect(origin: .zero, size: MechanicalHUDView.windowSize),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.contentView = NSHostingView(rootView: MechanicalHUDView(
-            canPlaySound: { false }, dismiss: {}, animator: animator
-        ).environment(store).environment(preferences))
+        panel.contentView = MechanicalHUDView(
+            store: store, preferences: preferences, canPlaySound: { false }, dismiss: {}, animator: animator
+        )
         panel.orderFrontRegardless()
         defer { panel.orderOut(nil); panel.contentView = nil }
 

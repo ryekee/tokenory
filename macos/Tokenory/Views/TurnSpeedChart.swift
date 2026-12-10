@@ -1,13 +1,9 @@
-// From Uiverse.io by NK2552003 - https://uiverse.io/NK2552003/silly-moth-73
-// MIT License, Copyright (c) NK2552003 (Nitish)
-// [INPUT]: Committed range, calendar-based turn distributions, and selected turn identity.
-// [OUTPUT]: A constant-height trend area with bucket-centered marks and pointer or keyboard inspection of original turn times.
-// [POS]: Tracks replacement reports by identity and uses the reporting calendar's time axis.
-// [PROTOCOL]: Update this header on change, then check AGENTS.md
-import SwiftUI
-import Charts
+// [INPUT]: Prepared timeline, selected turn and selected bucket.
+// [OUTPUT]: Native speed distribution plot with pointer, keyboard and VoiceOver inspection and pinning.
+// [POS]: AppKit owns the shared target actions and exposes accessible marks on demand.
+import AppKit
 
-struct TurnSpeedChart: View {
+final class TurnSpeedChart: TopView {
     private enum Target: Equatable, Sendable {
         case bucket(start: Date, center: Date)
         case turn(AgentTurn)
@@ -25,282 +21,371 @@ struct TurnSpeedChart: View {
         }
     }
 
-    let data: TurnPresentation
-    let range: DashboardDateSpan
-    let animateRangeChanges: Bool
-    let selected: AgentTurn?
-    let selectedBucketStart: Date?
-    let hasChartSelection: Bool
-    let onSelect: (AgentTurn, Date?) -> Void
-    let onClearSelection: () -> Void
-    @State private var hover = HoverDwell<Target>()
-    @State private var tooltipPointer = TooltipPointer()
-    @State private var keyboardTarget: Target?
-    @State private var previousPresence: DashboardPlotPresence?
-    @State private var reveal = 1.0
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private final class AccessibleMark: NSAccessibilityElement {
+        var screenFrame: (() -> CGRect)?
+        var selected: (() -> Bool)?
+        var press: (() -> Bool)?
 
-    private var preview: Target? { keyboardTarget ?? hover.target }
+        override func accessibilityFrame() -> CGRect { screenFrame?() ?? .zero }
+        override func isAccessibilitySelected() -> Bool { selected?() ?? false }
+        override func accessibilityPerformPress() -> Bool { press?() ?? false }
+    }
 
-    var body: some View {
-        let presence = DashboardPlotPresence(range: range, hasData: data.speedTimeline?.buckets.isEmpty == false)
-        ZStack {
-            if let timeline = data.speedTimeline, let domain = timeline.domain, !timeline.buckets.isEmpty {
-                plot(timeline, domain: domain)
+    private let data: TurnPresentation
+    private let onSelect: (AgentTurn, Date?) -> Void
+    private let onClearSelection: () -> Void
+    private var selected: AgentTurn?
+    private var selectedBucketStart: Date?
+    private var hasChartSelection: Bool
+    private var accessibleMarks: [AccessibleMark]?
+    private let tooltip = CursorTooltip()
+    private var preview: Target?
+    private var dwell: Task<Void, Never>?
+    private var area: NSTrackingArea?
+    private var pointer = NSPoint.zero
+    private var visibleTip = false
+    private var plot: CGRect { CGRect(x: 42, y: 8, width: max(1, bounds.width - 58), height: max(1, bounds.height - 36)) }
+    private var limit: Double { max(10, ceil((data.speedTimeline?.maxSpeed ?? 0) / 10) * 10) }
+    private var base: NSImage?
+    private var playing = false
+    private var link: CADisplayLink?
+    private var begin = 0.0
+    private var reveal = 1.0
+    override var intrinsicContentSize: NSSize { .init(width: NSView.noIntrinsicMetric, height: 190) }
+    override var acceptsFirstResponder: Bool { true }
+
+    init(
+        data: TurnPresentation, range: DashboardDateSpan, animateRangeChanges: Bool, selected: AgentTurn?,
+        selectedBucketStart: Date?, hasChartSelection: Bool, onSelect: @escaping (AgentTurn, Date?) -> Void,
+        onClearSelection: @escaping () -> Void
+    ) {
+        self.data = data
+        self.selected = selected
+        self.selectedBucketStart = selectedBucketStart
+        self.hasChartSelection = hasChartSelection
+        self.onSelect = onSelect
+        self.onClearSelection = onClearSelection
+        playing = animateRangeChanges
+        super.init(frame: .init(x: 0, y: 0, width: 540, height: 190))
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(L("turns.trend"))
+        setAccessibilityHelp(L("turns.chart_keyboard"))
+    }
+    func setSelection(_ turn: AgentTurn?, bucket: Date?, pinned: Bool) {
+        let selectionChanged = selected?.id != turn?.id || selectedBucketStart != bucket
+        selected = turn
+        selectedBucketStart = bucket
+        hasChartSelection = pinned
+        if selectionChanged, accessibleMarks != nil, window != nil {
+            NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
+        }
+        needsDisplay = true
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        if accessibleMarks == nil {
+            accessibleMarks = targets.map { target in
+                let mark = AccessibleMark()
+                mark.setAccessibilityParent(self)
+                mark.setAccessibilityRole(.button)
+                mark.setAccessibilityElement(true)
+                let lines = readoutLines(for: target, accessible: true)
+                mark.setAccessibilityLabel(lines.first)
+                mark.setAccessibilityValue(lines.dropFirst().joined(separator: ", "))
+                mark.screenFrame = { [weak self] in
+                    guard let self, let window, !isHiddenOrHasHiddenAncestor else { return .zero }
+                    return window.convertToScreen(convert(accessibilityMarkFrame(target), to: nil))
+                }
+                mark.selected = { [weak self] in self?.isSelected(target) ?? false }
+                mark.press = { [weak self] in
+                    guard let self, window != nil, !isHiddenOrHasHiddenAncestor else { return false }
+                    select(target)
+                    return true
+                }
+                return mark
             }
         }
-        .frame(height: 190)
-        .onChange(of: presence, initial: true) { _, next in
-            let shouldReveal = animateRangeChanges && !reduceMotion && next.hasData
-                && previousPresence.map { $0.range != next.range } == true
-            previousPresence = next
+        return accessibleMarks
+    }
+
+    override func accessibilitySelectedChildren() -> [Any]? {
+        (accessibilityChildren() as? [AccessibleMark])?.filter { $0.isAccessibilitySelected() }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
             clearPreview()
-            guard shouldReveal else { reveal = 1; return }
-            if reveal >= 1 { reveal = 0 }
-            withAnimation(DashboardMotion.grow) { reveal = 1 }
-        }
-        .onChange(of: reduceMotion) { _, enabled in
-            if enabled { reveal = 1 }
-        }
-        .onChange(of: ObjectIdentifier(data)) { _, _ in clearPreview() }
-        .onDisappear { clearPreview() }
-    }
-
-    private func plot(_ timeline: TurnSpeedTimeline, domain: ClosedRange<Date>) -> some View {
-        SpeedAxes(data: data, timeline: timeline, domain: domain)
-            .equatable()
-        .chartOverlay { proxy in overlay(proxy, timeline: timeline) }
-        .focusable()
-        .onKeyPress(.leftArrow) { move(-1); return .handled }
-        .onKeyPress(.rightArrow) { move(1); return .handled }
-        .onKeyPress(.return) { if let preview { select(preview) }; return .handled }
-        .onKeyPress(.space) { if let preview { select(preview) }; return .handled }
-        .onKeyPress(.escape) {
-            let hadSelection = preview != nil || hasChartSelection
-            clearPreview()
-            guard hadSelection else { return .ignored }
-            if hasChartSelection { onClearSelection() }
-            return .handled
-        }
-        .accessibilityLabel(L("turns.trend"))
-        .accessibilityHint(L("turns.chart_keyboard"))
-        .accessibilityRepresentation {
-            VStack {
-                ForEach(Array(targets.enumerated()), id: \.offset) { _, target in
-                    Button { select(target) } label: { readout(target) }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityAddTraits(isSelected(target) ? .isSelected : [])
-                }
-            }.accessibilityElement(children: .contain)
+            stop()
+        } else if playing && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            playing = false
+            begin = CACurrentMediaTime()
+            reveal = 0
+            link = displayLink(target: self, selector: #selector(tick))
+            link?.add(to: .main, forMode: .common)
         }
     }
-
-    /// Moving the list selection only changes the overlay. Preserve the Chart
-    /// axes and their layout while the underlying report and domain are stable.
-    private struct SpeedAxes: View, Equatable {
-        let data: TurnPresentation
-        let timeline: TurnSpeedTimeline
-        let domain: ClosedRange<Date>
-
-        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.data === rhs.data && lhs.domain == rhs.domain
-        }
-
-        var body: some View {
-            let calendar = timeline.calendar
-            let hourly = timeline.granularity == .hour
-            let axisFormat = Date.FormatStyle(locale: Localization.locale, calendar: calendar, timeZone: calendar.timeZone)
-            let spansYears = !calendar.isDate(domain.lowerBound, equalTo: domain.upperBound - 1, toGranularity: .year)
-            let labelFormat: Date.FormatStyle
-            if hourly {
-                labelFormat = axisFormat.hour().minute()
-            } else if spansYears {
-                labelFormat = axisFormat.year(.twoDigits).month(.abbreviated).day()
-            } else {
-                labelFormat = axisFormat.month(.twoDigits).day(.twoDigits)
-            }
-            return Chart {
-                RuleMark(y: .value("tokens/s", 0.0)).foregroundStyle(.clear).accessibilityHidden(true)
-            }
-            .chartXScale(domain: domain, range: .plotDimension(startPadding: 5, endPadding: 5))
-            .chartYScale(domain: 0...max(10, ceil(timeline.maxSpeed / 10) * 10),
-                         range: .plotDimension(startPadding: 6, endPadding: 5))
-            .chartXAxis {
-                AxisMarks(preset: .aligned, values: timeline.axisTicks.map(\.position)) { value in
-                    if let position = value.as(Date.self),
-                       let tick = timeline.axisTicks.first(where: { $0.position == position }) {
-                        AxisValueLabel(centered: false, anchor: .top, collisionResolution: .greedy) {
-                            Text(tick.labelDate.formatted(labelFormat))
-                                .font(.system(size: 10)).monospacedDigit()
-                        }
-                    }
-                }
-            }
-            .chartYAxis {
-                AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(.secondary.opacity(0.2))
-                    AxisValueLabel {
-                        if let speed = value.as(Double.self) {
-                            Text(speed.formatted(.number.precision(.fractionLength(0)).locale(Localization.locale)))
-                                .font(.system(size: 10)).monospacedDigit().frame(minWidth: 30, alignment: .trailing)
-                        }
-                    }
-                }
-            }
-        }
+    private func stop() {
+        link?.invalidate()
+        link = nil
+        reveal = 1
+    }
+    @objc private func tick() {
+        let t = min(1, (CACurrentMediaTime() - begin) / DashboardMotion.growDuration)
+        reveal = 1 - pow(1 - t, 3)
+        if t >= 1 || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { stop() }
+        needsDisplay = true
+    }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        base = nil
+        needsDisplay = true
+    }
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        base = nil
+        needsDisplay = true
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard area == nil else { return }
+        let tracking = NSTrackingArea(
+            rect: .zero, options: [.activeAlways, .mouseEnteredAndExited, .mouseMoved, .inVisibleRect], owner: self)
+        addTrackingArea(tracking)
+        area = tracking
+    }
+    private func x(_ date: Date) -> CGFloat {
+        guard let d = data.speedTimeline?.domain else { return 0 }
+        return plot.minX + plot.width * date.timeIntervalSince(d.lowerBound)
+            / max(1, d.upperBound.timeIntervalSince(d.lowerBound))
+    }
+    private func date(_ x: CGFloat, _ d: ClosedRange<Date>) -> Date {
+        d.lowerBound.addingTimeInterval((x - plot.minX) / plot.width * d.upperBound.timeIntervalSince(d.lowerBound))
+    }
+    private func y(_ value: Double) -> CGFloat { plot.maxY - value / limit * plot.height }
+    private func boxFrame(_ bucket: TurnSpeedBucket, _ stats: TurnSpeedBucket.Distribution) -> CGRect {
+        let width = min(24, max(1, (x(bucket.end) - x(bucket.start)) * 0.62))
+        let top = y(stats.middle.upperBound)
+        return CGRect(x: x(bucket.center) - width / 2, y: top, width: width,
+                      height: max(2, y(stats.middle.lowerBound) - top))
     }
 
-    private func overlay(_ proxy: ChartProxy, timeline: TurnSpeedTimeline) -> some View {
-        GeometryReader { geometry in
-            if let plot = proxy.plotFrame {
-                let frame = geometry[plot]
-                let readoutTarget = keyboardTarget ?? hover.readoutTarget
-                let mark = readoutTarget.flatMap { tooltipMark($0, frame: frame, proxy: proxy, timeline: timeline) }
-                ZStack(alignment: .topLeading) {
-                    Canvas { context, _ in draw(context, proxy: proxy, timeline: timeline) }
-                        .frame(width: frame.width, height: frame.height)
-                        .mask(alignment: .leading) { Rectangle().frame(width: frame.width * reveal) }
-                        .offset(x: frame.minX, y: frame.minY)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                    Rectangle().fill(.clear).contentShape(Rectangle())
-                        .onContinuousHover { phase in
-                            switch phase {
-                            case .active(let location):
-                                keyboardTarget = nil
-                                hover.update(target(at: location, frame: frame, proxy: proxy, timeline: timeline))
-                                tooltipPointer.move(to: location, reposition: hover.readoutTarget != nil)
-                            case .ended: hover.update(nil)
-                            }
-                        }
-                        .onTapGesture { location in
-                            keyboardTarget = nil
-                            if let target = target(at: location, frame: frame, proxy: proxy, timeline: timeline) {
-                                select(target)
-                            }
-                        }
-                        .selectedTooltip(avoiding: mark, pointer: tooltipPointer,
-                                         keyboardAnchor: keyboardTarget != nil ? mark.map { CGPoint(x: $0.midX, y: $0.midY) } : nil) {
-                            if let readoutTarget { readout(readoutTarget).frame(width: 188, alignment: .leading) }
-                        }
-                }
-            }
+    private func paint(_ text: String, x: CGFloat, y: CGFloat, trailing: Bool = false) {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        let w = (text as NSString).size(withAttributes: [.font: font]).width
+        let left = max(0, min(bounds.maxX - w, x - (trailing ? w : w / 2)))
+        (text as NSString).draw(
+            at: .init(x: left, y: y), withAttributes: [.font: font, .foregroundColor: WorkspaceStyle.subtext])
+    }
+    private func drawPlot(_ timeline: TurnSpeedTimeline) {
+        guard let domain = timeline.domain else { return }
+        let calendar = timeline.calendar
+        let axis = Date.FormatStyle(locale: Localization.locale, calendar: calendar, timeZone: calendar.timeZone)
+        let format =
+            timeline.granularity == .hour
+            ? axis.hour().minute()
+            : (!calendar.isDate(domain.lowerBound, equalTo: domain.upperBound - 1, toGranularity: .year)
+                ? axis.year(.twoDigits).month(.abbreviated).day() : axis.month(.twoDigits).day(.twoDigits))
+        for tick in timeline.axisTicks {
+            paint(tick.labelDate.formatted(format), x: x(tick.position), y: plot.maxY + 7)
         }
-    }
-
-    private func clearPreview() {
-        keyboardTarget = nil
-        hover.update(nil)
-    }
-
-    private func tooltipMark(_ target: Target, frame: CGRect, proxy: ChartProxy, timeline: TurnSpeedTimeline) -> CGRect? {
-        guard let x = proxy.position(forX: target.plotTime(in: timeline)) else { return nil }
-        switch target {
-        case .bucket:
-            return CGRect(x: frame.minX + x - 12, y: frame.minY, width: 24, height: frame.height)
-        case .turn(let turn):
-            guard let y = proxy.position(forY: turn.speed) else { return nil }
-            return CGRect(x: frame.minX + x - 5, y: frame.minY + y - 5, width: 10, height: 10)
+        for i in 0...4 {
+            let speed = Double(i) * limit / 4
+            let y = y(speed)
+            NSColor.separatorColor.withAlphaComponent(0.3).setFill()
+            NSRect(x: plot.minX, y: y, width: plot.width, height: 0.5).fill()
+            paint(speed.formatted(.number.precision(.fractionLength(0...1))), x: plot.minX - 7, y: y - 6, trailing: true)
         }
-    }
-
-    private func draw(_ context: GraphicsContext, proxy: ChartProxy, timeline: TurnSpeedTimeline) {
-        // The axes are continuous and linear. Resolve their padded endpoints once
-        // per drawing pass; points and boxes then share the chart's pixel scale.
-        guard let domain = timeline.domain,
-              let firstX = proxy.position(forX: domain.lowerBound),
-              let lastX = proxy.position(forX: domain.upperBound),
-              let zeroY = proxy.position(forY: 0.0) else { return }
-        let limit = max(10, ceil(timeline.maxSpeed / 10) * 10)
-        guard let limitY = proxy.position(forY: limit) else { return }
-        let scaleX = (lastX - firstX) / domain.upperBound.timeIntervalSince(domain.lowerBound)
-        let scaleY = (limitY - zeroY) / limit
-        func x(_ time: Date) -> CGFloat { firstX + time.timeIntervalSince(domain.lowerBound) * scaleX }
-        func y(_ speed: Double) -> CGFloat { zeroY + speed * scaleY }
         let accent = WorkspaceStyle.localUsage
-        let surface = WorkspaceStyle.surface(scheme)
-        let highlightedBucket: Date?
-        if case .bucket(let start, _) = preview { highlightedBucket = start } else { highlightedBucket = selectedBucketStart }
-        func line(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat, color: Color, width: CGFloat) {
-            var path = Path()
-            path.move(to: CGPoint(x: x1, y: y1))
-            path.addLine(to: CGPoint(x: x2, y: y2))
-            context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: width, lineCap: .round))
-        }
-        func dot(_ turn: AgentTurn, at time: Date, radius: CGFloat, hollow: Bool) {
-            let x = x(time), y = y(turn.speed)
-            let path = Path(ellipseIn: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2))
-            context.fill(path, with: .color(hollow ? surface : accent))
-            if hollow { context.stroke(path, with: .color(accent), lineWidth: 1.25) }
-        }
         for bucket in timeline.buckets {
+            let cx = x(bucket.center)
             if let stats = bucket.distribution {
-                let start = x(bucket.start), end = x(bucket.end), center = x(bucket.center)
-                let lower = y(stats.middle.lowerBound), upper = y(stats.middle.upperBound), median = y(stats.median)
-                let low = y(stats.whiskers.lowerBound), high = y(stats.whiskers.upperBound)
-                let width = min(24, max(1, (end - start) * 0.62))
-                let height = max(2, lower - upper)
-                let rect = CGRect(x: center - width / 2, y: (lower + upper - height) / 2, width: width, height: height)
-                let inset = width * 0.16
-                line(center, low, center, lower, color: accent.opacity(0.55), width: 0.8)
-                line(center, upper, center, high, color: accent.opacity(0.55), width: 0.8)
-                let box = Path(roundedRect: rect, cornerRadius: min(4, width / 2))
-                context.fill(box, with: .color(accent.opacity(bucket.start == highlightedBucket ? 0.68 : 0.38)))
-                line(rect.minX + inset, median, rect.maxX - inset, median, color: WorkspaceStyle.text.opacity(0.88), width: 1.5)
+                let rect = boxFrame(bucket, stats)
+                let w = rect.width
+                let lo = y(stats.middle.lowerBound)
+                let hi = y(stats.middle.upperBound)
+                accent.withAlphaComponent(0.55).setFill()
+                for (a, b) in [(lo, y(stats.whiskers.lowerBound)), (y(stats.whiskers.upperBound), hi)] {
+                    NSRect(x: cx - 0.4, y: a, width: 0.8, height: max(0, b - a)).fill()
+                }
+                accent.withAlphaComponent(0.38).setFill()
+                NSBezierPath(roundedRect: rect, xRadius: min(4, w / 2), yRadius: min(4, w / 2)).fill()
+                WorkspaceStyle.text.withAlphaComponent(0.88).setFill()
+                NSRect(x: cx - 0.34 * w, y: y(stats.median) - 0.75, width: 0.68 * w, height: 1.5).fill()
             }
-            for turn in bucket.visiblePoints { dot(turn, at: bucket.center, radius: 2.5, hollow: bucket.distribution != nil) }
-        }
-        func highlight(_ turn: AgentTurn) {
-            let time = timeline.plotTime(for: turn)
-            dot(turn, at: time, radius: 5, hollow: true)
-            dot(turn, at: time, radius: 2, hollow: false)
-        }
-        if let selected { highlight(selected) }
-        if case .turn(let turn) = preview, turn.id != selected?.id {
-            highlight(turn)
+            for point in bucket.visiblePoints {
+                dot(cx, y(point.speed), radius: 2.5, hollow: bucket.distribution != nil)
+            }
         }
     }
-
-    private func target(at location: CGPoint, frame: CGRect, proxy: ChartProxy, timeline: TurnSpeedTimeline) -> Target? {
-        guard frame.contains(location) else { return nil }
-        let point = CGPoint(x: location.x - frame.minX, y: location.y - frame.minY)
-        guard let date: Date = proxy.value(atX: point.x) else { return nil }
-        let radius: CGFloat = 8
-        let first: Date = proxy.value(atX: max(0, point.x - radius)) ?? date
-        let last: Date = proxy.value(atX: min(frame.width, point.x + radius)) ?? date
-        var closest: AgentTurn?
-        var distance = radius
+    private func dot(_ cx: CGFloat, _ cy: CGFloat, radius: CGFloat, hollow: Bool) {
+        let p = NSBezierPath(ovalIn: .init(x: cx - radius, y: cy - radius, width: 2 * radius, height: 2 * radius))
+        (hollow ? WorkspaceStyle.surface : WorkspaceStyle.localUsage).setFill()
+        p.fill()
+        if hollow {
+            WorkspaceStyle.localUsage.setStroke()
+            p.lineWidth = 1.25
+            p.stroke()
+        }
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let timeline = data.speedTimeline, !timeline.buckets.isEmpty, bounds.width > 60 else { return }
+        if base?.size != bounds.size {
+            let image = NSImage(size: bounds.size)
+            image.lockFocusFlipped(true)
+            drawPlot(timeline)
+            image.unlockFocus()
+            base = image
+        }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        if reveal < 1 { CGRect(x: 0, y: 0, width: bounds.width * reveal, height: bounds.height).clip() }
+        base?.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        func mark(_ turn: AgentTurn) {
+            let cx = x(timeline.plotTime(for: turn))
+            let cy = y(turn.speed)
+            guard plot.insetBy(dx: -1, dy: -1).contains(CGPoint(x: cx, y: cy)) else { return }
+            dot(cx, cy, radius: 5, hollow: true)
+            dot(cx, cy, radius: 2, hollow: false)
+        }
+        if let selected { mark(selected) }
+        if case .turn(let turn) = preview { mark(turn) }
+        var start = selectedBucketStart
+        if case .bucket(let time, _) = preview { start = time }
+        if let start, let bucket = timeline.bucket(at: start), let stats = bucket.distribution {
+            WorkspaceStyle.localUsage.withAlphaComponent(0.39).setFill()
+            boxFrame(bucket, stats).fill()
+        }
+    }
+    private func target(_ p: NSPoint) -> Target? {
+        guard plot.contains(p), let timeline = data.speedTimeline, let d = timeline.domain else { return nil }
+        var best: AgentTurn?
+        var distance: CGFloat = 8
         func consider(_ turn: AgentTurn) {
-            guard let x = proxy.position(forX: timeline.plotTime(for: turn)), let y = proxy.position(forY: turn.speed) else { return }
-            let next = hypot(x - point.x, y - point.y)
-            if next < distance {
-                closest = turn
-                distance = next
+            let delta = hypot(x(timeline.plotTime(for: turn)) - p.x, y(turn.speed) - p.y)
+            if delta < distance {
+                distance = delta
+                best = turn
             }
         }
-        if selectedBucketStart == nil, let selected { consider(selected) }
-        for turn in timeline.points(in: first..<last) { consider(turn) }
-        if let closest { return .turn(closest) }
-        guard let bucket = timeline.bucket(at: date), bucket.distribution != nil else { return nil }
+        if let selected, selectedBucketStart == nil { consider(selected) }
+        for turn in timeline.points(in: date(p.x - 8, d)..<date(p.x + 8, d)) { consider(turn) }
+        if let best { return .turn(best) }
+        guard let bucket = timeline.bucket(at: date(p.x, d)), bucket.distribution != nil else { return nil }
         return .bucket(start: bucket.start, center: bucket.center)
     }
+    func clearPreview() {
+        dwell?.cancel()
+        tooltip.hide()
+        if visibleTip { setAccessibilityValue(nil) }
+        visibleTip = false
+        preview = nil
+        needsDisplay = true
+    }
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseExited(with event: NSEvent) { clearPreview() }
+    override func mouseMoved(with event: NSEvent) {
+        pointer = convert(event.locationInWindow, from: nil)
+        let hit = target(pointer)
+        if preview == hit {
+            if visibleTip, let hit { tooltip.move(to: pointer, avoiding: markFrame(hit)) }
+            return
+        }
+        clearPreview()
+        guard let hit else { return }
+        preview = hit
+        dwell = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            self?.show(hit)
+        }
+    }
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        if let hit = target(convert(event.locationInWindow, from: nil)) { select(hit) } else { onClearSelection() }
+    }
+    private func markFrame(_ target: Target) -> NSRect {
+        guard let timeline = data.speedTimeline else { return .zero }
+        switch target {
+        case .turn(let t): return CGRect(x: x(timeline.plotTime(for: t)) - 5, y: y(t.speed) - 5, width: 10, height: 10)
+        case .bucket(let start, let center):
+            let cy = y(timeline.bucket(at: start)?.distribution?.median ?? 0)
+            return CGRect(x: x(center) - 12, y: cy - 7, width: 24, height: 14)
+        }
+    }
 
-    private var targets: [Target] {
+    private func accessibilityMarkFrame(_ target: Target) -> CGRect {
+        if case .bucket(let start, _) = target,
+           let bucket = data.speedTimeline?.bucket(at: start),
+           let stats = bucket.distribution {
+            return boxFrame(bucket, stats)
+        }
+        return markFrame(target)
+    }
+
+    private func readoutLines(for target: Target, accessible: Bool = false) -> [String] {
+        guard let timeline = data.speedTimeline else { return [] }
+        switch target {
+        case .bucket(let start, _):
+            guard let b = timeline.bucket(at: start), let stats = b.distribution else { return [] }
+            let prefix = b.containsEstimates ? "≈ " : ""
+            return [
+                TurnFormat.speedBucket(b, granularity: timeline.granularity), LF("turns.count", b.turns.count),
+                LF(
+                    "turns.chart_middle", prefix + TurnFormat.number(stats.middle.lowerBound),
+                    TurnFormat.number(stats.middle.upperBound)),
+                LF("turns.chart_typical", prefix + TurnFormat.number(stats.median)),
+            ]
+        case .turn(let t):
+            let fast = t.inferenceSpeed?.isFast == true ? (accessible ? " · " + L("fast.title") : " ⚡︎") : ""
+            return [
+                clientName(t.client) + " · " + data.displayName(for: t) + fast,
+                TurnFormat.timestamp(t.start),
+                L("turns.speed") + "  "
+                    + LF("turns.speed_value", (t.durationEstimated ? "≈ " : "") + TurnFormat.number(t.speed)),
+                L("turns.ttft") + "  "
+                    + (t.ttftMs.map { LF("turns.seconds_value", TurnFormat.number(Double($0) / 1000)) } ?? "—"),
+                L("token.reasoning") + "  " + (t.reasoningTokens?.formatted(.number.locale(Localization.locale)) ?? "—"),
+            ]
+        }
+    }
+
+    private func show(_ target: Target) {
+        let text = readoutLines(for: target)
+        guard !text.isEmpty else { return }
+        let content = UI.column([], gap: 5).sized(188)
+        for (i, line) in text.enumerated() { content.addWide(UI.label(line, 11, i == 0 ? .semibold : .regular)) }
+        visibleTip = true
+        setAccessibilityValue(text.joined(separator: ", "))
+        tooltip.show(content, in: self, at: pointer, avoiding: markFrame(target))
+    }
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 123, 124:
+            let delta = event.keyCode == 123 ? -1 : 1
+            let all = targets
+            guard !all.isEmpty else { return }
+            let index = preview.flatMap { all.firstIndex(of: $0) } ?? (delta > 0 ? -1 : all.count)
+            let item = all[min(all.count - 1, max(0, index + delta))]
+            clearPreview()
+            preview = item
+            let rect = markFrame(item)
+            pointer = .init(x: rect.midX, y: rect.midY)
+            show(item)
+        case 36, 49: if let preview { select(preview) }
+        case 53:
+            clearPreview()
+            if hasChartSelection { onClearSelection() }
+        default: super.keyDown(with: event)
+        }
+    }
+    private lazy var targets: [Target] = {
         (data.speedTimeline?.buckets ?? []).flatMap { bucket in
             let points = bucket.visiblePoints.map(Target.turn)
             let targets = bucket.distribution == nil ? points : [.bucket(start: bucket.start, center: bucket.center)] + points
             return targets.sorted { $0.time < $1.time }
         }
-    }
-
-    private func move(_ delta: Int) {
-        let targets = targets
-        guard !targets.isEmpty else { return }
-        let index = preview.flatMap { targets.firstIndex(of: $0) } ?? (delta > 0 ? -1 : targets.count)
-        hover.update(nil)
-        keyboardTarget = targets[min(max(index + delta, 0), targets.count - 1)]
-    }
+    }()
 
     private func isSelected(_ target: Target) -> Bool {
         switch target {
@@ -319,35 +404,4 @@ struct TurnSpeedChart: View {
         }
     }
 
-    private func readout(_ target: Target) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            switch target {
-            case .bucket(let start, _):
-                if let timeline = data.speedTimeline, let bucket = timeline.bucket(at: start), let stats = bucket.distribution {
-                    let prefix = bucket.containsEstimates ? "≈ " : ""
-                    Text(TurnFormat.speedBucket(bucket, granularity: timeline.granularity)).fontWeight(.semibold)
-                    Text(LF("turns.count", bucket.turns.count)).foregroundStyle(.secondary)
-                    Text(LF("turns.chart_middle", prefix + TurnFormat.number(stats.middle.lowerBound),
-                            TurnFormat.number(stats.middle.upperBound)))
-                    Text(LF("turns.chart_typical", prefix + TurnFormat.number(stats.median)))
-                }
-            case .turn(let turn):
-                HStack(spacing: 6) {
-                    Text(clientName(turn.client) + " · " + data.displayName(for: turn)).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                    if let mode = turn.inferenceSpeed, mode.isFast {
-                        FastModeMark(title: L("fast.title"), helpText: mode.fastHelp)
-                    }
-                }
-                Text(TurnFormat.timestamp(turn.start)).foregroundStyle(.secondary)
-                readoutRow("turns.speed", LF("turns.speed_value",
-                                             (turn.durationEstimated ? "≈ " : "") + TurnFormat.number(turn.speed)))
-                readoutRow("turns.ttft", turn.ttftMs.map { LF("turns.seconds_value", TurnFormat.number(Double($0) / 1000)) } ?? "—")
-                readoutRow("token.reasoning", turn.reasoningTokens.map { $0.formatted(.number.locale(Localization.locale)) } ?? "—")
-            }
-        }.font(.caption).monospacedDigit()
-    }
-
-    private func readoutRow(_ key: String, _ value: String) -> some View {
-        HStack { Text(L(key)); Spacer(); Text(value) }
-    }
 }

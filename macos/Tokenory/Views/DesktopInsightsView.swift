@@ -2,42 +2,7 @@
 // [OUTPUT]: Equal-sized insight slots with activity squares, daily bars and accessible hover readings.
 // [POS]: Overview panel; all readings use the selected reporting range.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-import SwiftUI
-import Charts
-
-struct DesktopInsightsView: View {
-    let wide: Bool
-    let insights: OverviewQueryState<DesktopUsageInsights>?
-    let work: OverviewQueryState<AgentWorkReport>?
-    let deviceName: String?
-    @ScaledMetric(relativeTo: .body) var tileHeight: CGFloat = 200
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: OverviewSpacing.titleToCard) {
-            OverviewCardTitle(title: L("overview.insights"), symbol: .insights)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: OverviewSpacing.insightGridGap),
-                                     count: wide ? 3 : 2), spacing: OverviewSpacing.insightGridGap) {
-                if let insights {
-                    ForEach(UsageInsightKind.allCases, id: \.self) { kind in
-                        insights.tile(title: L(kind.rawValue), symbol: kind.glyph, showsStatus: kind == .streak) { value in
-                            UsageInsightCard(kind: kind, insights: value)
-                        }
-                        .frame(height: tileHeight)
-                        .accessibilityIdentifier(kind.rawValue)
-                    }
-                }
-                if let work {
-                    work.tile(title: L("work.title"), symbol: .agentWork) {
-                        AgentWorkTimeView(report: $0, deviceName: deviceName)
-                    }
-                    .frame(height: tileHeight)
-                }
-            }
-            // New data replaces the contents of each slot in place.
-            .transaction { $0.animation = nil }
-        }
-    }
-}
+import AppKit
 
 private enum UsageInsightKind: String, CaseIterable {
     case streak = "insight.streak"
@@ -65,389 +30,287 @@ private enum UsageInsightKind: String, CaseIterable {
     }
 }
 
-private struct UsageInsightCard: View {
-    let kind: UsageInsightKind
-    let insights: DesktopUsageInsights
-    @Environment(\.colorScheme) private var scheme
-    private let modelColors: [Color] = [.pink, WorkspaceStyle.localUsage, WorkspaceStyle.outputTokens]
+final class DesktopInsightsView: OVSection {
+    static func height(wide: Bool, usage: Bool, work: Bool) -> CGFloat {
+        let count = (usage ? UsageInsightKind.allCases.count : 0) + (work ? 1 : 0)
+        let columns = wide ? 3 : 2
+        let rows = (count + columns - 1) / columns
+        return 36 + CGFloat(rows * 212) - 12
+    }
 
-    var body: some View {
+    init(wide: Bool, insights: OverviewQueryState<DesktopUsageInsights>?, work: OverviewQueryState<AgentWorkReport>?,
+         deviceName: String?, width: CGFloat? = nil) {
+        let columns = wide ? 3 : 2
+        let height = Self.height(wide: wide, usage: insights != nil, work: work != nil)
+        let width = width ?? (wide ? 800 : 556)
+        let step = (width + 12) / CGFloat(columns)
+        let cell = step - 12
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        title("overview.insights", glyph: .insights)
+        var index = 0
+        func insert(_ view: OVInsightTile) {
+            place(view, CGFloat(index % columns) * step, 36 + CGFloat(index / columns) * 212, cell, 200)
+            index += 1
+        }
+        if let insights {
+            for kind in UsageInsightKind.allCases {
+                if case .loaded(let data) = insights { insert(UsageInsightCard(kind: kind, insights: data, width: cell)) }
+                else { insert(.status(kind.rawValue, glyph: kind.glyph, width: cell, state: insights, show: kind == .streak)) }
+            }
+        }
+        if let work {
+            if case .loaded(let data) = work { insert(AgentWorkTimeView(report: data, deviceName: deviceName, width: cell)) }
+            else { insert(.status("work.title", glyph: .agentWork, width: cell, state: work, show: true)) }
+        }
+    }
+    required init?(coder: NSCoder) { nil }
+}
+
+class OVInsightTile: OVInsightSurface {
+    init(titleKey: String, glyph: DesktopGlyph, width: CGFloat, help: String? = nil) {
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 200))
+        surface = WorkspaceStyle.surface
+        canDrawSubviewsIntoLayer = true
+        bordered = true
+        setAccessibilityIdentifier(titleKey)
+        let name = L(titleKey)
+        setAccessibilityRole(.group)
+        setAccessibilityElement(true)
+        setAccessibilityLabel(name)
+        if let help {
+            setAccessibilityHelp(help)
+            explanation = InsightReading(title: name, value: help)
+        }
+        place(DesktopSymbol(glyph, size: glyph == .agentWork ? 14 : 16), 18, 18, 16, 16)
+        label(name, 40, 18, width - 58, size: 11, weight: .medium)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    @discardableResult func valueLabel(_ text: String) -> NSTextField {
+        let natural = (text as NSString).size(withAttributes: [.font: DisplayNumberFont.native(size: 15)]).width
+        let size = max(10.5, min(15, 15 * (bounds.width - 36) / max(1, natural)))
+        return label(text, 18, 40, bounds.width - 36, 22, color: WorkspaceStyle.text, font: DisplayNumberFont.native(size: size))
+    }
+
+    static func status<V>(_ key: String, glyph: DesktopGlyph, width: CGFloat, state: OverviewQueryState<V>, show: Bool) -> OVInsightTile {
+        let tile = OVInsightTile(titleKey: key, glyph: glyph, width: width)
+        guard show else { tile.valueLabel("—"); return tile }
+        if case .failed(let message, let retry) = state {
+            tile.surface = WorkspaceStyle.warningSurface
+            let detail = NSTextField(wrappingLabelWithString: message)
+            detail.maximumNumberOfLines = 4
+            detail.isSelectable = true
+            detail.toolTip = message
+            tile.place(detail, 18, 46, width - 36, 78)
+            let button = OVButton(L("action.retry"), action: retry)
+            button.isBordered = true
+            button.bezelStyle = .rounded
+            tile.place(button, 18, 138, button.intrinsicContentSize.width + 8, 24)
+        } else {
+            let spinner = NSProgressIndicator()
+            spinner.controlSize = .small
+            spinner.style = .spinning
+            spinner.setAccessibilityLabel(L("usage.loading_stats"))
+            tile.place(spinner, 18, 46, 16, 16)
+            spinner.startAnimation(nil)
+        }
+        return tile
+    }
+}
+
+private final class UsageInsightCard: OVInsightTile {
+    private let insights: DesktopUsageInsights
+    init(kind: UsageInsightKind, insights i: DesktopUsageInsights, width: CGFloat) {
+        insights = i
+        var help = L(kind.rawValue + "_help")
+        if kind == .cache && i.cacheReadSavingsPartial { help += " " + L("insight.savings_partial_help") }
+        super.init(titleKey: kind.rawValue, glyph: kind.glyph, width: width, help: help)
+        let w = width - 36
+        func caption(_ text: String, _ y: CGFloat = 68, size: CGFloat = 11) {
+            let label = label(text, 18, y, w, size: size)
+            if label.intrinsicContentSize.width > w + 4 {
+                label.toolTip = text
+                label.font = .systemFont(ofSize: max(9, size * w / label.intrinsicContentSize.width))
+            }
+        }
         switch kind {
         case .streak:
-            metric(value: LF(insights.streakCurrent == 1 ? "insight.days_one" : "insight.days", insights.streakCurrent)) {
-                if insights.streakCurrent > 0 { caption(L("insight.streak_active")) }
-                caption(LF(insights.streakLongest == 1 ? "insight.longest_history_one" : "insight.longest_history", insights.streakLongest))
-                if !insights.streakDays.isEmpty {
-                    Spacer(minLength: 4)
-                    streakChart
-                }
+            valueLabel(LF(i.streakCurrent == 1 ? "insight.days_one" : "insight.days", i.streakCurrent))
+            if i.streakCurrent > 0 { caption(L("insight.streak_active")) }
+            caption(LF(i.streakLongest == 1 ? "insight.longest_history_one" : "insight.longest_history", i.streakLongest), i.streakCurrent > 0 ? 88 : 68)
+            if !i.streakDays.isEmpty { chartTitle = L("insight.recent_streak_days") }
+            let step = min(22, (w + 4) / CGFloat(max(1, i.streakDays.count)))
+            for (index, day) in i.streakDays.enumerated() {
+                let color = day.tokens == 0 ? WorkspaceStyle.subtext.withAlphaComponent(0.14) :
+                    WorkspaceStyle.localUsage.withAlphaComponent(i.streakDays.count - index <= i.streakCurrent ? 1 : 0.4)
+                let value = day.tokens > 0 ? compactTokens(day.tokens) + " Tokens" : L("insight.no_usage_day")
+                addMark(.init(x: 18 + CGFloat(index) * step, y: 166, width: step - 4, height: 16), color: color, radius: 3,
+                        reading: .init(title: Localization.day(day.key), value: value, markID: day.key))
             }
         case .monthlyPace:
-            metric(value: money(insights.monthlyPace)) {
-                if let days = insights.periodDays { caption(days == 1 ? L("insight.pace_basis_one") : LF("insight.pace_basis", days)) }
-                if let change = insights.costChange {
-                    caption(LF("insight.previous_change", (change >= 0 ? "↑ " : "↓ ") + percent(abs(change))))
-                }
-                if insights.recentPeriodDays.contains(where: { $0.cost != nil }) {
-                    Spacer(minLength: 4)
-                    InsightDailyBars(days: insights.recentPeriodDays, metric: .cost, color: WorkspaceStyle.costColor(scheme))
-                }
-            }
+            valueLabel(i.monthlyPace.map { usd($0) } ?? "—")
+            if let days = i.periodDays { caption(days == 1 ? L("insight.pace_basis_one") : LF("insight.pace_basis", days)) }
+            if let change = i.costChange { caption(LF("insight.previous_change", (change >= 0 ? "↑ " : "↓ ") + percent(abs(change))), 88) }
+            if i.recentPeriodDays.contains(where: { $0.cost != nil }) { dailyBars(i.recentPeriodDays, cost: true) }
         case .activeDay:
-            metric(value: insights.activeDayTokens.map { compactTokens(Int64($0.rounded())) + " Tokens" } ?? "—") {
-                if let cost = insights.activeDayCost { caption(LF("insight.active_day_cost", usd(cost))) }
-                if insights.dayCount > 0 { caption(LF(insights.dayCount == 1 ? "insight.active_days_basis_one" : "insight.active_days_basis", insights.activeDays, insights.dayCount)) }
-                if !insights.recentPeriodDays.isEmpty {
-                    Spacer(minLength: 4)
-                    InsightDailyBars(days: insights.recentPeriodDays, metric: .tokens,
-                                     color: WorkspaceStyle.localUsage, average: insights.activeDayTokens)
-                }
-            }
+            valueLabel(i.activeDayTokens.map { compactTokens(Int64($0.rounded())) + " Tokens" } ?? "—")
+            if let cost = i.activeDayCost { caption(LF("insight.active_day_cost", usd(cost))) }
+            if i.dayCount > 0 { caption(LF(i.dayCount == 1 ? "insight.active_days_basis_one" : "insight.active_days_basis", i.activeDays, i.dayCount), i.activeDayCost == nil ? 68 : 88) }
+            dailyBars(i.recentPeriodDays, cost: false)
         case .cache:
-            metric(value: optionalPercent(insights.cachedInputShare),
-                   explanation: L("insight.cached_input_help") + (insights.cacheReadSavingsPartial ? " " + L("insight.savings_partial_help") : "")) {
-                Spacer(minLength: 4)
-                shareBar(insights.cachedInputShare, color: WorkspaceStyle.cacheRead,
-                         first: insights.cachedInputShare.map { InsightReading(title: L("token.cache_read"), value: percent($0)) },
-                         second: insights.cachedInputShare.map { InsightReading(title: L("insight.other_input"), value: percent(1 - $0)) })
-                if let savings = insights.cacheReadSavingsUSD {
-                    let magnitude = abs(savings)
-                    let amount = magnitude > 0 && magnitude < 0.01 ? "< $0.01" : usd(magnitude)
-                    let key = savings < 0 ? "insight.extra_cost" : "insight.savings"
-                    caption(LF(key, amount))
-                } else {
-                    caption(L("insight.savings_unavailable"))
-                }
-            }
+            let share = i.cachedInputShare
+            valueLabel(share.map(percent) ?? "—")
+            shares([(share ?? 0, WorkspaceStyle.cacheRead, share.map { .init(title: L("token.cache_read"), value: percent($0)) }, nil),
+                    (1 - (share ?? 0), WorkspaceStyle.localUsage.withAlphaComponent(0.14), share.map { .init(title: L("insight.other_input"), value: percent(1 - $0)) }, nil)], y: 146)
+            if let savings = i.cacheReadSavingsUSD {
+                let amount = abs(savings) > 0 && abs(savings) < 0.01 ? "< $0.01" : usd(abs(savings))
+                caption(LF(savings < 0 ? "insight.extra_cost" : "insight.savings", amount), 166)
+            } else { caption(L("insight.savings_unavailable"), 166) }
         case .reasoning:
-            metric(value: optionalPercent(insights.reasoningShare)) {
-                Spacer(minLength: 4)
-                shareBar(insights.reasoningShare, color: WorkspaceStyle.reasoningTokens, remainder: WorkspaceStyle.outputTokens,
-                         first: tokenReading("token.reasoning", insights.reasoningTokens),
-                         second: tokenReading("token.output", insights.visibleOutputTokens))
-                HStack {
-                    caption(LF("insight.reasoning_amount", compactTokens(insights.reasoningTokens)))
-                    Spacer(minLength: 4)
-                    caption(LF("insight.output_amount", compactTokens(insights.visibleOutputTokens)))
-                }
-            }
+            let share = i.reasoningShare
+            valueLabel(share.map(percent) ?? "—")
+            let first = InsightReading(title: L("token.reasoning"), value: i.reasoningTokens.formatted(.number.locale(Localization.locale)) + " Tokens")
+            let second = InsightReading(title: L("token.output"), value: i.visibleOutputTokens.formatted(.number.locale(Localization.locale)) + " Tokens")
+            shares([(share ?? 0, WorkspaceStyle.reasoningTokens, first, nil),
+                    (1 - (share ?? 0), share == nil ? WorkspaceStyle.localUsage.withAlphaComponent(0.14) : WorkspaceStyle.outputTokens, share == nil ? nil : second, nil)], y: 146)
+            label(LF("insight.reasoning_amount", compactTokens(i.reasoningTokens)), 18, 166, w / 2)
+            label(LF("insight.output_amount", compactTokens(i.visibleOutputTokens)), 18 + w / 2, 166, w / 2, align: .right)
         case .peakWindow:
-            metric(value: peakWindow) {
-                if let share = insights.peakWindowShare { caption(LF("insight.peak_share", percent(share))) }
-                if let timed = insights.timedTokenShare, timed < 0.999 {
-                    caption(timed > 0 ? LF("insight.timed_share", percent(timed)) : L("insight.daily_only"))
-                }
-                if let peakStart = insights.peakWindowStart {
-                    Spacer(minLength: 4)
-                    InsightHourlyChart(values: insights.hourlyTokens, peakStart: peakStart)
-                }
+            valueLabel(i.peakWindowStart.map { String(format: "%02d:00–%02d:00", $0, ($0 + 3) % 24) } ?? "—")
+            if let share = i.peakWindowShare { caption(LF("insight.peak_share", percent(share))) }
+            if let timed = i.timedTokenShare, timed < 0.999 { caption(timed > 0 ? LF("insight.timed_share", percent(timed)) : L("insight.daily_only"), 88) }
+            if let start = i.peakWindowStart {
+                let chart = InsightHourlyChart(values: i.hourlyTokens, peakStart: start)
+                place(chart, 18, 126, w, 56)
+                ignore = chart.frame
             }
         case .modelFocus:
-            metric(value: optionalPercent(insights.topModelShare)) {
-                if !insights.topModels.isEmpty {
-                    caption(LF(insights.activeModelCount == 1 ? "insight.model_count_one" : "insight.model_count", insights.activeModelCount))
-                    Spacer(minLength: 4)
-                    modelBar
-                    ForEach(Array(insights.topModels.enumerated()), id: \.offset) { index, model in
-                        HStack(spacing: 4) {
-                            Circle().fill(modelColors[index % modelColors.count]).frame(width: 6, height: 6)
-                            Text(model.model).lineLimit(1).truncationMode(.middle)
-                            Spacer(minLength: 4)
-                            Text(percent(model.share)).monospacedDigit()
-                        }.font(.caption2).foregroundStyle(WorkspaceStyle.subtext)
-                        .insightReading(model.model, percent(model.share))
-                    }
+            valueLabel(i.topModelShare.map(percent) ?? "—")
+            if !i.topModels.isEmpty {
+                caption(LF(i.activeModelCount == 1 ? "insight.model_count_one" : "insight.model_count", i.activeModelCount))
+                let colors = [NSColor.systemPink, WorkspaceStyle.localUsage, WorkspaceStyle.outputTokens]
+                var segments: [(Double, NSColor, InsightReading?, String?)] = []
+                let offset = 182 - CGFloat(i.topModels.count) * 21
+                for (j, model) in i.topModels.enumerated() {
+                    let reading = InsightReading(title: model.model, value: percent(model.share))
+                    let color = colors[j % colors.count]
+                    legendRow(reading, value: reading.value, color: color, y: offset + CGFloat(j) * 21, size: 10)
+                    segments.append((model.share, color, reading, nil))
                 }
+                let other = max(0, 1 - i.topModels.reduce(0) { $0 + $1.share })
+                segments.append((other, WorkspaceStyle.localUsage.withAlphaComponent(0.14), .init(title: L("insight.other_models"), value: percent(other)), nil))
+                shares(segments, y: offset - 17)
             }
         case .perRequest:
-            metric(value: insights.tokensPerRequest.map { compactTokens(Int64($0.rounded())) + " Tokens" } ?? "—") {
-                caption(requestSummary).lineLimit(1).minimumScaleFactor(0.8)
-                if !insights.dailyTokensPerRequest.isEmpty {
-                    Spacer(minLength: 4)
-                    requestChart
+            valueLabel(i.tokensPerRequest.map { compactTokens(Int64($0.rounded())) + " Tokens" } ?? "—")
+            if let count = i.requestCount, count > 0 {
+                var line = LF(i.requestCoveragePartial ? "insight.counted_requests" : "insight.request_count", count)
+                if let cost = i.costPerRequest { line += " · " + LF("insight.cost_per_request", cost > 0 && cost < 0.01 ? "< $0.01" : usd(cost)) }
+                caption(line)
+            } else { caption(L("insight.request_count_unavailable")) }
+            let days = i.dailyTokensPerRequest
+            if let first = days.first, let last = days.last {
+                chartTitle = L("insight.daily_request_average")
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = i.reportingTimeZone
+                let end = calendar.date(byAdding: .day, value: 1, to: last.date) ?? last.date
+                let duration = max(1, end.timeIntervalSince(first.date))
+                let maximum = max(1, days.map(\.averageTokens).max() ?? 1)
+                for day in days {
+                    let x = 18 + w * day.date.timeIntervalSince(first.date) / duration
+                    let next = calendar.date(byAdding: .day, value: 1, to: day.date) ?? day.date
+                    let step = w * next.timeIntervalSince(day.date) / duration
+                    let h = 48 * day.averageTokens / maximum
+                    let text = Int64(day.averageTokens.rounded()).formatted(.number.locale(Localization.locale)) + " Tokens"
+                    addMark(.init(x: x + step * 0.12, y: 182 - h, width: step * 0.76, height: h),
+                            color: WorkspaceStyle.localUsage.withAlphaComponent(0.75),
+                            reading: .init(title: Localization.day(day.key), value: text, markID: day.key),
+                            hit: .init(x: x, y: 134, width: step, height: 48))
                 }
             }
         case .rhythm:
-            metric(value: insights.weekdayToWeekendRatio.map { $0.formatted(.number.precision(.fractionLength(1)).locale(Localization.locale)) + "×" } ?? "—") {
-                Spacer(minLength: 4)
-                comparisonRow(L("insight.weekday"), value: insights.weekdayAverageTokens, days: insights.weekdayAverageDays, color: WorkspaceStyle.localUsage)
-                comparisonRow(L("insight.weekend"), value: insights.weekendAverageTokens, days: insights.weekendAverageDays, color: WorkspaceStyle.outputTokens)
+            valueLabel(i.weekdayToWeekendRatio.map { $0.formatted(.number.precision(.fractionLength(1)).locale(Localization.locale)) + "×" } ?? "—")
+            let maximum = max(i.weekdayAverageTokens ?? 0, i.weekendAverageTokens ?? 0)
+            for j in 0...1 {
+                let name = L(j == 0 ? "insight.weekday" : "insight.weekend")
+                let days = j == 0 ? i.weekdayAverageDays : i.weekendAverageDays
+                let average = j == 0 ? i.weekdayAverageTokens : i.weekendAverageTokens
+                let value = average.map { LF(days == 1 ? "insight.average_days_one" : "insight.average_days", compactTokens(Int64($0.rounded())), days) } ?? "—"
+                let y = CGFloat(102 + j * 44)
+                let first = OVText.width(name, 11)
+                label(name, 18, y, first)
+                label(value, 18 + first + 4, y, w - first - 4, align: .right)
+                let fraction = maximum > 0 ? (average ?? 0) / maximum : 0
+                addMark(.init(x: 18, y: y + 24, width: w, height: 6), color: WorkspaceStyle.localUsage.withAlphaComponent(0.14))
+                addMark(.init(x: 18, y: y + 24, width: w * fraction, height: 6),
+                        color: j == 0 ? WorkspaceStyle.localUsage : WorkspaceStyle.outputTokens,
+                        reading: .init(title: name, value: value), hit: .init(x: 18, y: y, width: w, height: 34))
             }
         }
     }
+    required init?(coder: NSCoder) { nil }
 
-    private func metric<Content: View>(value: String, explanation: String? = nil, @ViewBuilder content: () -> Content) -> some View {
-        WorkspacePanel {
-            VStack(alignment: .leading, spacing: 8) {
-                InsightTileTitle(title: L(kind.rawValue), symbol: kind.glyph)
-                Text(value).font(DisplayNumberFont.font(for: .title3)).foregroundStyle(WorkspaceStyle.text)
-                    .lineLimit(1).minimumScaleFactor(0.7)
-                content()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .accessibilityElement(children: .contain)
+    private func percent(_ value: Double) -> String {
+        value.formatted(.percent.precision(.fractionLength(0...1)).locale(Localization.locale))
+    }
+    private func dailyBars(_ data: [InsightDay], cost: Bool) {
+        guard !data.isEmpty else { return }
+        chartTitle = L(cost ? "insight.daily_cost" : "usage.tokens")
+        let width = bounds.width - 36
+        let values = data.map { cost ? $0.cost : Double($0.tokens) }
+        let maximum = max(1e-8, values.compactMap { $0 }.max() ?? 0, cost ? 0 : insights.activeDayTokens ?? 0)
+        let step = width / CGFloat(data.count == 1 ? 8 : max(1, data.count))
+        let color = cost ? WorkspaceStyle.costColor : WorkspaceStyle.localUsage
+        for (index, day) in data.enumerated() {
+            let h = 48 * (values[index] ?? 0) / maximum
+            let x = 18 + (data.count == 1 ? width / 2 - step / 2 : step * CGFloat(index))
+            let reading = cost ? (day.cost.map { usd($0) } ?? L("insight.unavailable_day_cost")) : compactTokens(day.tokens) + " Tokens"
+            addMark(.init(x: x + step * 0.14, y: 182 - h, width: step * 0.72, height: h), color: color.withAlphaComponent(0.8),
+                    reading: .init(title: Localization.day(day.key), value: reading, markID: day.key),
+                    hit: .init(x: x, y: 134, width: step, height: 48))
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .insightHover(title: L(kind.rawValue), explanation: explanation ?? L(kind.rawValue + "_help"))
-    }
-
-    private func caption(_ value: String) -> some View {
-        Text(value).font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-    }
-
-    private func tokenReading(_ title: String, _ count: Int64) -> InsightReading {
-        InsightReading(title: L(title), value: count.formatted(.number.locale(Localization.locale)) + " Tokens")
-    }
-
-    private func shareBar(_ fraction: Double?, color: Color, remainder: Color = WorkspaceStyle.localUsage.opacity(0.14),
-                          first: InsightReading? = nil, second: InsightReading? = nil, markID: String? = nil) -> some View {
-        InsightPlot { tint in
-            GeometryReader { geometry in
-                let share = min(max(fraction ?? 0, 0), 1)
-                HStack(spacing: 0) {
-                    Rectangle().fill(tint(color, markID ?? first?.title)).frame(width: geometry.size.width * share)
-                        .insightReading(first)
-                    let track = fraction == nil ? WorkspaceStyle.localUsage.opacity(0.14) : remainder
-                    Rectangle().fill(tint(track, second?.title)).insightReading(fraction == nil ? nil : second)
-                }.clipShape(Capsule())
-            }
-        }.frame(height: 6).padding(.vertical, 4).accessibilityHidden(true)
-    }
-
-    private var modelBar: some View {
-        InsightPlot { tint in
-            GeometryReader { geometry in
-                HStack(spacing: 0) {
-                    ForEach(Array(insights.topModels.enumerated()), id: \.offset) { index, model in
-                        Rectangle().fill(tint(modelColors[index % modelColors.count], model.model))
-                            .frame(width: geometry.size.width * min(max(model.share, 0), 1))
-                            .insightReading(model.model, percent(model.share))
-                    }
-                    let otherShare = max(0, 1 - insights.topModels.reduce(0) { $0 + $1.share })
-                    let others = L("insight.other_models")
-                    Rectangle().fill(tint(WorkspaceStyle.localUsage.opacity(0.14), others))
-                        .insightReading(otherShare > 0 ? InsightReading(title: others, value: percent(otherShare)) : nil)
-                }.clipShape(Capsule())
-            }
-        }.frame(height: 6).padding(.vertical, 4).accessibilityHidden(true)
-    }
-
-    private var requestSummary: String {
-        guard let count = insights.requestCount, count > 0 else { return L("insight.request_count_unavailable") }
-        let countText = LF(insights.requestCoveragePartial ? "insight.counted_requests" : "insight.request_count", count)
-        guard let cost = insights.costPerRequest else { return countText }
-        let costText = LF("insight.cost_per_request", cost > 0 && cost < 0.01 ? "< $0.01" : usd(cost))
-        return countText + " · " + costText
-    }
-
-    private var streakChart: some View {
-        InsightPlot { tint in
-            HStack(spacing: 4) {
-                let days = insights.streakDays
-                ForEach(days.indices, id: \.self) { index in
-                    let day = days[index]
-                    let inStreak = days.count - index <= insights.streakCurrent
-                    let color = day.tokens == 0 ? WorkspaceStyle.subtext.opacity(0.14)
-                        : WorkspaceStyle.localUsage.opacity(inStreak ? 1 : 0.4)
-                    let reading = day.tokens > 0 ? compactTokens(day.tokens) + " Tokens" : L("insight.no_usage_day")
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(tint(color, day.key))
-                        .frame(maxWidth: 18)
-                        .frame(height: 16)
-                        .insightReading(InsightReading(title: Localization.day(day.key), value: reading, markID: day.key))
-                        .accessibilityLabel(Localization.day(day.key))
-                        .accessibilityValue(reading)
-                }
-            }
+        if !cost, let average = insights.activeDayTokens, average > 0 {
+            dashedAverage = CGRect(x: 18, y: 182 - 48 * average / maximum, width: width, height: 1)
+            averageReading = compactTokens(Int64(average.rounded())) + " Tokens"
         }
-        .accessibilityLabel(L("insight.recent_streak_days"))
-    }
-
-    private var requestChart: some View {
-        var reportingCalendar = Calendar(identifier: .gregorian)
-        reportingCalendar.timeZone = insights.reportingTimeZone
-        let calendar = reportingCalendar
-        let days = Dictionary(uniqueKeysWithValues: insights.dailyTokensPerRequest.map { ($0.date, $0) })
-        return InsightPlot { tint in
-            Chart(insights.dailyTokensPerRequest) { day in
-                BarMark(x: .value(L("field.date"), day.date, unit: .day),
-                        y: .value(L("insight.per_request"), day.averageTokens))
-                    .foregroundStyle(tint(WorkspaceStyle.localUsage.opacity(0.75), day.key))
-                    .accessibilityLabel(Localization.day(day.key))
-                    .accessibilityValue(compactTokens(Int64(day.averageTokens.rounded())) + " Tokens")
-            }
-            .chartYAxis(.hidden)
-            .chartXAxis(.hidden)
-            .insightPlotReadout { proxy, x in
-                guard let date: Date = proxy.value(atX: x),
-                      let interval = calendar.dateInterval(of: .day, for: date),
-                      let day = days[interval.start],
-                      let left = proxy.position(forX: interval.start),
-                      let right = proxy.position(forX: interval.end), left <= right else { return nil }
-                let tokens = Int64(day.averageTokens.rounded()).formatted(.number.locale(Localization.locale))
-                return InsightReading(title: Localization.day(day.key), value: tokens + " Tokens", markID: day.key, plotX: left...right)
-            }
-        }
-        .frame(height: 48)
-        .environment(\.calendar, calendar)
-        .environment(\.timeZone, insights.reportingTimeZone)
-        .environment(\.locale, Localization.locale)
-        .accessibilityLabel(L("insight.daily_request_average"))
-    }
-
-    private func comparisonRow(_ title: String, value: Double?, days: Int, color: Color) -> some View {
-        let maximum = max(insights.weekdayAverageTokens ?? 0, insights.weekendAverageTokens ?? 0)
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title)
-                Spacer(minLength: 2)
-                Text(value.map { LF(days == 1 ? "insight.average_days_one" : "insight.average_days", compactTokens(Int64($0.rounded())), days) } ?? "—").monospacedDigit()
-            }.font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-            shareBar(maximum > 0 ? (value ?? 0) / maximum : nil, color: color, markID: title)
-        }
-        .insightReading(title, value.map { LF(days == 1 ? "insight.average_days_one" : "insight.average_days", compactTokens(Int64($0.rounded())), days) } ?? "—")
-        .accessibilityLabel(title)
-        .accessibilityValue(value.map { LF(days == 1 ? "insight.average_days_one" : "insight.average_days", compactTokens(Int64($0.rounded())), days) } ?? "—")
-    }
-
-    private var peakWindow: String {
-        guard let start = insights.peakWindowStart else { return "—" }
-        return String(format: "%02d:00–%02d:00", start, (start + 3) % 24)
-    }
-    private func optionalPercent(_ value: Double?) -> String { value.map(percent) ?? "—" }
-    private func percent(_ value: Double) -> String { value.formatted(.percent.precision(.fractionLength(0...1)).locale(Localization.locale)) }
-    private func money(_ value: Double?) -> String { value.map { usd($0) } ?? "—" }
-}
-
-
-private struct InsightDailyBars: View {
-    enum Metric {
-        case tokens, cost
-
-        var title: String { L(self == .tokens ? "usage.tokens" : "insight.daily_cost") }
-        func value(for day: InsightDay) -> Double? { self == .tokens ? Double(day.tokens) : day.cost }
-        func label(_ value: Double?) -> String {
-            guard let value else { return L("insight.unavailable_day_cost") }
-            return self == .tokens ? compactTokens(Int64(value.rounded())) + " Tokens" : usd(value)
-        }
-    }
-
-    let days: [InsightDay]
-    let metric: Metric
-    let color: Color
-    var average: Double? = nil
-    private let halfBar = 0.36
-
-    var body: some View {
-        let domain = days.count == 1 ? -4.0...4.0 : -0.5...(Double(days.count) - 0.5)
-        InsightPlot { tint in
-            Chart {
-                ForEach(days.indices, id: \.self) { index in
-                    let day = days[index]
-                    if let value = metric.value(for: day) {
-                        let x = Double(index)
-                        RectangleMark(xStart: .value(L("field.date"), x - halfBar),
-                                      xEnd: .value(L("field.date"), x + halfBar),
-                                      yStart: .value(metric.title, 0),
-                                      yEnd: .value(metric.title, value))
-                            .foregroundStyle(tint(color.opacity(0.8), day.key))
-                            .cornerRadius(2)
-                            .accessibilityLabel(Localization.day(day.key))
-                            .accessibilityValue(metric.label(value))
-                    }
-                }
-                if let average, average > 0 {
-                    RuleMark(y: .value(L("insight.active_day"), average))
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                        .foregroundStyle(WorkspaceStyle.subtext.opacity(0.65))
-                        .accessibilityLabel(L("insight.active_day"))
-                        .accessibilityValue(metric.label(average))
-                }
-            }
-            .chartXScale(domain: domain, range: .plotDimension(padding: 0))
-            .chartXAxis(.hidden)
-            .chartYAxis(.hidden)
-            .insightPlotReadout { proxy, x in
-                guard let position: Double = proxy.value(atX: x) else { return nil }
-                let index = Int(position.rounded())
-                guard days.indices.contains(index),
-                      let left = proxy.position(forX: Double(index) - halfBar),
-                      let right = proxy.position(forX: Double(index) + halfBar), left <= right else { return nil }
-                let day = days[index]
-                return InsightReading(title: Localization.day(day.key), value: metric.label(metric.value(for: day)),
-                                      markID: day.key, plotX: left...right)
-            }
-        }
-        .frame(height: 48)
-        .accessibilityLabel(metric.title)
     }
 }
 
-struct InsightHourlyChart: View {
-    let values: [Int64]
-    let peakStart: Int?
-    private let halfBar = 0.4
-
-    var body: some View {
-        VStack(spacing: 4) {
-            InsightPlot { tint in
-                Chart(Array(values.enumerated()), id: \.offset) { hour, tokens in
-                    let isPeak = peakStart.map { (hour - $0 + 24) % 24 < 3 } ?? false
-                    let color = isPeak ? WorkspaceStyle.localUsage : WorkspaceStyle.localUsage.opacity(0.25)
-                    RectangleMark(xStart: .value("Hour", Double(hour) - halfBar),
-                                  xEnd: .value("Hour", Double(hour) + halfBar),
-                                  yStart: .value("Tokens", 0), yEnd: .value("Tokens", tokens))
-                        .foregroundStyle(tint(color, String(hour)))
-                        .cornerRadius(2)
-                        .accessibilityLabel(String(format: "%02d:00", hour))
-                        .accessibilityValue(compactTokens(tokens) + " Tokens")
-                }
-                .chartXScale(domain: -halfBar...(23 + halfBar), range: .plotDimension(padding: 0))
-                .chartXAxis(.hidden)
-                .chartYAxis(.hidden)
-                .insightPlotReadout { proxy, x in
-                    guard let position: Double = proxy.value(atX: x) else { return nil }
-                    let hour = Int(position.rounded())
-                    guard values.indices.contains(hour),
-                          let left = proxy.position(forX: Double(hour) - halfBar),
-                          let right = proxy.position(forX: Double(hour) + halfBar), left <= right else { return nil }
-                    return InsightReading(title: String(format: "%02d:00–%02d:00", hour, (hour + 1) % 24),
-                                          value: values[hour].formatted(.number.locale(Localization.locale)) + " Tokens",
-                                          markID: String(hour), plotX: left...right)
-                }
-            }
-            GeometryReader { geometry in
-                ZStack {
-                    HStack {
-                        Text(verbatim: "00")
-                        Spacer(minLength: 0)
-                        Text(verbatim: "23")
-                    }
-                    ForEach([6, 12, 18], id: \.self) { hour in
-                        Text(verbatim: String(format: "%02d", hour))
-                            .position(x: geometry.size.width * (Double(hour) + halfBar) / (23 + 2 * halfBar),
-                                      y: geometry.size.height / 2)
-                    }
-                }
-            }
-            .frame(height: 14)
-            .font(.caption2).monospacedDigit().foregroundStyle(.secondary)
-            .accessibilityHidden(true)
-        }
-        .frame(height: 56)
+final class InsightHourlyChart: OVInsightSurface {
+    private let values: [Int64]
+    private let peakStart: Int?
+    init(values: [Int64], peakStart: Int?) {
+        self.values = values
+        self.peakStart = peakStart
+        super.init(frame: .zero)
+        setAccessibilityRole(.group)
+        setAccessibilityElement(true)
+        setAccessibilityLabel(L("insight.peak_window"))
     }
-}
-
-struct InsightTileTitle: View {
-    let title: String
-    let symbol: DesktopGlyph
-
-    var body: some View {
-        HStack(spacing: 6) {
-            DesktopSymbol(symbol, size: symbol == .agentWork ? 14 : 16)
-                .frame(width: 16, height: 16)
-                .accessibilityHidden(true)
-            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(WorkspaceStyle.subtext)
+    required init?(coder: NSCoder) { nil }
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        resetMarks()
+        let peak = Double(max(1, values.max() ?? 1))
+        let step = newSize.width / 23.8
+        for (hour, count) in values.enumerated() {
+            let peakHour = peakStart.map { (hour - $0 + 24) % 24 < 3 } ?? false
+            let color = WorkspaceStyle.localUsage.withAlphaComponent(peakHour ? 1 : 0.25)
+            let h = (newSize.height - 18) * Double(count) / peak
+            let x = CGFloat(hour) * step
+            let r = InsightReading(title: String(format: "%02d:00–%02d:00", hour, (hour + 1) % 24),
+                                   value: count.formatted(.number.locale(Localization.locale)) + " Tokens", markID: String(hour))
+            addMark(.init(x: x, y: newSize.height - 18 - h, width: step * 0.8, height: h), color: color,
+                    reading: r, hit: .init(x: x - step * 0.1, y: 0, width: step, height: max(1, newSize.height - 18)))
+        }
+        needsDisplay = true
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        for hour in [0, 6, 12, 18, 23] {
+            let x = min(bounds.width - 20, max(0, (CGFloat(hour) + 0.4) * bounds.width / 23.8 - 10))
+            OVText.draw(String(format: "%02d", hour), rect: CGRect(x: x, y: bounds.height - 14, width: 20, height: 14),
+                        size: 10, color: .secondaryLabelColor, align: .center)
         }
     }
 }

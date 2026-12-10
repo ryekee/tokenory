@@ -4,7 +4,6 @@
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import Observation
-import SwiftUI
 import UniformTypeIdentifiers
 
 private func sourceDisplayName(_ source: String) -> String {
@@ -53,228 +52,6 @@ final class ImportDraft {
     var busy: Bool { operation != nil }
 }
 
-struct ImportView: View {
-    private struct PendingUndo {
-        let id: String
-        let source: String
-        let dates: String
-    }
-
-    @Environment(UsageStore.self) private var store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Bindable var draft: ImportDraft
-    @State private var pendingUndo: PendingUndo?
-
-    var body: some View {
-        WorkspacePanel {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Text(L("nav.imports")).font(.callout.weight(.semibold))
-                    Spacer()
-                    SettingsProgressIndicator(active: draft.operation == .preview || draft.operation == .undo)
-                    Button(L("import.choose"), action: choose).settingsActionForeground().fixedSize()
-                }
-                if let notice = draft.notice {
-                    Label(notice, systemImage: "checkmark.circle").font(.callout).foregroundStyle(.secondary)
-                        .transition(.opacity)
-                }
-                if let failure = draft.failure, failure.operation != .apply {
-                    WorkspaceErrorMessage(title: failure.operation.failureTitle,
-                                          note: failure.operation == .preview ? L("import.formats_hint") : nil,
-                                          detail: failure.detail) {}
-                        .transition(.opacity)
-                }
-                if let preview = draft.preview {
-                    VStack(alignment: .leading, spacing: 14) {
-                        Divider()
-                        previewDetails(preview)
-                    }
-                    .transition(.opacity)
-                }
-                if !store.sources["batches"].array.isEmpty {
-                    Divider()
-                    DisclosureGroup(L("import.batches")) { batchHistory }
-                }
-            }
-        }
-        .clipped()
-        .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: draft.notice)
-        .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: draft.failure != nil)
-        .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: draft.preview != nil)
-        .disabled(draft.busy)
-        .alert(L("import.confirm_undo"), isPresented: Binding(
-            get: { pendingUndo != nil },
-            set: { if !$0 { pendingUndo = nil } }
-        ), presenting: pendingUndo) { batch in
-            Button(L("action.cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
-            Button(L("import.undo"), role: .destructive) { undo(batch.id) }
-        } message: { batch in
-            Text(LF("import.undo_scope", batch.source, batch.dates))
-        }
-    }
-
-    private func previewDetails(_ preview: ImportPreview) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(sourceDisplayName(preview.source)).font(.caption).foregroundStyle(.secondary)
-            if let file = draft.previewFile {
-                Text(verbatim: file.lastPathComponent)
-                    .font(.callout).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.middle)
-            }
-            Text("\(Text(preview.tokens.formatted(.number.locale(Localization.locale))).font(DisplayNumberFont.font(for: .title2))) tokens")
-                .font(.title2)
-            Text(LF("import.summary", Localization.dateRange(preview.start, preview.end), preview.dayCount, preview.rowCount))
-                .font(.callout).foregroundStyle(.secondary)
-            if preview.sourceTimezone == nil {
-                Toggle(L("import.keep_dates"), isOn: $draft.acceptedDates).toggleStyle(.checkbox).controlSize(.small)
-            }
-            if !preview.partialDates.isEmpty {
-                Toggle(LF("import.partial_dates", preview.partialDates.map(Localization.day).formatted(.list(type: .and).locale(Localization.locale))), isOn: $draft.acceptedPartial)
-                    .toggleStyle(.checkbox).controlSize(.small)
-            }
-            if !preview.conflicts.isEmpty {
-                Divider()
-                Text(L("import.conflicts"))
-                if preview.conflicts.count > 1 {
-                    HStack {
-                        Button(L("import.keep_all")) { for c in preview.conflicts { draft.choices[c.id] = "existing" } }
-                            .settingsActionForeground()
-                        Button(L("import.replace_all")) { for c in preview.conflicts { draft.choices[c.id] = "imported" } }
-                            .settingsActionForeground()
-                    }
-                }
-                ForEach(preview.conflicts) { conflict in
-                    HStack {
-                        BrandIcon(name: conflict.client, kind: .tool)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(clientName(conflict.client)).fontWeight(.medium)
-                            Text(Localization.day(conflict.date)).font(.caption).foregroundStyle(.secondary)
-                            Text(LF("import.compare", compactTokens(conflict.existingTokens), compactTokens(conflict.incomingTokens))).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        VStack(alignment: .leading, spacing: 2) {
-                            sourceChoice(LF("import.existing", sourceDisplayName(conflict.existingSource)), value: "existing", id: conflict.id)
-                            sourceChoice(L("import.incoming"), value: "imported", id: conflict.id)
-                        }.accessibilityElement(children: .contain)
-                    }
-                }
-            }
-            if let failure = draft.failure, failure.operation == .apply {
-                WorkspaceErrorMessage(title: failure.operation.failureTitle, detail: failure.detail) {
-                    if let file = draft.previewFile {
-                        Button(L("import.preview")) { readPreview(file) }.settingsActionForeground()
-                    }
-                }
-                .transition(.opacity)
-            }
-            HStack(spacing: 8) {
-                Spacer()
-                Button(L("action.cancel")) { draft.preview = nil; draft.previewFile = nil; draft.failure = nil }
-                    .settingsActionForeground()
-                SettingsProgressIndicator(active: draft.operation == .apply)
-                Button(L("import.apply")) { apply(preview) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled((!draft.acceptedDates && preview.sourceTimezone == nil)
-                              || (!draft.acceptedPartial && !preview.partialDates.isEmpty))
-            }
-        }
-    }
-
-    private func sourceChoice(_ title: String, value: String, id: String) -> some View {
-        let selected = draft.choices[id] == value
-        return Button { draft.choices[id] = value } label: {
-            HStack(spacing: 6) {
-                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
-                Text(title)
-            }
-            .font(.callout)
-            .foregroundStyle(selected ? WorkspaceStyle.selection : .primary)
-            .animation(DashboardMotion.animation(DashboardMotion.state, reduceMotion: reduceMotion), value: selected)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(WorkspaceHoverStyle())
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    @ViewBuilder private var batchHistory: some View {
-        ForEach(store.sources["batches"].array, id: \.self) { batch in
-            let source = sourceDisplayName(batch["preview"]["source"].string ?? "")
-            let dates = Localization.dateRange(batch["preview"]["start"].string ?? "", batch["preview"]["end"].string ?? "")
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(source)
-                    Text(dates).font(.caption).foregroundStyle(.secondary)
-                    Text(LF("import.batch_status", compactTokens(batch["preview"]["tokens"].int ?? 0), batch["active"].bool == true ? L("import.active") : L("import.undone"))).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if batch["active"].bool == true, let id = batch["id"].string {
-                    Button(L("import.undo")) { pendingUndo = PendingUndo(id: id, source: source, dates: dates) }
-                        .settingsActionForeground()
-                }
-            }.padding(.vertical, 4)
-        }
-    }
-
-    private func choose() {
-        guard !draft.busy, let file = FilePanels.open() else { return }
-        readPreview(file)
-    }
-
-    private func readPreview(_ file: URL) {
-        guard !draft.busy else { return }
-        draft.operation = .preview; draft.notice = nil; draft.failure = nil
-        draft.preview = nil; draft.previewFile = nil
-        draft.choices = [:]; draft.acceptedDates = false; draft.acceptedPartial = false
-        Task {
-            defer { draft.operation = nil }
-            do {
-                let preview = try await store.perform("importPreview", payload: .object(["source": .string("auto"), "path": .string(file.path)])).decode(ImportPreview.self)
-                draft.preview = preview
-                draft.previewFile = file
-                draft.choices = Dictionary(uniqueKeysWithValues: preview.conflicts.map { ($0.id, "existing") })
-            } catch {
-                draft.failure = (.preview, file.lastPathComponent + "\n" + error.localizedDescription)
-            }
-        }
-    }
-    private func apply(_ p: ImportPreview) {
-        guard !draft.busy else { return }
-        draft.operation = .apply; draft.notice = nil; draft.failure = nil
-        Task {
-            defer { draft.operation = nil }
-            do {
-                let result = try await store.perform("importApply", payload: .object(["id": .string(p.id), "options": .object([
-                    "acceptOriginalDates": .bool(draft.acceptedDates), "acceptPartialDates": .bool(draft.acceptedPartial),
-                    "resolutions": .object(draft.choices.mapValues(JSONValue.string))
-                ])]))
-                await store.loadManagement(.data, notifyOnFailure: false)
-                await store.refresh()
-                draft.notice = result["alreadyImported"].bool == true ? L("import.duplicate") : L("import.complete")
-                draft.preview = nil; draft.previewFile = nil
-            } catch {
-                draft.failure = (.apply, error.localizedDescription)
-            }
-        }
-    }
-    private func undo(_ id: String) {
-        guard !draft.busy else { return }
-        draft.operation = .undo; draft.notice = nil; draft.failure = nil
-        Task {
-            defer { draft.operation = nil }
-            do {
-                _ = try await store.perform("importUndo", payload: .object(["id": .string(id)]))
-                await store.loadManagement(.data, notifyOnFailure: false)
-                await store.refresh()
-                draft.notice = L("import.undo_complete")
-            } catch {
-                draft.failure = (.undo, error.localizedDescription)
-            }
-        }
-    }
-}
 struct LocalSourceGroup: Identifiable {
     let id: String
     let scan: SourceStatus?
@@ -302,297 +79,78 @@ final class SourceExportState {
     var failure: String?
 }
 
-struct SourcesView<CollectionSettings: View>: View {
-    @Environment(UsageStore.self) private var store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let exportState: SourceExportState
-    let exportAllowed: Bool
-    let loadOnEntry: () async -> Void
-    @ViewBuilder let collectionSettings: () -> CollectionSettings
-    @State private var sourceLoading = true
-
-    private var localGroups: [LocalSourceGroup] {
-        LocalSourceGroup.collect(scan: store.status?.lastScan?.sources ?? [], coverage: store.sources["coverage"].array)
-    }
-
-    var body: some View {
-        LazyVStack(alignment: .leading, spacing: 14) {
-            collectionSettings()
-            localDevice
-            ForEach(store.cloud.sources) { remoteDevice($0) }
-            if store.cloud.sources.isEmpty {
-                WorkspacePanel { remoteState }
-            } else if !store.cloud.enabled {
-                WorkspacePanel { Text(L("source.sync_paused")).font(.caption).foregroundStyle(.secondary) }
-            }
-            if store.sources != .null { supportedClients }
-            WorkspacePanel { exportControls }
-        }
-        .disclosureGroupStyle(WorkspaceDisclosureStyle())
-        .task {
-            sourceLoading = true
-            await loadOnEntry()
-            sourceLoading = false
+extension JSONValue: Hashable {
+    func hash(into hasher: inout Hasher) {
+        switch self {
+        case .object(let o): hasher.combine(0); for key in o.keys.sorted() { hasher.combine(key); hasher.combine(o[key]) }
+        case .array(let a): hasher.combine(1); hasher.combine(a)
+        case .string(let s): hasher.combine(2); hasher.combine(s)
+        case .integer(let i): hasher.combine(3); hasher.combine(i)
+        case .number(let n): hasher.combine(4); hasher.combine(n)
+        case .bool(let b): hasher.combine(5); hasher.combine(b)
+        case .null: hasher.combine(6)
         }
     }
+}
 
-    private var localDevice: some View {
-        let groups = localGroups
-        return WorkspacePanel {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 12) {
-                    deviceLabel(name: store.localDeviceName, detail: L("cloud.overview.local"))
-                    Spacer(minLength: 8)
-                    Button {
-                        store.scan()
-                    } label: {
-                        Group {
-                            if store.scanInProgress {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                DesktopLineSymbol(.refresh)
-                            }
-                        }
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(WorkspaceHoverStyle())
-                    .settingsActionForeground().disabled(!store.connected || store.scanInProgress)
-                    .help(L("action.scan"))
-                    .accessibilityLabel(L("action.scan"))
-                    .accessibilityValue(store.scanInProgress ? L("status.scanning") : "")
-                }
-                if let error = store.sourcesError {
-                    WorkspaceErrorMessage(
-                        title: L(store.sources == .null ? "source.load_failed" : "source.refresh_failed"),
-                        detail: error
-                    ) {
-                        Button(L("action.retry")) { Task { await loadSources() } }
-                            .settingsActionForeground().disabled(sourceLoading)
-                    }
-                    .transition(.opacity)
-                } else if store.sources == .null {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(L("usage.loading")).foregroundStyle(.secondary)
-                    }.padding(.vertical, 4)
-                }
-                if store.sources != .null && groups.isEmpty {
-                    Text(L("source.empty")).foregroundStyle(.secondary).padding(.vertical, 4)
-                } else if store.sources != .null {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(groups) { group in
-                            localTool(group)
-                            if group.id != groups.last?.id { Divider().padding(.vertical, 5) }
-                        }
-                    }
-                }
-                if store.sources != .null, store.status?.lastScan == nil, !store.scanInProgress {
-                    Text(L("source.scan_pending"))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .clipped()
-            .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: store.sourcesError != nil)
-        }
+extension PrefSession {
+    private var draft: ImportDraft { importDraft }
+    private func choose() {
+        guard !busy, let file = FilePanels.open() else { return }
+        readPreview(file)
     }
 
-    private func deviceLabel(name: String, detail: String) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Label { Text(name) } icon: { DesktopSymbol(.device, size: 18) }.font(.callout.weight(.semibold)).lineLimit(1)
-                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                Label { Text(name) } icon: { DesktopSymbol(.device, size: 18) }.font(.callout.weight(.semibold)).lineLimit(2)
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+    private func readPreview(_ file: URL) {
+        guard !busy else { return }
+        draft.operation = .preview; draft.notice = nil; draft.failure = nil
+        draft.preview = nil; draft.previewFile = nil
+        draft.choices = [:]; draft.acceptedDates = false; draft.acceptedPartial = false
+        Task {
+            defer { draft.operation = nil }
+            do {
+                let preview = try await store.perform("importPreview", payload: .object(["source": .string("auto"), "path": .string(file.path)])).decode(ImportPreview.self)
+                draft.preview = preview
+                draft.previewFile = file
+                draft.choices = Dictionary(uniqueKeysWithValues: preview.conflicts.map { ($0.id, "existing") })
+            } catch {
+                draft.failure = (.preview, file.lastPathComponent + "\n" + error.localizedDescription)
             }
         }
     }
-
-    private func localTool(_ group: LocalSourceGroup) -> some View {
-        DisclosureGroup {
-            VStack(alignment: .leading, spacing: 10) {
-                if let scan = group.scan {
-                    Text(LF("source.files", scan.files, scan.records))
-                        .font(.caption).foregroundStyle(.secondary)
-                    ForEach(scan.errors, id: \.self) { error in
-                        Text(error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    }
-                }
-                if group.coverage.isEmpty {
-                    Text(L("source.empty")).font(.caption).foregroundStyle(.secondary)
-                }
-                ForEach(Array(group.coverage.enumerated()), id: \.offset) { _, source in
-                    coverageRow(source)
-                }
-            }.padding(.bottom, 5)
-        } label: {
-            ViewThatFits(in: .horizontal) {
-                localToolLabel(group, horizontal: true)
-                localToolLabel(group, horizontal: false)
+    private func apply(_ p: ImportPreview) {
+        guard !busy else { return }
+        draft.operation = .apply; draft.notice = nil; draft.failure = nil
+        Task {
+            defer { draft.operation = nil }
+            do {
+                let result = try await store.perform("importApply", payload: .object(["id": .string(p.id), "options": .object([
+                    "acceptOriginalDates": .bool(draft.acceptedDates), "acceptPartialDates": .bool(draft.acceptedPartial),
+                    "resolutions": .object(draft.choices.mapValues(JSONValue.string))
+                ])]))
+                await store.loadManagement(.data, notifyOnFailure: false)
+                await store.refresh()
+                draft.notice = result["alreadyImported"].bool == true ? L("import.duplicate") : L("import.complete")
+                draft.preview = nil; draft.previewFile = nil
+            } catch {
+                draft.failure = (.apply, error.localizedDescription)
             }
         }
     }
-
-    @ViewBuilder private func localToolLabel(_ group: LocalSourceGroup, horizontal: Bool) -> some View {
-        if horizontal {
-            HStack(spacing: 10) {
-                BrandLabel(name: group.id, kind: .tool, title: clientName(group.id))
-                if let scan = group.scan { scanLabel(scan) }
-                Spacer(minLength: 12)
-                if !group.coverage.isEmpty { Text(LF("source.counted", compactTokens(group.selectedTokens))).monospacedDigit().foregroundStyle(.secondary) }
-            }.font(.callout)
-        } else {
-            VStack(alignment: .leading, spacing: 4) {
-                BrandLabel(name: group.id, kind: .tool, title: clientName(group.id))
-                HStack {
-                    if let scan = group.scan { scanLabel(scan) }
-                    if !group.coverage.isEmpty { Text(LF("source.counted", compactTokens(group.selectedTokens))).monospacedDigit().foregroundStyle(.secondary) }
-                }.font(.caption)
-            }.font(.callout)
-        }
-    }
-
-    private func scanLabel(_ scan: SourceStatus) -> some View {
-        Text(L(scan.status == "ok" ? "source.ok" : scan.status == "partial" ? "status.partial" : "source.empty"))
-            .font(.caption)
-            .foregroundStyle(scan.status == "partial" || !scan.errors.isEmpty ? WorkspaceStyle.warning : Color.secondary)
-    }
-
-    private func coverageRow(_ source: JSONValue) -> some View {
-        let sourceName = source["source"].string ?? ""
-        let title = sourceDisplayName(sourceName)
-        return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 12) {
-                coverageIdentity(title: title, source: source)
-                Spacer(minLength: 8)
-                coverageTotals(source)
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                coverageIdentity(title: title, source: source)
-                coverageTotals(source)
-            }
-        }
-        .padding(.vertical, 3)
-    }
-
-    private func coverageIdentity(title: String, source: JSONValue) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.callout)
-            Text(Localization.dateRange(source["from"].string ?? "", source["to"].string ?? ""))
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
-    private func coverageTotals(_ source: JSONValue) -> some View {
-        VStack(alignment: .trailing, spacing: 3) {
-            Text(LF("source.counted", compactTokens(source["selectedTokens"].int ?? 0)))
-            Text(LF("source.saved", compactTokens(source["tokens"].int ?? 0))).foregroundStyle(.secondary)
-        }.font(.caption).monospacedDigit()
-    }
-
-    private func remoteDevice(_ device: DeviceSourceSummary) -> some View {
-        WorkspacePanel {
-            VStack(alignment: .leading, spacing: 14) {
-                deviceLabel(name: device.name, detail: LF("source.updated", device.updatedAt.formatted(
-                    Date.FormatStyle(date: .abbreviated, time: .shortened, locale: Localization.locale))))
-                if device.clients.isEmpty {
-                    Text(L("source.empty")).foregroundStyle(.secondary).padding(.vertical, 4)
-                } else {
-                    ForEach(device.clients, id: \.key) { client in
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            BrandLabel(name: client.key, kind: .tool, title: clientName(client.key))
-                                .lineLimit(2)
-                            Spacer(minLength: 8)
-                            Text(LF("source.counted", compactTokens(client.summary.tokens)))
-                                .monospacedDigit().foregroundStyle(.secondary)
-                        }.font(.callout)
-                    }
-                }
+    private func undo(_ id: String) {
+        guard !busy else { return }
+        draft.operation = .undo; draft.notice = nil; draft.failure = nil
+        Task {
+            defer { draft.operation = nil }
+            do {
+                _ = try await store.perform("importUndo", payload: .object(["id": .string(id)]))
+                await store.loadManagement(.data, notifyOnFailure: false)
+                await store.refresh()
+                draft.notice = L("import.undo_complete")
+            } catch {
+                draft.failure = (.undo, error.localizedDescription)
             }
         }
     }
-
-    @ViewBuilder private var remoteState: some View {
-        if let message = store.cloud.message {
-            Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-        } else if store.cloud.busy && store.cloud.enabled {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text(L("source.syncing")).font(.caption).foregroundStyle(.secondary)
-            }
-        } else {
-            Text(L(store.cloud.enabled ? "source.no_remote_devices" : "source.sync_off"))
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
-    private var supportedClients: some View {
-        WorkspacePanel {
-            DisclosureGroup(LF("source.supported_clients", store.clients.count)) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(L("source.local_inputs")).font(.callout).foregroundStyle(.secondary)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), alignment: .leading)], alignment: .leading, spacing: 12) {
-                        ForEach(store.clients) { client in
-                            BrandLabel(name: client.id, kind: .tool, title: client.name)
-                        }
-                    }
-                    Text(L("source.wrapper_clients")).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .disclosureGroupStyle(WorkspaceDisclosureStyle(showsChevron: true))
-        }
-    }
-
-    private var exportControls: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 20) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(L("export.scope_note")).foregroundStyle(.secondary)
-                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
-                        exportScopeRow("field.date", exportDateRange)
-                        if let client = store.filter.client { exportScopeRow("field.tool", clientName(client)) }
-                        if let provider = store.filter.provider { exportScopeRow("field.provider", provider) }
-                        if let model = store.filter.model { exportScopeRow("field.model", model) }
-                        if let source = store.filter.source { exportScopeRow("field.source", sourceDisplayName(source)) }
-                        if let start = store.filter.timestampFromMs { exportScopeRow("export.time_from", exportTime(start)) }
-                        if let end = store.filter.timestampToMs { exportScopeRow("export.time_to", exportTime(end)) }
-                    }
-                    .textSelection(.enabled)
-                    Text(L("export.note")).foregroundStyle(.secondary)
-                }
-                .font(.caption)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: 8) {
-                    SettingsProgressIndicator(active: exportState.inProgress)
-                    Menu(L("export.action")) {
-                        Button("JSON") { export("json") }
-                        Button("CSV") { export("csv") }
-                    }
-                    .settingsActionForeground().fixedSize().disabled(!exportAllowed || !store.connected)
-                }
-            }
-            if let failure = exportState.failure {
-                WorkspaceErrorMessage(title: L("export.failed"), detail: failure) {}
-                    .transition(.opacity)
-            } else if let notice = exportState.notice {
-                Label(notice, systemImage: "checkmark.circle").font(.callout).foregroundStyle(.secondary)
-                    .transition(.opacity)
-            }
-        }
-        .clipped()
-        .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: exportState.failure != nil)
-        .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: exportState.notice)
-    }
-
-    private func exportScopeRow(_ key: String, _ value: String) -> some View {
-        GridRow {
-            Text(L(key)).foregroundStyle(.secondary)
-            Text(value).frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
     private var exportDateRange: String {
         switch (store.filter.from, store.filter.to) {
         case let (from?, to?): return Localization.dateRange(from, to)
@@ -615,7 +173,7 @@ struct SourcesView<CollectionSettings: View>: View {
     }
 
     private func export(_ format: String) {
-        guard exportAllowed, !exportState.inProgress else { return }
+        guard !busy, store.connected else { return }
         let filter = store.filter
         guard let file = FilePanels.save(name: "Tokenory-\(UsageStore.day(Date())).\(format)") else { return }
         exportState.inProgress = true; exportState.notice = nil; exportState.failure = nil
@@ -631,17 +189,296 @@ struct SourcesView<CollectionSettings: View>: View {
             }
         }
     }
+
+    func importCard() -> NSView {
+        var rows: [NSView] = [Pref.row([
+            Pref.text(L("nav.imports"), size: 12, weight: .semibold), Pref.space(),
+            Pref.activity(draft.operation == .preview || draft.operation == .undo),
+            Pref.button(L("import.choose"), enabled: !busy, choose)
+        ])]
+        if let notice = draft.notice { rows.append(Pref.success(notice)) }
+        if let failure = draft.failure, failure.operation != .apply {
+            let message = failure.operation == .preview ? L("import.formats_hint") + "\n" + failure.detail : failure.detail
+            rows.append(Pref.warning(failure.operation.failureTitle, detail: message))
+        }
+        if let preview = draft.preview {
+            rows += [Pref.divider(), previewDetails(preview)]
+        }
+        let batches = store.sources["batches"].array
+        if !batches.isEmpty {
+            rows += [Pref.divider(), Pref.disclosure(L("import.batches"), open: showBatches, chevron: false) { [self] in
+                showBatches.toggle()
+            }]
+            if showBatches {
+                for batch in batches {
+                    let source = sourceDisplayName(batch["preview"]["source"].string ?? "")
+                    let dates = Localization.dateRange(batch["preview"]["start"].string ?? "", batch["preview"]["end"].string ?? "")
+                    let active = batch["active"].bool == true
+                    let status = LF("import.batch_status", compactTokens(batch["preview"]["tokens"].int ?? 0),
+                                    L(active ? "import.active" : "import.undone"))
+                    var elements: [NSView] = [Pref.column([Pref.text(source), Pref.note(dates, size: 11), Pref.note(status, size: 11)], gap: 4)]
+                    if active, let id = batch["id"].string {
+                        elements.append(Pref.button(L("import.undo"), enabled: !busy) { [self] in
+                            Pref.confirm(window, title: L("import.confirm_undo"), detail: LF("import.undo_scope", source, dates),
+                                         actions: [L("import.undo")]) { [self] _ in undo(id) }
+                        })
+                    }
+                    rows.append(Pref.row(elements))
+                }
+            }
+        }
+        return Pref.card(rows)
+    }
+
+    private func previewDetails(_ preview: ImportPreview) -> NSView {
+        var rows: [NSView] = [Pref.note(sourceDisplayName(preview.source), size: 11)]
+        if let file = draft.previewFile { rows.append(Pref.text(file.lastPathComponent, size: 12, color: .secondaryLabelColor)) }
+        let total = Pref.text(preview.tokens.formatted(.number.locale(Localization.locale)))
+        total.font = DisplayNumberFont.native(size: 17)
+        rows.append(Pref.row([total, Pref.text("tokens", size: 17), Pref.space()], gap: 5))
+        rows.append(Pref.note(LF("import.summary", Localization.dateRange(preview.start, preview.end), preview.dayCount, preview.rowCount)))
+        func check(_ title: String, _ keyPath: ReferenceWritableKeyPath<ImportDraft, Bool>) -> NSView {
+            let control = PrefButton(title) { [draft] button in draft[keyPath: keyPath] = button.state == .on }
+            control.setButtonType(.switch)
+            control.controlSize = .small
+            control.alignment = .left
+            control.state = draft[keyPath: keyPath] ? .on : .off
+            control.isEnabled = !busy
+            control.cell?.wraps = true
+            control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            control.setContentHuggingPriority(.init(1), for: .horizontal)
+            return control
+        }
+        if preview.sourceTimezone == nil { rows.append(check(L("import.keep_dates"), \.acceptedDates)) }
+        if !preview.partialDates.isEmpty {
+            let dates = preview.partialDates.map(Localization.day).formatted(.list(type: .and).locale(Localization.locale))
+            rows.append(check(LF("import.partial_dates", dates), \.acceptedPartial))
+        }
+        if !preview.conflicts.isEmpty {
+            rows += [Pref.divider(), Pref.text(L("import.conflicts"), wrap: true)]
+            if preview.conflicts.count > 1 {
+                let choices = [("import.keep_all", "existing"), ("import.replace_all", "imported")].map { key, value in
+                    Pref.button(L(key), enabled: !busy) { [draft] in
+                        draft.choices = Dictionary(uniqueKeysWithValues: preview.conflicts.map { ($0.id, value) })
+                    }
+                }
+                rows.append(Pref.row(choices + [Pref.space()]))
+            }
+            for conflict in preview.conflicts {
+                let identity = Pref.column([
+                    Pref.text(clientName(conflict.client), weight: .medium),
+                    Pref.note(Localization.day(conflict.date), size: 11),
+                    Pref.note(LF("import.compare", compactTokens(conflict.existingTokens), compactTokens(conflict.incomingTokens)), size: 11)
+                ], gap: 3)
+                let options = [(LF("import.existing", sourceDisplayName(conflict.existingSource)), "existing"), (L("import.incoming"), "imported")]
+                let radios = options.map { title, value in
+                    let radio = PrefButton(title) { [draft] _ in draft.choices[conflict.id] = value }
+                    radio.setButtonType(.radio)
+                    radio.isEnabled = !busy
+                    radio.alignment = .left
+                    radio.state = draft.choices[conflict.id] == value ? .on : .off
+                    radio.font = .systemFont(ofSize: 12)
+                    if radio.state == .on { radio.contentTintColor = WorkspaceStyle.selection }
+                    return radio
+                }
+                let buttons = Pref.column(radios, gap: 4)
+                buttons.setHuggingPriority(.required, for: .horizontal)
+                rows.append(Pref.row([BrandIcon(name: conflict.client, kind: .tool, size: 14).sized(14, 14), identity, buttons]))
+            }
+        }
+        if let failure = draft.failure, failure.operation == .apply {
+            let retry = draft.previewFile.map { file in Pref.button(L("import.preview"), enabled: !busy) { [self] in readPreview(file) } }
+            rows.append(Pref.warning(failure.operation.failureTitle, detail: failure.detail, action: retry))
+        }
+        let accepted = (draft.acceptedDates || preview.sourceTimezone != nil) && (draft.acceptedPartial || preview.partialDates.isEmpty)
+        rows.append(Pref.row([
+            Pref.space(),
+            Pref.button(L("action.cancel"), enabled: !busy) { [draft] in
+                draft.preview = nil; draft.previewFile = nil; draft.failure = nil
+            },
+            Pref.activity(draft.operation == .apply),
+            Pref.button(L("import.apply"), enabled: accepted && !busy, prominent: true) { [self] in apply(preview) }
+        ]))
+        return Pref.column(rows, gap: 12)
+    }
+
+    func collectionCards() -> [NSView] {
+        [
+            PrefRegion { [self] in collectionOptions() },
+            pathCard(),
+            PrefRegion { [self] in localDevice() },
+            PrefRegion { [self] in remoteDevices() },
+            PrefRegion { [self] in supportedAndExport() }
+        ]
+    }
+
+    private func deviceLabel(_ name: String, detail: String) -> NSView {
+        Pref.row([DesktopSymbol(.device, size: 18).sized(18, 18), Pref.text(name, size: 12, weight: .semibold),
+                  Pref.note(detail, size: 11), Pref.space()])
+    }
+
+    private func localDevice() -> NSView {
+        let scan = PrefButton("") { [store] _ in store.scan() }
+        scan.hover = true
+        scan.isBordered = false
+        scan.isEnabled = store.connected && !store.scanInProgress
+        scan.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        scan.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        scan.toolTip = L("action.scan")
+        scan.setAccessibilityLabel(L("action.scan"))
+        scan.setAccessibilityValue(store.scanInProgress ? L("status.scanning") : "")
+        if store.scanInProgress {
+            Pref.pin(Pref.activity(), in: scan, x: 6, y: 6)
+        } else {
+            let image = DesktopLineSymbol(.refresh)
+            image.contentTintColor = scan.isEnabled ? WorkspaceStyle.selection : .disabledControlTextColor
+            Pref.pin(image, in: scan, x: 6, y: 6)
+        }
+        var rows: [NSView] = [Pref.row([deviceLabel(store.localDeviceName, detail: L("cloud.overview.local")), scan])]
+        if let error = store.sourcesError {
+            rows.append(Pref.warning(L(store.sources == .null ? "source.load_failed" : "source.refresh_failed"), detail: error,
+                                     action: Pref.button(L("action.retry"), enabled: !sourceLoading) { [self] in Task { await loadSources() } }))
+        } else if store.sources == .null {
+            rows.append(Pref.row([Pref.activity(), Pref.note(L("usage.loading")), Pref.space()]))
+        }
+        if store.sources != .null {
+            let groups = LocalSourceGroup.collect(scan: store.status?.lastScan?.sources ?? [], coverage: store.sources["coverage"].array)
+            if groups.isEmpty { rows.append(Pref.note(L("source.empty"), size: 13)) }
+            else {
+                var tools: [NSView] = []
+                for group in groups {
+                    if !tools.isEmpty { tools.append(Pref.divider()) }
+                    tools.append(localTool(group))
+                }
+                rows.append(Pref.column(tools, gap: 5))
+            }
+            if store.status?.lastScan == nil, !store.scanInProgress { rows.append(Pref.note(L("source.scan_pending"), size: 11)) }
+        }
+        return Pref.card(rows)
+    }
+
+    private func localTool(_ group: LocalSourceGroup) -> NSView {
+        let name = clientName(group.id)
+        var summary: [NSView] = [Pref.brand(group.id, .tool, title: name)]
+        if let scan = group.scan {
+            let status = L(scan.status == "ok" ? "source.ok" : scan.status == "partial" ? "status.partial" : "source.empty")
+            summary.append(Pref.text(status, size: 11, color: scan.status == "partial" || !scan.errors.isEmpty ? WorkspaceStyle.warning : .secondaryLabelColor))
+        }
+        summary.append(Pref.space())
+        if !group.coverage.isEmpty {
+            summary.append(Pref.text(LF("source.counted", compactTokens(group.selectedTokens)), size: 12, color: .secondaryLabelColor))
+        }
+        let open = expandedTools.contains(group.id)
+        let button = Pref.disclosure(name, label: Pref.row(summary, gap: 10), open: open, chevron: false) { [self] in
+            if !expandedTools.insert(group.id).inserted { expandedTools.remove(group.id) }
+        }
+        guard open else { return button }
+        var details: [NSView] = []
+        if let scan = group.scan {
+            details.append(Pref.note(LF("source.files", scan.files, scan.records), size: 11))
+            for error in scan.errors { details.append(Pref.note(error, size: 11, selectable: true)) }
+        }
+        if group.coverage.isEmpty { details.append(Pref.note(L("source.empty"), size: 11)) }
+        for source in group.coverage {
+            let name = sourceDisplayName(source["source"].string ?? "")
+            let dates = Localization.dateRange(source["from"].string ?? "", source["to"].string ?? "")
+            let selected = Pref.text(LF("source.counted", compactTokens(source["selectedTokens"].int ?? 0)), size: 11)
+            let saved = Pref.text(LF("source.saved", compactTokens(source["tokens"].int ?? 0)), size: 11, color: .secondaryLabelColor)
+            selected.alignment = .right
+            saved.alignment = .right
+            selected.setContentCompressionResistancePriority(.required, for: .horizontal)
+            saved.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let counts = Pref.column([selected, saved], gap: 3)
+            counts.setHuggingPriority(.required, for: .horizontal)
+            details.append(Pref.row([Pref.column([Pref.text(name, size: 12), Pref.note(dates, size: 11)], gap: 3), counts]))
+        }
+        let inner = NSView()
+        Pref.pin(Pref.column(details, gap: 10), in: inner, x: 16, y: 5)
+        return Pref.column([button, inner], gap: 3)
+    }
+
+    private func remoteDevices() -> NSView {
+        var cards: [NSView] = []
+        for device in store.cloud.sources {
+            let date = device.updatedAt.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: Localization.locale))
+            var rows = [deviceLabel(device.name, detail: LF("source.updated", date))]
+            if device.clients.isEmpty { rows.append(Pref.note(L("source.empty"), size: 13)) }
+            for client in device.clients {
+                rows.append(Pref.row([Pref.brand(client.key, .tool, title: clientName(client.key)), Pref.space(),
+                                      Pref.text(LF("source.counted", compactTokens(client.summary.tokens)), size: 12, color: .secondaryLabelColor)]))
+            }
+            cards.append(Pref.card(rows))
+        }
+        if cards.isEmpty {
+            if let message = store.cloud.message { cards.append(Pref.card([Pref.note(message, size: 11, selectable: true)])) }
+            else if store.cloud.busy && store.cloud.enabled {
+                cards.append(Pref.card([Pref.row([Pref.activity(), Pref.note(L("source.syncing"), size: 11), Pref.space()])]))
+            } else {
+                cards.append(Pref.card([Pref.note(L(store.cloud.enabled ? "source.no_remote_devices" : "source.sync_off"), size: 11)]))
+            }
+        } else if !store.cloud.enabled { cards.append(Pref.card([Pref.note(L("source.sync_paused"), size: 11)])) }
+        return Pref.column(cards)
+    }
+
+    private func supportedAndExport() -> NSView {
+        var cards: [NSView] = []
+        if store.sources != .null {
+            var rows: [NSView] = [Pref.disclosure(LF("source.supported_clients", store.clients.count), open: showSupportedClients) { [self] in
+                showSupportedClients.toggle()
+            }]
+            if showSupportedClients {
+                rows.append(Pref.note(L("source.local_inputs")))
+                rows.append(PrefClientGrid(clients: store.clients))
+                rows.append(Pref.note(L("source.wrapper_clients"), size: 11))
+            }
+            cards.append(Pref.card(rows, gap: 10))
+        }
+        var info: [NSView] = [Pref.note(L("export.scope_note"), size: 11)]
+        var filters: [(String, String)] = [("field.date", exportDateRange)]
+        if let client = store.filter.client { filters.append(("field.tool", clientName(client))) }
+        if let provider = store.filter.provider { filters.append(("field.provider", provider)) }
+        if let model = store.filter.model { filters.append(("field.model", model)) }
+        if let source = store.filter.source { filters.append(("field.source", sourceDisplayName(source))) }
+        if let start = store.filter.timestampFromMs { filters.append(("export.time_from", exportTime(start))) }
+        if let end = store.filter.timestampToMs { filters.append(("export.time_to", exportTime(end))) }
+        let width = filters.map { (L($0.0) as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11)]).width }.max() ?? 0
+        let rows = filters.map { key, title -> NSView in
+            let label = Pref.text(L(key), size: 11, color: .secondaryLabelColor, selectable: true)
+            label.widthAnchor.constraint(equalToConstant: ceil(width) + 2).isActive = true
+            return Pref.row([label, Pref.text(title, size: 11, wrap: true, selectable: true)], gap: 16, top: true)
+        }
+        info += [Pref.column(rows, gap: 4), Pref.note(L("export.note"), size: 11)]
+        let menu = Pref.menu(L("export.action"), enabled: !busy && store.connected,
+                             actions: [("JSON", { [self] in export("json") }), ("CSV", { [self] in export("csv") })])
+        var exportRows: [NSView] = [Pref.row([Pref.column(info, gap: 10), Pref.activity(exportState.inProgress), menu], top: true)]
+        if let failure = exportState.failure { exportRows.append(Pref.warning(L("export.failed"), detail: failure)) }
+        else if let notice = exportState.notice { exportRows.append(Pref.success(notice)) }
+        cards.append(Pref.card(exportRows, gap: 12))
+        return Pref.column(cards)
+    }
 }
-extension JSONValue: Hashable {
-    func hash(into hasher: inout Hasher) {
-        switch self {
-        case .object(let o): hasher.combine(0); for key in o.keys.sorted() { hasher.combine(key); hasher.combine(o[key]) }
-        case .array(let a): hasher.combine(1); hasher.combine(a)
-        case .string(let s): hasher.combine(2); hasher.combine(s)
-        case .integer(let i): hasher.combine(3); hasher.combine(i)
-        case .number(let n): hasher.combine(4); hasher.combine(n)
-        case .bool(let b): hasher.combine(5); hasher.combine(b)
-        case .null: hasher.combine(6)
+
+private final class PrefClientGrid: NSView {
+    private var columns = 2
+    override var isFlipped: Bool { true }
+
+    init(clients: [ClientInfo]) {
+        super.init(frame: .zero)
+        for client in clients { addSubview(Pref.brand(client.id, .tool, title: client.name)) }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: CGFloat((subviews.count + columns - 1) / columns) * 28)
+    }
+
+    override func layout() {
+        super.layout()
+        let count = max(1, Int((bounds.width + 12) / 182))
+        if count != columns { columns = count; invalidateIntrinsicContentSize() }
+        let stride = (bounds.width + 12) / CGFloat(count)
+        for (index, item) in subviews.enumerated() {
+            item.frame = NSRect(x: CGFloat(index % count) * stride, y: CGFloat(index / count) * 28, width: max(0, stride - 12), height: 16)
         }
     }
 }

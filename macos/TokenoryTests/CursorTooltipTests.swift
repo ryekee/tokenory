@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import XCTest
 @testable import Tokenory
 
@@ -113,8 +112,22 @@ final class CursorTooltipTests: XCTestCase {
         }
     }
 
-    private func size<V: View>(_ view: V) -> CGSize {
-        NSHostingView(rootView: view.fixedSize()).intrinsicContentSize
+    func testOverflowReadoutPrefersAboveTheTextLeadingEdge() {
+        let window = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let size = CGSize(width: 160, height: 32)
+        for y: CGFloat in [100, 270] {
+            let mark = CGRect(x: 55, y: y, width: 92, height: 18)
+            let card = CursorTooltipLayout.frame(size: size, pointer: .init(x: mark.midX, y: mark.midY),
+                                                 mark: mark, bounds: window, aboveLeading: true)
+            XCTAssertEqual(card.minX, mark.minX)
+            XCTAssertTrue(window.contains(card))
+            if y == 100 { XCTAssertGreaterThan(card.minY, mark.maxY) }
+            else { XCTAssertLessThan(card.maxY, mark.minY) }
+        }
+    }
+
+    private func size(_ view: NSView) -> CGSize {
+        view.fittingSize
     }
 
     func testBucketCardKeepsExactSizeAcrossDatesPricesAndHours() {
@@ -160,15 +173,17 @@ final class CursorTooltipTests: XCTestCase {
 
     func testInsightExplanationsReserveWrappedHeightAndVerticalPadding() async throws {
         let samples = ["insight.monthly_pace", "insight.cached_input", "insight.per_request", "insight.week_rhythm", "work.title"]
-        for (language, scheme, width) in [("zh-Hans", ColorScheme.dark, 640), ("en", .light, 1040)] {
+        for (language, scheme, width) in [("zh-Hans", NSAppearance.Name.darkAqua, 640), ("en", .aqua, 1040)] {
             let size = CGSize(width: CGFloat(width), height: 360)
             let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled],
                                   backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             defer { window.close() }
-            let pointer = TooltipPointer()
-            pointer.move(to: CGPoint(x: 100, y: 80))
-
+            window.appearance = NSAppearance(named: scheme)
+            let pointer = CursorTooltip()
+            let anchor = TopView(frame: CGRect(origin: .zero, size: size))
+            window.contentView = anchor
+            window.orderBack(nil)
             let readings = samples.map { key in
                 let help = key == "work.title" ? "work.basis" : key + "_help"
                 var explanation = Localization.string(help, language: language)
@@ -177,23 +192,9 @@ final class CursorTooltipTests: XCTestCase {
                 }
                 return InsightReading(title: Localization.string(key, language: language), value: explanation)
             } + [InsightReading(title: "15:00", value: "123 Tokens")]
-            var controller: NSHostingController<AnyView>?
             for reading in readings {
                 let readout = InsightTooltipReadout(reading: reading)
-                let locale = Locale(identifier: language)
-                let root = Color.clear
-                    .pointerTooltip(visible: true, avoiding: nil, pointer: pointer) { readout }
-                    .cursorTooltipSurface()
-                    .environment(\.colorScheme, scheme)
-                    .environment(\.locale, locale)
-                if let controller {
-                    controller.rootView = AnyView(root)
-                } else {
-                    controller = NSHostingController(rootView: AnyView(root))
-                    window.contentViewController = controller
-                    window.setContentSize(size)
-                    window.orderBack(nil)
-                }
+                pointer.show(readout, in: anchor, at: CGPoint(x: 100, y: 80))
                 let content = try XCTUnwrap(window.contentView)
                 content.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(30))
@@ -203,11 +204,19 @@ final class CursorTooltipTests: XCTestCase {
                 }
                 let host = try XCTUnwrap(tooltip(in: content))
                 let contentWidth = host.frame.width - 20
-                let wrappedHeight = self.size(readout.frame(width: contentWidth)
-                    .environment(\.colorScheme, scheme).environment(\.locale, locale)).height
+                let field = try XCTUnwrap(readout.subviews.compactMap { $0 as? NSTextField }.last)
+                let wrappedHeight = ceil(try XCTUnwrap(field.cell).cellSize(forBounds:
+                    CGRect(x: 0, y: 0, width: contentWidth, height: 2048)).height) + field.frame.minY
                 XCTAssertEqual(host.frame.height, wrappedHeight + 16, accuracy: 1, "\(language) \(reading.title)")
                 XCTAssertTrue(content.bounds.contains(host.convert(host.bounds, to: content)))
                 if reading.title == "15:00" { XCTAssertLessThan(contentWidth, 120) }
+                let size = host.frame.size
+                let origin = host.frame.origin
+                for step in 1...20 {
+                    pointer.move(to: CGPoint(x: 100 + Double(step) / 3, y: 80 + Double(step) / 3))
+                    XCTAssertEqual(host.frame.size, size, "\(language) \(reading.title), move \(step)")
+                }
+                XCTAssertNotEqual(host.frame.origin, origin)
             }
         }
     }
@@ -218,26 +227,25 @@ final class CursorTooltipTests: XCTestCase {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         let mark = CGRect(x: 45, y: 45, width: 20, height: 90)
-        let pointer = TooltipPointer()
-        pointer.move(to: CGPoint(x: 55, y: 60))
-        let root = NavigationSplitView {
-            Text("Sidebar")
-        } detail: {
-            ScrollView {
-                Color.black.frame(height: 320)
-                    .background { GeometryReader { geo in TooltipGeometryProbe().frame(width: geo.size.width, height: geo.size.height) } }
-                    .selectedTooltip(avoiding: mark, pointer: pointer) {
-                        Color(red: 1, green: 0, blue: 1).frame(width: 130, height: 34)
-                    }
-                    .padding(.top, 32)
-                    .padding(.horizontal, 18)
-            }
-            .cursorTooltipSurface()
-            .toolbar { Button("Scope") {} }
-        }
-        window.contentViewController = NSHostingController(rootView: root)
-        window.setContentSize(NSSize(width: 760, height: 420))
+        let pointer = CursorTooltip()
+        let root = TopView(frame: window.contentView!.bounds)
+        let split = NSSplitView(frame: root.bounds)
+        split.isVertical = true
+        root.addSubview(split)
+        split.addArrangedSubview(NSView(frame: CGRect(x: 0, y: 0, width: 185, height: 420)))
+        let detail = NSScrollView(frame: CGRect(x: 186, y: 0, width: 574, height: 420))
+        split.addArrangedSubview(detail)
+        let page = TopView(frame: CGRect(x: 0, y: 0, width: 570, height: 520))
+        detail.documentView = page
+        let anchor = TopView(frame: CGRect(x: 18, y: 32, width: 534, height: 320))
+        anchor.identifier = .init("plot-geometry")
+        page.addSubview(anchor)
+        window.contentView = root
         window.orderBack(nil)
+        root.layoutSubtreeIfNeeded()
+        let swatch = OVBox(frame: CGRect(x: 0, y: 0, width: 130, height: 34))
+        swatch.surface = .magenta
+        pointer.show(swatch, in: anchor, at: CGPoint(x: 55, y: 60), avoiding: mark)
         let content = try XCTUnwrap(window.contentView)
         func find(_ id: String, in view: NSView) -> NSView? {
             if view.identifier?.rawValue == id { return view }
@@ -254,21 +262,21 @@ final class CursorTooltipTests: XCTestCase {
         XCTAssertEqual(tooltip.frame.width, 150, accuracy: 1)
         XCTAssertEqual(tooltip.frame.height, 50, accuracy: 1)
         XCTAssertNil(tooltip.hitTest(CGPoint(x: 10, y: 10)))
-        XCTAssertNil(tooltip.superview?.hitTest(tooltip.frame.origin))
+        XCTAssertFalse(content.hitTest(NSPoint(x: tooltip.frame.midX, y: tooltip.frame.midY)) === tooltip)
         let plot = try XCTUnwrap(find("plot-geometry", in: content))
         let plotFrame = plot.convert(plot.bounds, to: nil)
         XCTAssertGreaterThan(plotFrame.minX, 18)
         for sample in [CGPoint(x: 55, y: 60), CGPoint(x: 63, y: 110)] {
-            pointer.move(to: sample)
+            pointer.move(to: sample, avoiding: mark)
             let card = tooltip.convert(tooltip.bounds, to: nil)
-            // SwiftUI hover coordinates start at the plot's top left. AppKit window y grows upward.
+            // Flipped hover coordinates start at the plot's top left. AppKit window y grows upward.
             XCTAssertEqual(card.minX, plotFrame.minX + mark.maxX + 9, accuracy: 1)
             XCTAssertEqual(card.maxY, plotFrame.maxY - sample.y + 5, accuracy: 1)
         }
         let frame = tooltip.convert(tooltip.bounds, to: content)
         XCTAssertTrue(content.bounds.contains(frame))
 
-        // Checking only the card frame misses views occluded by SwiftUI's native split panes.
+        // Checking only the card frame misses views occluded by native split panes.
         content.displayIfNeeded()
         let sample = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: frame))
         content.cacheDisplay(in: frame, to: sample)
@@ -279,13 +287,4 @@ final class CursorTooltipTests: XCTestCase {
         XCTAssertLessThan(color.greenComponent + 0.4, min(color.redComponent, color.blueComponent))
         XCTAssertGreaterThan(color.blueComponent, 0.85)
     }
-}
-
-private struct TooltipGeometryProbe: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        view.identifier = .init("plot-geometry")
-        return view
-    }
-    func updateNSView(_ view: NSView, context: Context) {}
 }

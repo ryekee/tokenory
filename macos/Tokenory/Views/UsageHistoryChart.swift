@@ -1,100 +1,350 @@
-// [INPUT]: Daily client and model aggregates for the selected device scope and annual range.
-// [OUTPUT]: Titled model history card with raw and averaged trends, immediate date emphasis and delayed readouts.
-// [POS]: Annual overview chart; known costs remain visible when another model has unpriced usage.
+// [INPUT]: Daily client and model aggregates for the selected scope and annual range.
+// [OUTPUT]: Native stacked model history, pinned dates and delayed readouts.
+// [POS]: Annual overview chart. Paths are built on demand and reused during inspection.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-import SwiftUI
+import AppKit
 
-struct UsageHistoryChart: View {
-    let report: ActivityReport
-    let scope: OverviewDeviceScope
-    @Environment(UsageStore.self) private var store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var metric: UsageMetric = .tokens
-    @State private var average = true
-    @State private var client = ""
-    @State private var expandedLegend = false
-    private var clients: [String] { Array(Set(report.modelDays.map(\.client))).sorted() }
-    var body: some View {
-        if let data = store.history(metric: metric, average: average, client: client.isEmpty ? nil : client, scope: scope) {
-            historyPanel(data)
-                .onChange(of: clients, initial: true) { _, available in
-                    if !client.isEmpty && !available.contains(client) { client = "" }
-                }
+@MainActor
+final class OVHistoryState {
+    var pinned: String?
+    var metric: UsageMetric = .tokens
+    var average = true
+    var client = ""
+    var expanded = false
+}
+
+final class UsageHistoryChart: OVSection {
+    private let state: OVHistoryState
+    private let store: UsageStore
+    private let report: ActivityReport
+    private let scope: OverviewDeviceScope
+    private var loaded = false
+    private lazy var clients = Array(Set(report.modelDays.map(\.client))).sorted()
+    private let panel = OVBox()
+    private let footer = OVBox()
+    private var plot: OVHistoryPlot?
+    private var legend: [HistorySeries] = []
+    var resized: (() -> Void)?
+
+    init(width: CGFloat, report: ActivityReport, store: UsageStore, scope: OverviewDeviceScope, state: OVHistoryState) {
+        self.state = state
+        self.store = store
+        self.report = report
+        self.scope = scope
+        super.init(frame: .init(x: 0, y: 0, width: width, height: report.modelDays.isEmpty ? 150 : 462))
+        title("history.title", glyph: .usageHistory, note: L("activity.year"), trailing: true)
+        panel.surface = WorkspaceStyle.surface
+        panel.canDrawSubviewsIntoLayer = true
+        panel.bordered = true
+        place(panel, 0, 36, width, frame.height - 36)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func loadIfNeeded() {
+        guard !loaded else { return }
+        loaded = true
+        if !state.client.isEmpty, !clients.contains(state.client) { state.client = "" }
+        refresh()
+    }
+
+    private func switchFilter() {
+        state.pinned = nil
+        refresh()
+    }
+
+    private func refresh() {
+        guard let data = store.history(metric: state.metric, average: state.average,
+                                       client: state.client.isEmpty ? nil : state.client, scope: scope) else { return }
+        panel.subviews = []
+        let width = bounds.width - 36
+        let totalTitle = L(state.metric == .tokens ? "history.total_tokens" : data.unpricedTokens > 0 ? "cost.known" : "cost.estimate")
+        let amount = state.metric == .tokens ? compactTokens(Int64(data.total ?? 0)) : usd(data.total)
+        let total = panel.label(amount, 18, 34, width, 22, color: WorkspaceStyle.text, align: .right, font: DisplayNumberFont.native(size: 15))
+        let heading = panel.label(totalTitle, 18, 18, width, align: .right)
+        let metric = OVSegments(UsageMetric.allCases.map(\.title), selected: state.metric == .tokens ? 0 : 1,
+                                label: L("history.metric")) { [weak self] index in
+            self?.state.metric = UsageMetric.allCases[index]
+            self?.switchFilter()
+        }
+        let average = OVSegments([L("history.average"), L("history.daily")], selected: state.average ? 0 : 1,
+                                 label: L("history.display")) { [weak self] index in
+            self?.state.average = index == 0
+            self?.switchFilter()
+        }
+        let tools = WorkspaceDropdown(value: state.client, options: [""] + clients, width: 124,
+                                      title: { $0.isEmpty ? L("filter.tools") : clientName($0) }) { [weak self] client in
+            self?.state.client = client
+            self?.switchFilter()
+        }
+        tools.icon = { $0.isEmpty ? nil : Brand.image($0, kind: .tool) }
+        tools.setAccessibilityLabel(L("field.tool"))
+        tools.setSelection(state.client)
+        panel.place(metric, 18, 23, metric.frame.width, metric.frame.height)
+        panel.place(average, metric.frame.maxX + 10, 23, average.frame.width, average.frame.height)
+        let fits = average.frame.maxX + 148 + max(total.intrinsicContentSize.width, heading.intrinsicContentSize.width) < width + 18
+        panel.place(tools, fits ? average.frame.maxX + 12 : 18, fits ? 23 : 66, 124, 26)
+        let y: CGFloat = fits ? 74 : 110
+        if data.series.isEmpty {
+            plot = nil
+            panel.label(L("usage.empty"), 18, y, width, 17, size: 12)
+            panel.frame.size.height = y + 35
+            frame.size.height = panel.frame.maxY
+            resized?()
+            return
+        }
+        legend = data.series.sorted { ($0.total ?? -1) > ($1.total ?? -1) }
+        let next = OVHistoryPlot(data: data, width: width, pinned: state.pinned)
+        plot = next
+        next.changed = { [weak self] key in self?.state.pinned = key; self?.layoutFooter() }
+        panel.place(next, 18, y, width, 240)
+        panel.place(footer, 18, y + 8, width, 1)
+        layoutFooter()
+    }
+
+    private func layoutFooter() {
+        guard let plot else { return }
+        footer.subviews = []
+        footer.frame.origin.y = plot.frame.maxY + 8
+        let width = footer.bounds.width
+        var y: CGFloat = 10
+        if let reading = plot.pinnedReadout() {
+            footer.pinnedReading(reading, y: 0) { [weak plot] in plot?.pin(nil) }
+            y += footer.frame.height + 8
+        }
+        let columns = max(1, Int((width + 8) / 188))
+        let step = (width + 8) / CGFloat(columns)
+        let visible = state.expanded ? legend.count : min(legend.count, 6)
+        for (index, series) in legend.prefix(visible).enumerated() {
+            let x = CGFloat(index % columns) * step
+            let top = y + CGFloat(index / columns) * 24
+            footer.swatch(historyColor(series), x, top + 4, 7, 7, radius: 3.5)
+            footer.label(series.model, x + 13, top, step - 21)
+        }
+        y += CGFloat((visible + columns - 1) / columns) * 24 - 8
+        if legend.count > 6 {
+            let more = OVButton(L(state.expanded ? "action.show_less" : "action.show_all")) { [weak self] in
+                self?.state.expanded.toggle()
+                self?.layoutFooter()
+            }
+            more.sizeToFit()
+            footer.place(more, 0, y + 18, more.frame.width + 12, 22)
+            y += 40
+        }
+        footer.frame.size.height = y
+        panel.frame.size.height = footer.frame.maxY + 18
+        frame.size.height = panel.frame.maxY
+        resized?()
+    }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { plot?.leave() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+}
+
+private final class OVHistoryPlot: OVTrackingView {
+    private let data: UsageHistory
+    private let plot: CGRect
+    private let rowCount: Int
+    private let readoutWidth: CGFloat
+    private var hover: Int?
+    private var pinned: Int?
+    var changed: ((String?) -> Void)?
+    private var selected: Int? { pinned ?? hover }
+    private let overlay = OVHistoryFocus()
+
+    init(data: UsageHistory, width: CGFloat, pinned key: String?) {
+        self.data = data
+        plot = CGRect(x: 0, y: 18, width: width, height: 192)
+        pinned = key.flatMap { key in data.days.firstIndex { $0.key == key } }
+        let limit = min(6, data.series.count)
+        var count = 0
+        for index in data.days.indices {
+            let visible = data.series.lazy.filter { row in row.values[index].map { $0 > 0 } ?? true }
+            count = max(count, visible.prefix(limit).count)
+            if count == limit { break }
+        }
+        rowCount = count
+        let name = min(155, data.series.map { CursorTooltipLayout.textWidth($0.model) }.max() ?? 0)
+        let value = data.metric == .cost ? usd(data.maximum) : compactTokens(Int64(exactly: data.maximum.rounded()) ?? Int64.max)
+        readoutWidth = max(130, name + CursorTooltipLayout.textWidth(value) + 24)
+        super.init(frame: .init(x: 0, y: 0, width: width, height: 240))
+        let areas = OVHistoryAreas(data: data, plot: plot)
+        place(areas, 0, 0, width, 240)
+        place(overlay, 0, 0, width, plot.maxY)
+        overlay.wantsLayer = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.slider)
+        setAccessibilityLabel(L("history.title"))
+        updateFocus()
+    }
+    required init?(coder: NSCoder) { nil }
+    override var acceptsFirstResponder: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+    override func accessibilityPerformIncrement() -> Bool { move(1); return true }
+    override func accessibilityPerformDecrement() -> Bool { move(-1); return true }
+    override func accessibilityValue() -> Any? {
+        guard let selected else { return value(data.total) }
+        return Localization.day(data.days[selected].key) + ": " + data.series.map { $0.model + " " + value($0.values[selected]) }.joined(separator: ", ")
+    }
+    private func value(_ amount: Double?) -> String {
+        if data.metric == .cost { return usd(amount) }
+        return amount.map { compactTokens(Int64($0.rounded())) } ?? "—"
+    }
+    private func position(_ point: CGPoint) -> Int? {
+        guard !data.days.isEmpty, point.y >= 0, point.y <= plot.maxY, point.x >= 0, point.x <= plot.width, plot.width > 0 else { return nil }
+        return Int((point.x / plot.width * CGFloat(data.days.count - 1)).rounded())
+    }
+    private func updateFocus() {
+        let center = selected.map { data.position(of: $0, width: plot.width) }
+        let span = max(8, plot.width / CGFloat(max(1, data.days.count - 1)))
+        overlay.plot = plot
+        overlay.pinned = pinned != nil
+        overlay.focus = center.map { CGRect(x: $0 - span / 2, y: plot.minY, width: span, height: plot.height).intersection(plot) }
+        overlay.center = center
+        overlay.needsDisplay = true
+    }
+    override func track(_ point: CGPoint) {
+        guard pinned == nil, let index = position(point) else { leave(); return }
+        if hover != index { hover = index; updateFocus() }
+        showTip(key: String(index), point: point, mark: overlay.focus) { [weak self] in self?.readout(index) }
+    }
+    override func leave() {
+        super.leave()
+        if hover != nil { hover = nil; updateFocus() }
+    }
+    override func mouseDown(with event: NSEvent) {
+        guard let index = position(convert(event.locationInWindow, from: nil)) else { return }
+        window?.makeFirstResponder(self)
+        pin(index == pinned ? nil : index)
+    }
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 123: move(-1)
+        case 124: move(1)
+        case 53 where selected != nil: pin(nil)
+        default: super.keyDown(with: event)
         }
     }
-    private func historyPanel(_ data: UsageHistory) -> some View {
-        let legend = data.series.sorted { ($0.total ?? -1) > ($1.total ?? -1) }
-        return WorkspacePanel(headerSpacing: OverviewSpacing.titleToCard, header: {
-            OverviewCardTitle(title: L("history.title"), symbol: .usageHistory, trailingNote: L("activity.year"))
-        }) {
-            VStack(alignment: .leading, spacing: 18) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) { metricControls; filterControls; Spacer(); total(data) }
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack { metricControls; Spacer(); total(data) }
-                        filterControls
+    private func move(_ delta: Int) {
+        guard !data.days.isEmpty else { return }
+        pin(min(max(0, (selected ?? (delta > 0 ? -1 : data.days.count)) + delta), data.days.count - 1))
+    }
+    func pin(_ index: Int?) {
+        clearTip()
+        hover = nil
+        pinned = index
+        updateFocus()
+        changed?(index.map { data.days[$0].key })
+    }
+    func pinnedReadout() -> HistoryDayReadout? { pinned.map(readout) }
+    private func readout(_ index: Int) -> HistoryDayReadout {
+        let ranked = data.series.filter { $0.values[index] == nil || ($0.values[index] ?? 0) > 0 }.sorted { ($0.values[index] ?? -1) > ($1.values[index] ?? -1) }
+        let rows = ranked.prefix(rowCount).map { series in
+            HistoryDayReadout.Row(model: series.model, color: historyColor(series), value: value(series.values[index]))
+        }
+        return HistoryDayReadout(title: Localization.day(data.days[index].key), average: data.average,
+                                 rows: rows, rowCount: rowCount, width: readoutWidth)
+    }
+}
+
+private final class OVHistoryFocus: OVBox {
+    var plot = CGRect.zero
+    var focus: CGRect?
+    var center: CGFloat?
+    var pinned = false
+    override func draw(_ dirtyRect: NSRect) {
+        guard let focus, let center else { return }
+        ChartFocusShade.paint(plot: plot, focus: focus)
+        OVText.line(from: CGPoint(x: center, y: plot.minY), to: CGPoint(x: center, y: plot.maxY),
+                    color: WorkspaceStyle.selection.withAlphaComponent(pinned ? 0.95 : 0.7), width: 1, dashed: true)
+    }
+}
+
+private final class OVHistoryAreas: OVBox {
+    private let plot: CGRect
+    private let axis: HistoryAxisScale
+    private var paths: [(NSColor, NSBezierPath)] = []
+    init(data: UsageHistory, plot: CGRect) {
+        self.plot = plot
+        axis = HistoryAxisScale(paddedMaximum: data.maximum, metric: data.metric)
+        super.init(frame: CGRect(x: 0, y: 0, width: plot.width, height: 240))
+        wantsLayer = true
+        if let first = data.days.first { label(Localization.day(first.key), 0, plot.maxY + 10, plot.width / 2, 14, size: 10) }
+        if let last = data.days.last { label(Localization.day(last.key), plot.width / 2, plot.maxY + 10, plot.width / 2, 14, size: 10, align: .right) }
+        var base = Array(repeating: 0.0, count: data.days.count)
+        for series in data.series {
+            let path = NSBezierPath()
+            var start = 0
+            while start < data.days.count {
+                while start < data.days.count && series.values[start] == nil { start += 1 }
+                var end = start
+                while end < data.days.count && series.values[end] != nil { end += 1 }
+                if start < end {
+                    for i in start..<end {
+                        let point = CGPoint(x: data.position(of: i, width: plot.width), y: plot.maxY - plot.height * (base[i] + (series.values[i] ?? 0)) / axis.maximum)
+                        if i == start { path.move(to: point) } else { path.line(to: point) }
                     }
+                    for i in (start..<end).reversed() {
+                        path.line(to: CGPoint(x: data.position(of: i, width: plot.width), y: plot.maxY - plot.height * base[i] / axis.maximum))
+                    }
+                    path.close()
                 }
-                if data.series.isEmpty {
-                    Text(L("usage.empty")).font(.callout).foregroundStyle(WorkspaceStyle.subtext)
-                } else {
-                    HistoryPlot(data: data, scope: HistoryPlotScope(metric: metric, average: average, client: client, device: scope))
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), alignment: .leading)], alignment: .leading, spacing: 10) {
-                        ForEach(expandedLegend ? legend : Array(legend.prefix(6))) { series in
-                            HStack(spacing: 6) {
-                                Circle().fill(historyColor(series)).frame(width: 7, height: 7)
-                                Text(series.model).lineLimit(1).truncationMode(.middle)
-                            }.font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-                                .transition(.opacity)
-                        }
-                    }
-                    if data.series.count > 6 {
-                        Button {
-                            DashboardMotion.withAnimation(DashboardMotion.disclosure, reduceMotion: reduceMotion) {
-                                expandedLegend.toggle()
-                            }
-                        } label: {
-                            Text(L(expandedLegend ? "action.show_less" : "action.show_all"))
-                                .padding(.horizontal, 6).padding(.vertical, 4)
-                        }
-                        .buttonStyle(WorkspaceHoverStyle()).font(.caption).foregroundStyle(WorkspaceStyle.selection)
-                    }
-                }
+                start = end + 1
+            }
+            paths.append((historyColor(series), path))
+            for i in base.indices { base[i] += series.values[i] ?? 0 }
+        }
+    }
+    required init?(coder: NSCoder) { nil }
+    private let bitmap = OVChartBitmap()
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        bitmap.draw(in: self) { drawMarks() }
+    }
+    private func drawMarks() {
+        for tick in 0...axis.intervals {
+            let y = plot.minY + plot.height * CGFloat(tick) / CGFloat(axis.intervals)
+            OVText.line(from: CGPoint(x: 0, y: y), to: CGPoint(x: plot.maxX, y: y), color: NSColor.secondaryLabelColor.withAlphaComponent(0.15))
+            if tick < axis.intervals {
+                OVText.draw(axis.labels[tick], rect: CGRect(x: 0, y: y - 17, width: 140, height: 16),
+                            size: 11, color: WorkspaceStyle.subtext.withAlphaComponent(dark ? 0.42 : 0.48), weight: .bold)
             }
         }
-    }
-    private func total(_ data: UsageHistory) -> some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            Text(L(metric == .tokens ? "history.total_tokens" : data.unpricedTokens > 0 ? "cost.known" : "cost.estimate"))
-                .font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-            Text(metric == .tokens ? compactTokens(Int64(data.total ?? 0)) : usd(data.total))
-                .font(DisplayNumberFont.font(for: .title3)).foregroundStyle(WorkspaceStyle.text)
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
-    private var metricControls: some View {
-        HStack(spacing: 10) {
-            Picker(L("history.metric"), selection: $metric) {
-                ForEach(UsageMetric.allCases, id: \.self) { Text($0.title).tag($0) }
-            }.labelsHidden().pickerStyle(.segmented).tint(WorkspaceStyle.selection).fixedSize()
-            Picker(L("history.display"), selection: $average) {
-                Text(L("history.average")).tag(true)
-                Text(L("history.daily")).tag(false)
-            }.labelsHidden().pickerStyle(.segmented).tint(WorkspaceStyle.selection).fixedSize()
-        }
-    }
-    private var filterControls: some View {
-        HStack(spacing: 12) {
-            WorkspaceDropdown(
-                label: L("field.tool"), selection: $client, options: [""] + clients, width: 124,
-                title: { $0.isEmpty ? L("filter.tools") : clientName($0) },
-                brand: { $0.isEmpty ? nil : ($0, .tool) }
-            )
+        for (color, path) in paths {
+            color.withAlphaComponent(dark ? 0.48 : 0.38).setFill()
+            path.fill()
+            color.withAlphaComponent(0.85).setStroke()
+            path.lineWidth = 0.8
+            path.stroke()
         }
     }
 }
 
-private func historyColor(_ series: HistorySeries) -> Color {
+final class HistoryDayReadout: OVBox {
+    struct Row { let model: String; let color: NSColor; let value: String }
+    init(title: String, average: Bool, rows: [Row], rowCount: Int, width: CGFloat) {
+        var y: CGFloat = average ? 36 : 20
+        super.init(frame: CGRect(x: 0, y: 0, width: width, height: y + CGFloat(rowCount) * 16 - 4))
+        label(title, 0, 0, width, weight: .semibold, color: WorkspaceStyle.text)
+        if average { label(L("history.average"), 0, 20, width, 12, size: 10) }
+        for row in rows.prefix(rowCount) {
+            let amount = OVText.width(row.value, 10) + 6
+            swatch(row.color, 0, y + 3, 6, 6, radius: 3)
+            label(row.model, 14, y, width - amount - 18, 12, size: 10, color: WorkspaceStyle.text)
+            label(row.value, width - amount, y, amount, 12, size: 10, color: WorkspaceStyle.text, align: .right)
+            y += 16
+        }
+    }
+    required init?(coder: NSCoder) { nil }
+}
+
+private extension UsageHistory {
+    func position(of index: Int, width: CGFloat) -> CGFloat {
+        CGFloat(index) / CGFloat(max(1, days.count - 1)) * width
+    }
+}
+
+private func historyColor(_ series: HistorySeries) -> NSColor {
     let hue: Double
     switch series.client {
     case "codex": hue = 0.46
@@ -106,7 +356,7 @@ private func historyColor(_ series: HistorySeries) -> Color {
         let hash = series.client.utf8.reduce(0) { ($0 * 31 + Int($1)) % 360 }
         hue = Double(hash) / 360
     }
-    return Color(hue: hue, saturation: max(0.18, 0.63 - Double(series.shade % 5) * 0.1), brightness: 0.74 + Double(series.shade % 4) * 0.06)
+    return NSColor(calibratedHue: hue, saturation: max(0.18, 0.63 - Double(series.shade % 5) * 0.1), brightness: 0.74 + Double(series.shade % 4) * 0.06, alpha: 1)
 }
 
 struct HistoryAxisScale {
@@ -162,244 +412,5 @@ struct HistoryAxisScale {
             guard tick > 0 else { return zero }
             return prefix + (Double(tick) * bestStep / unit.divisor).formatted(format) + unit.suffix
         }
-    }
-}
-
-private struct HistoryPlotScope: Hashable {
-    let metric: UsageMetric
-    let average: Bool
-    let client: String
-    let device: OverviewDeviceScope
-}
-
-private struct HistoryPlot: View {
-    let data: UsageHistory
-    let scope: HistoryPlotScope
-    private let axis: HistoryAxisScale
-    private let rowCount: Int
-    private let readoutWidth: CGFloat
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var inspection = ChartInspection<String>()
-    @State private var tooltipPointer = TooltipPointer()
-    init(data: UsageHistory, scope: HistoryPlotScope) {
-        self.data = data
-        self.scope = scope
-        axis = HistoryAxisScale(paddedMaximum: data.maximum, metric: data.metric)
-        let limit = min(6, data.series.count)
-        var count = 0
-        for index in data.days.indices {
-            let visible = data.series.lazy.filter { row in row.values[index].map { $0 > 0 } ?? true }
-            count = max(count, visible.prefix(limit).count)
-            if count == limit { break }
-        }
-        rowCount = count
-        let name = min(155, data.series.map { CursorTooltipLayout.textWidth($0.model) }.max() ?? 0)
-        let value = data.metric == .cost ? usd(data.maximum) : compactTokens(Int64(exactly: data.maximum.rounded()) ?? Int64.max)
-        readoutWidth = max(130, name + CursorTooltipLayout.textWidth(value) + 24)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            plot.frame(height: 240)
-            if let index = selectedIndex, inspection.pinned == data.days[index].key {
-                PinnedChartReadout(clear: {
-                    DashboardMotion.withAnimation(DashboardMotion.disclosure, reduceMotion: reduceMotion) {
-                        inspection.clear()
-                    }
-                }) { readout(index) }
-                .transition(.opacity)
-            }
-        }
-        .onChange(of: scope) { _, _ in inspection.clear() }
-    }
-
-    private var plot: some View {
-        GeometryReader { geometry in
-            let width = max(1, geometry.size.width)
-            let topInset: CGFloat = 18
-            let chartHeight = max(1, geometry.size.height - 30 - topInset)
-            let plotBottom = topInset + chartHeight
-            ZStack(alignment: .topLeading) {
-                HistoryAreas(data: data, axis: axis, topInset: topInset)
-                    .frame(width: width, height: plotBottom)
-                    .accessibilityHidden(true)
-                HStack {
-                    if let first = data.days.first { Text(Localization.day(first.key)) }
-                    Spacer()
-                    if let last = data.days.last { Text(Localization.day(last.key)) }
-                }.font(.caption2).foregroundStyle(WorkspaceStyle.subtext).frame(width: width).offset(y: plotBottom + 10)
-                let index = selectedIndex
-                let plot = CGRect(x: 0, y: topInset, width: width, height: chartHeight)
-                let center = index.map { data.position(of: $0, width: width) }
-                let focus = center.map { x in
-                    let span = max(8, width / CGFloat(max(1, data.days.count - 1)))
-                    return CGRect(x: x - span / 2, y: plot.minY, width: span, height: plot.height).intersection(plot)
-                }
-                if let focus, let center {
-                    ChartFocusShade(plot: plot, focus: focus)
-                    ChartHoverRule(x: center, plot: plot, opacity: inspection.pinned == nil ? 0.7 : 0.95)
-                }
-                Rectangle().fill(.clear).contentShape(Rectangle()).frame(width: width, height: plotBottom)
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case .active(let point):
-                            let next = dayKey(at: point, width: width)
-                            inspection.hover.update(inspection.pinned == nil ? next : nil)
-                            tooltipPointer.move(to: point, reposition: inspection.hover.readoutTarget != nil)
-                        case .ended: inspection.hover.update(nil)
-                        }
-                    }
-                    .onDisappear { inspection.hover.update(nil) }
-                    .onTapGesture { point in
-                        DashboardMotion.withAnimation(DashboardMotion.disclosure, reduceMotion: reduceMotion) {
-                            inspection.togglePin(dayKey(at: point, width: width))
-                        }
-                    }
-                    .selectedTooltip(avoiding: inspection.hover.readoutTarget != nil ? focus : nil, pointer: tooltipPointer) {
-                        if let index { readout(index) }
-                    }
-            }
-        }.focusable()
-            .onKeyPress(.leftArrow) { move(-1); return .handled }
-            .onKeyPress(.rightArrow) { move(1); return .handled }
-            .onKeyPress(.escape) {
-                guard inspection.selection != nil else {
-                    inspection.hover.update(nil)
-                    return .ignored
-                }
-                DashboardMotion.withAnimation(DashboardMotion.disclosure, reduceMotion: reduceMotion) {
-                    inspection.clear()
-                }
-                return .handled
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(L("history.title"))
-            .accessibilityValue(accessibilityReadout)
-            .accessibilityAdjustableAction { direction in move(direction == .increment ? 1 : -1) }
-    }
-    private var selectedIndex: Int? {
-        guard let key = inspection.selection else { return nil }
-        return data.days.firstIndex { $0.key == key }
-    }
-
-    private var accessibilityReadout: String {
-        guard let index = selectedIndex, data.days.indices.contains(index) else { return value(data.total) }
-        return Localization.day(data.days[index].key) + ": " + data.series.map { $0.model + " " + value($0.values[index]) }.joined(separator: ", ")
-    }
-    private func value(_ amount: Double?) -> String {
-        if data.metric == .cost { return usd(amount) }
-        return amount.map { compactTokens(Int64($0.rounded())) } ?? "—"
-    }
-    private func dayKey(at point: CGPoint, width: CGFloat) -> String? {
-        guard !data.days.isEmpty, point.x >= 0, point.x <= width else { return nil }
-        let index = Int((point.x / width * CGFloat(data.days.count - 1)).rounded())
-        return data.days[index].key
-    }
-    private func move(_ delta: Int) {
-        guard !data.days.isEmpty else { return }
-        let index = min(max(0, (selectedIndex ?? (delta > 0 ? -1 : data.days.count)) + delta), data.days.count - 1)
-        DashboardMotion.withAnimation(DashboardMotion.disclosure, reduceMotion: reduceMotion) {
-            inspection.pin(data.days[index].key)
-        }
-    }
-    private func readout(_ index: Int) -> some View {
-        let ranked = data.series.filter { $0.values[index] == nil || ($0.values[index] ?? 0) > 0 }.sorted { ($0.values[index] ?? -1) > ($1.values[index] ?? -1) }
-        let rows = ranked.prefix(rowCount).map { series in
-            HistoryDayReadout.Row(model: series.model, color: historyColor(series), value: value(series.values[index]))
-        }
-        return HistoryDayReadout(title: Localization.day(data.days[index].key), average: data.average,
-                                 rows: rows, rowCount: rowCount, width: readoutWidth)
-    }
-}
-
-private extension UsageHistory {
-    func position(of index: Int, width: CGFloat) -> CGFloat {
-        CGFloat(index) / CGFloat(max(1, days.count - 1)) * width
-    }
-}
-
-private func historyGridY(_ tick: Int, intervals: Int, topInset: CGFloat, chartHeight: CGFloat) -> CGFloat {
-    topInset + chartHeight * CGFloat(tick) / CGFloat(max(1, intervals))
-}
-
-// Selection lives in a separate overlay so pointer motion does not rebuild the stacked annual paths.
-private struct HistoryAreas: View {
-    let data: UsageHistory
-    let axis: HistoryAxisScale
-    let topInset: CGFloat
-    @Environment(\.colorScheme) private var scheme
-    var body: some View {
-        Canvas { context, size in
-            let width = size.width
-            let chartHeight = max(1, size.height - topInset)
-            let labelColor = WorkspaceStyle.subtext.opacity(scheme == .dark ? 0.42 : 0.48)
-            for tick in 0...axis.intervals {
-                let y = historyGridY(tick, intervals: axis.intervals, topInset: topInset, chartHeight: chartHeight)
-                var line = Path(); line.move(to: CGPoint(x: 0, y: y)); line.addLine(to: CGPoint(x: width, y: y))
-                context.stroke(line, with: .color(.secondary.opacity(0.15)), lineWidth: 0.5)
-                if tick < axis.intervals, tick < axis.labels.count {
-                    let label = context.resolve(
-                        Text(axis.labels[tick])
-                            .font(.system(size: 11, weight: .bold).monospacedDigit())
-                            .foregroundStyle(labelColor)
-                    )
-                    context.draw(label, at: CGPoint(x: 0, y: y - 3), anchor: .bottomLeading)
-                }
-            }
-            var base = Array(repeating: 0.0, count: data.days.count)
-            for series in data.series {
-                let valid = series.values.map { $0 != nil }
-                var start = 0
-                while start < data.days.count {
-                    while start < data.days.count && !valid[start] { start += 1 }
-                    var end = start
-                    while end < data.days.count && valid[end] { end += 1 }
-                    if start < end {
-                        var path = Path()
-                        for i in start..<end {
-                            let point = CGPoint(x: data.position(of: i, width: width), y: topInset + chartHeight * (1 - (base[i] + (series.values[i] ?? 0)) / axis.maximum))
-                            if i == start { path.move(to: point) } else { path.addLine(to: point) }
-                        }
-                        for i in (start..<end).reversed() { path.addLine(to: CGPoint(x: data.position(of: i, width: width), y: topInset + chartHeight * (1 - base[i] / axis.maximum))) }
-                        path.closeSubpath()
-                        context.fill(path, with: .color(historyColor(series).opacity(scheme == .dark ? 0.48 : 0.38)))
-                        context.stroke(path, with: .color(historyColor(series).opacity(0.85)), lineWidth: 0.8)
-                    }
-                    start = end + 1
-                }
-                for i in base.indices { base[i] += series.values[i] ?? 0 }
-            }
-        }
-    }
-}
-
-struct HistoryDayReadout: View {
-    struct Row { let model: String; let color: Color; let value: String }
-    let title: String
-    let average: Bool
-    let rows: [Row]
-    let rowCount: Int
-    let width: CGFloat
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption.weight(.semibold))
-            if average { Text(L("history.average")).font(.caption2).foregroundStyle(WorkspaceStyle.subtext) }
-            ForEach(0..<rowCount, id: \.self) { slot in
-                // Reserve identical line metrics even when a day has fewer active models.
-                Text(verbatim: "0").font(.caption2).hidden().frame(maxWidth: .infinity)
-                    .overlay(alignment: .leading) {
-                        if slot < rows.count {
-                            let row = rows[slot]
-                            HStack(spacing: 8) {
-                                Circle().fill(row.color).frame(width: 6, height: 6)
-                                Text(row.model).truncationMode(.middle)
-                                Spacer(minLength: 4)
-                                Text(row.value).monospacedDigit().fixedSize()
-                            }.font(.caption2)
-                        }
-                    }
-            }
-        }.lineLimit(1).frame(width: width, alignment: .leading)
     }
 }

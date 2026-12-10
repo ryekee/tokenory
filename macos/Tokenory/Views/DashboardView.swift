@@ -1,590 +1,571 @@
-// [INPUT]: 接收统计报告、筛选状态和记录详情。
-// [OUTPUT]: 按设备范围加载统计报告，远端日期随窗口恢复更新，工具栏显示扫描进度，已有报告的刷新错误在侧栏打开。
-// [POS]: 可拖宽的侧栏与统计页共享窗口材质，工具栏跟随两列交界处对齐。
-// [PROTOCOL]: Update this header on change, then check AGENTS.md
-import SwiftUI
+// [INPUT]: Observable ledger, device scope, dashboard visibility and toolbar actions.
+// [OUTPUT]: Retained AppKit pages, a unified native toolbar and a resizable sidebar.
+// [POS]: Pauses hidden page queries, defers remote projections and signals overview readiness to cloud diagnostics.
+import AppKit
+import Observation
 
-private enum DashboardSection: String, CaseIterable {
+enum DashboardSection: String, CaseIterable {
     case overview, details, turns
     var title: String { L("nav." + rawValue) }
-    var icon: DesktopGlyph { switch self { case .overview: .overview; case .details: .records; case .turns: .speed } }
+    var icon: DesktopGlyph {
+        switch self {
+        case .overview: .overview
+        case .details: .records
+        case .turns: .speed
+        }
+    }
 }
-struct DashboardView: View {
-    private struct ReportProgress {
-        let firstLoad: Bool
-        let shownAt: ContinuousClock.Instant
+
+private final class SidebarHandle: NSView {
+    var resize: (CGFloat) -> Void = { _ in }
+    var current: CGFloat = 200
+    private var initial: (CGFloat, CGFloat)?
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+    override func mouseDown(with event: NSEvent) { initial = (current, event.locationInWindow.x) }
+    override func mouseDragged(with event: NSEvent) {
+        if let (width, x) = initial { resize(width + event.locationInWindow.x - x) }
+    }
+    override func mouseUp(with event: NSEvent) { initial = nil }
+    override func accessibilityPerformIncrement() -> Bool {
+        resize(current + 1)
+        return true
+    }
+    override func accessibilityPerformDecrement() -> Bool {
+        resize(current - 1)
+        return true
+    }
+}
+
+private final class DashboardTint: TopView {
+    let color: NSColor
+    let alpha: CGFloat
+    init(_ color: NSColor, alpha: CGFloat) {
+        self.color = color
+        self.alpha = alpha
+        super.init(frame: .zero)
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        color.withAlphaComponent(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 1 : alpha).setFill()
+        bounds.fill()
+    }
+}
+
+private final class TabButton: ActionButton {
+    private let icon: NSImage
+    var active = false {
+        didSet {
+            needsDisplay = true
+            setAccessibilityValue(active ? 1 : 0)
+        }
+    }
+    private var hover = false
+    private var area: NSTrackingArea?
+    init(section: DashboardSection, action: @escaping () -> Void) {
+        icon = NativeImage.asset(section.icon.assetName, size: 18, template: false)
+        super.init(section.title, action: action)
+        hoverBackground = false
+        isBordered = false
+        setAccessibilityLabel(section.title)
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard area == nil else { return }
+        let a = NSTrackingArea(
+            rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited], owner: self)
+        addTrackingArea(a)
+        area = a
+    }
+    override func mouseEntered(with event: NSEvent) {
+        hover = true
+        needsDisplay = true
+    }
+    override func mouseExited(with event: NSEvent) {
+        hover = false
+        needsDisplay = true
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        if hover || isHighlighted {
+            NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.1 : 0.045).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        }
+        let key = window?.isKeyWindow != false
+        icon.draw(
+            in: NSRect(x: 12, y: 9, width: 18, height: 18), from: .zero, operation: .sourceOver,
+            fraction: key ? 1 : 0.45, respectFlipped: true, hints: nil)
+        let textColor = (active ? WorkspaceStyle.selection : NSColor.labelColor).withAlphaComponent(key ? 1 : 0.45)
+        (title as NSString).draw(
+            at: CGPoint(x: 40, y: 10),
+            withAttributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: active ? .semibold : .regular),
+                .foregroundColor: textColor,
+            ])
+    }
+}
+
+final class DashboardView: TopView, NSToolbarDelegate {
+    private let store: UsageStore
+    private let defaults: UserDefaults
+    private var section: DashboardSection = .overview
+    private var scope: OverviewDeviceScope {
+        let fallback: OverviewDeviceScope = defaults.bool(forKey: "overviewLocalOnly") ? .local : .all
+        return store.cloud.resolvedScope(
+            defaults.string(forKey: "overviewDeviceScope").flatMap(OverviewDeviceScope.init(rawValue:)) ?? fallback)
+    }
+    private let background = NSVisualEffectView()
+    private let sidebar = DashboardTint(WorkspaceStyle.sidebarTint, alpha: 0.68)
+    private let detail = DashboardTint(WorkspaceStyle.detailTint, alpha: 0.76)
+    private let handle = SidebarHandle()
+    private var sidebarWidth: CGFloat = 200
+    private var tabs = [DashboardSection: TabButton]()
+    private let indicator = NativeCard()
+    private let status = UI.label("", 11, .regular, .secondaryLabelColor, wrap: true)
+    private let dot = NSView()
+    private let settings = ActionButton("", action: { openSettings() })
+    private let warning = ActionButton("", action: {})
+    private let spacer = NSView()
+    private var spacerWidth: NSLayoutConstraint!
+    private var toolbar: NSToolbar?
+    private var filters: DashboardFilterButton!
+    private var dates: UsageDatePicker!
+    private var conversation: ConversationPicker!
+    private var previous: ActionButton!
+    private var next: ActionButton!
+    private var scan: ActionButton!
+    private let spinner = UI.spinner()
+    private var previousSection: DashboardSection?
+    private var previousFilter: UsageFilter?
+    private var previousScope: OverviewDeviceScope?
+    private var remoteTask: Task<Void, Never>?
+    private var reportTask: Task<Void, Never>?
+    private var progressTask: Task<Void, Never>?
+    private var pending = false
+    private var progressStart: ContinuousClock.Instant?
+    private var firstLoad = false
+    private var observation = 0
+    private var retainedOverview: UsageReport?
+    private var overview: OverviewView?
+    private var records: RecordWorkspace?
+    private var turns: TurnsView?
+    private var fallbackView: NSView?
+    private var warnings: [WorkspaceWarning] = []
+    private var currentPage: NSView?
+    private var observing = false
+
+    init(store: UsageStore, defaults: UserDefaults = .standard) {
+        self.store = store
+        self.defaults = defaults
+        super.init(frame: .zero)
+        let width = defaults.double(forKey: "dashboard.sidebarWidth")
+        sidebarWidth = width == 0 ? 200 : min(240, max(145, width))
+        background.material = .windowBackground
+        background.blendingMode = .behindWindow
+        background.state = .followsWindowActiveState
+        addSubview(background)
+        addSubview(sidebar)
+        addSubview(detail)
+        addSubview(handle)
+        handle.setAccessibilityElement(true)
+        handle.setAccessibilityRole(.slider)
+        handle.setAccessibilityLabel(L("nav.sidebar_width"))
+        handle.setAccessibilityMinValue(145)
+        handle.setAccessibilityMaxValue(240)
+        handle.resize = { [weak self] width in
+            guard let self else { return }
+            self.sidebarWidth = min(240, max(145, width))
+            self.defaults.set(self.sidebarWidth, forKey: "dashboard.sidebarWidth")
+            self.needsLayout = true
+        }
+        indicator.fill = WorkspaceStyle.selection.withAlphaComponent(0.13)
+        indicator.radius = 8
+        sidebar.addSubview(indicator)
+        for item in DashboardSection.allCases {
+            let button = TabButton(section: item) { [weak self] in self?.show(item) }
+            button.active = item == section
+            sidebar.addSubview(button)
+            tabs[item] = button
+        }
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 2.5
+        settings.image = NativeImage.asset(DesktopGlyph.globalSettings.assetName, size: 18, template: false)
+        settings.isBordered = false
+        settings.imagePosition = .imageOnly
+        settings.setAccessibilityLabel(L("settings.title"))
+        warning.isBordered = false
+        warning.alignment = .left
+        warning.font = .systemFont(ofSize: 11)
+        warning.image = UI.line(.alert, size: 14)
+        warning.imagePosition = .imageLeading
+        warning.contentTintColor = WorkspaceStyle.warning
+        warning.invoke = { [weak self] in
+            guard let self else { return }
+            self.warning.present(WorkspaceWarningDetails(self.warnings), edge: .maxY)
+        }
+        for v in [dot, status, settings, warning] { sidebar.addSubview(v) }
+        spacerWidth = spacer.widthAnchor.constraint(equalToConstant: 116)
+        spacerWidth.isActive = true
+        spacer.heightAnchor.constraint(equalToConstant: 1).isActive = true
+    }
+    func changeLanguage() {
+        guard let window else { return }
+        let replacement = DashboardView(store: store, defaults: defaults)
+        window.contentView = replacement
+        replacement.show(section)
     }
 
-    @Environment(UsageStore.self) private var store
-    @State private var section: DashboardSection = .overview
-    @AppStorage("overviewDeviceScope") private var savedScope: OverviewDeviceScope =
-        UserDefaults.standard.bool(forKey: "overviewLocalOnly") ? .local : .all
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @SceneStorage("dashboard.sidebarWidth") private var sidebarWidth: Double = 200
-    private var clampedSidebarWidth: Double { min(240, max(145, sidebarWidth)) }
-    @State private var datePickerDraft: DateRangeDraft?
-    @State private var visited: Set<DashboardSection> = [.overview]
-    @State private var progress: ReportProgress?
-    private var overviewScope: OverviewDeviceScope { store.cloud.resolvedScope(savedScope) }
-    private var scopeBinding: Binding<OverviewDeviceScope> {
-        Binding(get: { overviewScope }, set: { savedScope = $0 })
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else {
+            observing = false
+            observation += 1
+            remoteTask?.cancel()
+            reportTask?.cancel()
+            progressTask?.cancel()
+            return
+        }
+        if toolbar == nil { installToolbar(window) }
+        store.recordsAreActive = section == .details
+        observing = true
+        refresh()
     }
-    private var remoteProjectionFilter: UsageFilter? {
-        guard section == .overview, case .remote = overviewScope else { return nil }
-        return store.filter
-    }
-    private var visibleRemoteProjectionFilter: UsageFilter? {
-        store.dashboardIsVisible ? remoteProjectionFilter : nil
-    }
-    private var allowsOverviewPreview: Bool { overviewScope == .all && store.combinedOverview != nil }
-    private var hasVisibleReport: Bool {
-        displayReport(allowConversation: section == .details,
-                      allowProvisional: section == .overview && allowsOverviewPreview) != nil
-    }
-    private var activeReportError: String? {
-        displayError(overview: section == .overview, allowProvisional: section == .overview && allowsOverviewPreview)
-    }
-    private var dashboardSelection: UsageFilter? {
-        section == .overview || section == .details ? store.reportSelection : nil
-    }
-    private var reportIsPending: Bool {
-        dashboardSelection != nil && activeReportError == nil && (!hasVisibleReport || (remoteProjectionFilter == nil && store.loading))
-    }
-    private var showsScanProgress: Bool { store.scanRequested || showsReportProgress }
 
-    private var showsReportProgress: Bool {
-        dashboardSelection != nil && progress?.firstLoad == false && activeReportError == nil
+    private func installToolbar(_ window: NSWindow) {
+        filters = DashboardFilterButton(store: store) { [weak self] scope in
+            self?.defaults.set(scope.rawValue, forKey: "overviewDeviceScope")
+            self?.refresh()
+        }
+        conversation = ConversationPicker(store: store)
+        dates = UsageDatePicker(store: store)
+        previous = ActionButton("") { [weak self] in self?.store.stepDateRange(.earlier) }
+        next = ActionButton("") { [weak self] in self?.store.stepDateRange(.later) }
+        scan = ActionButton("") { [weak self] in self?.store.scan() }
+        for (b, glyph, label) in [
+            (previous!, DesktopLineGlyph.chevronLeft, "calendar.previous_range"),
+            (next!, .chevronRight, "calendar.next_range"), (scan!, .refresh, "action.scan"),
+        ] {
+            b.image = UI.line(glyph)
+            b.imagePosition = .imageOnly
+            b.setAccessibilityLabel(L(label))
+            b.toolTip = L(label)
+        }
+        scan.addSubview(spinner)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.centerXAnchor.constraint(equalTo: scan.centerXAnchor).isActive = true
+        spinner.centerYAnchor.constraint(equalTo: scan.centerYAnchor).isActive = true
+        conversation.widthAnchor.constraint(lessThanOrEqualToConstant: 150).isActive = true
+        let bar = NSToolbar(identifier: "Tokenory.dashboard")
+        bar.delegate = self
+        bar.displayMode = .iconOnly
+        bar.allowsUserCustomization = false
+        toolbar = bar
+        window.toolbar = bar
+        window.toolbarStyle = .unified
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.titlebarSeparatorStyle = .none
     }
-    var body: some View {
-        HStack(spacing: 0) {
-            sidebar
-                .frame(width: clampedSidebarWidth)
-                .workspaceColumnBackground(.sidebar)
-                .overlay(alignment: .trailing) { SidebarResizeHandle(width: $sidebarWidth).offset(x: 4) }
-                .zIndex(1)
-            detail
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .workspaceColumnBackground(.detail)
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [
+            .init("sidebar"), .init("filters"), .init("conversation"), .flexibleSpace, .init("dates"), .init("scan"),
+            .init("reconnect"),
+        ]
+    }
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarAllowedItemIdentifiers(toolbar).filter {
+            ($0.rawValue != "conversation" || section == .details) && $0.rawValue != "reconnect"
         }
-        .workspaceWindowBackground()
-        .navigationTitle(section.title)
-        .toolbar { dashboardToolbar }
-        .tint(WorkspaceStyle.selection)
-        .frame(minWidth: 800, minHeight: 560)
-        .task(id: reportIsPending) {
-            let clock = ContinuousClock()
-            do {
-                if reportIsPending {
-                    guard progress == nil else { return }
-                    try await clock.sleep(for: .milliseconds(300))
-                    progress = ReportProgress(firstLoad: !hasVisibleReport, shownAt: clock.now)
-                } else if let progress {
-                    try await clock.sleep(until: progress.shownAt.advanced(by: .milliseconds(500)))
-                    self.progress = nil
-                }
-            } catch { /* A new loading state replaced this timer. */ }
+    }
+    func toolbar(
+        _ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool
+    ) -> NSToolbarItem? {
+        let item = NSToolbarItem(itemIdentifier: id)
+        item.autovalidates = false
+        switch id.rawValue {
+        case "sidebar":
+            item.view = spacer
+            item.isBordered = false
+            item.visibilityPriority = .low
+        case "filters":
+            item.view = filters
+            item.label = L("filter.title")
+        case "conversation":
+            item.view = conversation
+            item.label = L("record.conversation")
+        case "dates":
+            item.view = UI.row([dates!, previous!, next!], gap: 2)
+            item.label = L("field.date")
+        case "scan":
+            item.view = scan
+            item.label = L("action.scan")
+        case "reconnect": item.view = ActionButton(L("action.reconnect"), action: store.start)
+        default: return nil
         }
-        .task(id: visibleRemoteProjectionFilter) {
-            guard let filter = visibleRemoteProjectionFilter, case .remote(let id) = overviewScope,
-                  store.cloud.remote(for: filter)[id] == nil else { return }
-            let year = UsageStore.reportingYear(ending: .now)
-            await store.cloud.select(filter, from: year.from, to: year.to, whileCurrent: {
-                !Task.isCancelled && visibleRemoteProjectionFilter == filter
-            })
-        }
-        .onChange(of: section, initial: true) { _, next in
-            store.recordsAreActive = next == .details
-            visited.insert(next)
-            if next == .details, store.reportIsProvisional || store.reportFilter != store.reportSelection {
-                refreshSelection(store.reportSelection)
+        return item
+    }
+    private func showToolbarItem(_ name: String, at index: Int, show: Bool) {
+        guard let toolbar else { return }
+        let location = toolbar.items.firstIndex { $0.itemIdentifier.rawValue == name }
+        if show, location == nil { toolbar.insertItem(withItemIdentifier: .init(name), at: min(index, toolbar.items.count)) }
+        if !show, let location { toolbar.removeItem(at: location) }
+    }
+
+    func show(_ value: DashboardSection) {
+        guard section != value else { return }
+        let old = section
+        section = value
+        if fallbackView != nil { displayPage(nil) }
+        filters.popup?.close()
+        conversation.popup?.close()
+        store.recordsAreActive = section == .details
+        if old == .turns { turns?.pause() }
+        if old == .details, let report = store.report { records?.update(report: report, active: false) }
+        for (item, b) in tabs { b.active = item == value }
+        if let tab = tabs[value], !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = DashboardMotion.tabDuration
+                indicator.animator().frame = tab.frame
             }
-        }
-        .onChange(of: overviewScope) { _, scope in
-            if section == .overview, store.reportFilter != store.reportSelection || (scope == .local && store.reportIsProvisional) {
-                refreshSelection(store.reportSelection)
-            }
-        }
-        .onChange(of: dashboardSelection) { _, selection in
-            if let selection { refreshSelection(selection) }
-        }
-    }
-
-    private var retainedReportError: String? {
-        guard section != .turns, let error = activeReportError, hasVisibleReport else { return nil }
-        return error
-    }
-
-    private var retainedTurnError: String? {
-        guard section == .turns, let error = store.turnsError, store.turnAnalytics?.points.isEmpty == false,
-              store.turnsQuery != nil else { return nil }
-        return error
-    }
-
-    private var globalWarningAction: UsageStore.ErrorAction? {
-        guard let action = store.errorAction else { return nil }
-        // Show independent failures together. Only the identical reconnect action is already covered by report retry.
-        if action == .reconnect, section != .turns, !store.connected, activeReportError == store.error { return nil }
-        return action
-    }
-
-    private var warningTitle: String? {
-        if retainedReportError != nil { return L("usage.report_failed") }
-        if retainedTurnError != nil { return L("turns.load_failed") }
-        return globalWarningAction.map(ErrorBanner.title)
-    }
-
-    private var warningDetails: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let error = retainedReportError {
-                let note = store.reportFilter.map { filter in
-                    let range = filter.from.flatMap { from in filter.to.map { Localization.dateRange(from, $0) } }
-                    return LF("usage.previous_report", range ?? L("range.all"))
-                }
-                WorkspacePanel(surface: WorkspaceStyle.warningSurface) {
-                    WorkspaceErrorMessage(title: L("usage.report_failed"), note: note, detail: error) { reportRetryButton }
-                }
-            }
-            if let error = retainedTurnError, let displayed = store.turnsQuery {
-                TurnsView.errorCard(error, in: store, displayed: displayed)
-            }
-            if globalWarningAction != nil { ErrorBanner() }
-        }
-    }
-
-    private var sidebar: some View {
-        VStack(spacing: 0) {
-            WorkspaceTabs(items: DashboardSection.allCases.map { WorkspaceTab(id: $0, title: $0.title, icon: $0.icon) }, selection: $section)
-            Spacer()
-        }
-        .safeAreaInset(edge: .bottom) {
-            HStack(spacing: 7) {
-                if let warningTitle {
-                    WorkspaceWarningButton(title: warningTitle) { warningDetails }
-                } else {
-                    Circle().fill(store.connected ? Color.green : Color.orange).frame(width: 5, height: 5)
-                        .animation(DashboardMotion.animation(DashboardMotion.state, reduceMotion: reduceMotion), value: store.connected)
-                    Text(store.statusText).font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-                SettingsLink {
-                    DesktopSymbol(.globalSettings, size: 18)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(WorkspaceHoverStyle())
-                .accessibilityLabel(L("settings.title"))
-            }.padding(16)
-        }
-    }
-
-    private var detail: some View {
-        ZStack {
-            // Keep the overview mounted so navigation reuses chart layouts and scroll state.
-            VStack(spacing: 0) {
-                usageReport(allowConversationReport: false, allowProvisional: allowsOverviewPreview) { report in
-                    OverviewView(report: report, scope: overviewScope, isActive: section == .overview, openDatePicker: openDatePicker)
-                        #if CLOUD_DEVELOPMENT
-                        .onAppear {
-                            if ProcessInfo.processInfo.arguments.contains("--cloud-sync-receipt") {
-                                FileHandle.standardError.write(Data("TOKENORY_OVERVIEW_READY \(Date().timeIntervalSince1970)\n".utf8))
-                            }
-                        }
-                        #endif
-                }
-            }
-            .opacity(section == .overview ? 1 : 0)
-            .offset(y: section == .overview || reduceMotion ? 0 : 4)
-            .allowsHitTesting(section == .overview)
-            .disabled(section != .overview)
-            .accessibilityHidden(section != .overview)
-            if section == .turns || visited.contains(.turns) {
-                TurnsView(isActive: section == .turns, openDatePicker: openDatePicker)
-                    .opacity(section == .turns ? 1 : 0)
-                    .offset(y: section == .turns || reduceMotion ? 0 : 4)
-                    .allowsHitTesting(section == .turns)
-                    .disabled(section != .turns)
-                    .accessibilityHidden(section != .turns)
-            }
-            if section == .details || visited.contains(.details) {
-                VStack(spacing: 0) {
-                    usageReport { report in
-                        RecordWorkspace(report: report, isActive: section == .details, openDatePicker: openDatePicker)
-                    }
-                }
-                .opacity(section == .details ? 1 : 0)
-                .offset(y: section == .details || reduceMotion ? 0 : 4)
-                .allowsHitTesting(section == .details)
-                .disabled(section != .details)
-                .accessibilityHidden(section != .details)
-            }
-        }
-        .animation(DashboardMotion.animation(DashboardMotion.load, reduceMotion: reduceMotion), value: section)
-    }
-
-    private var toolbarSidebarSpace: some View {
-        Color.clear.frame(width: max(0, clampedSidebarWidth - 84), height: 1)
-            .accessibilityHidden(true)
-    }
-
-    @ToolbarContentBuilder
-    private var dashboardToolbar: some ToolbarContent {
-        // The traffic lights occupy the leading part of the sidebar's toolbar space.
-        if #available(macOS 26, *) {
-            ToolbarItem(placement: .navigation) { toolbarSidebarSpace }
-                .sharedBackgroundVisibility(.hidden)
         } else {
-            ToolbarItem(placement: .navigation) { toolbarSidebarSpace }
+            indicator.frame = tabs[value]?.frame ?? .zero
         }
-        ToolbarItem(placement: .navigation) {
-            DashboardFilterButton(sectionKey: section.rawValue, isSpeed: section == .turns, deviceScope: section == .overview ? scopeBinding : nil)
-        }
-        if section == .details {
-            if #available(macOS 26, *) {
-                ToolbarSpacer(.fixed, placement: .navigation)
+        UI.fade(detail)
+        refresh()
+    }
+    private func refresh() {
+        guard observing else { return }
+        observation += 1
+        let ticket = observation
+        withObservationTracking {
+            render()
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.observation == ticket else { return }
+                self.refresh()
             }
-            ToolbarItem(placement: .navigation) { ConversationPicker() }
         }
-        if #available(macOS 26, *) {
-            ToolbarSpacer(.flexible, placement: .primaryAction)
+    }
+    private func render() {
+        let visible = store.dashboardIsVisible
+        if !visible {
+            if let report = retainedOverview { overview?.update(report: report, scope: scope, isActive: false) }
+            turns?.pause()
+            remoteTask?.cancel()
+            remoteTask = nil
+            return
+        }
+        let scope = self.scope
+        let filter = store.reportSelection
+        let remote: Bool
+        if case .remote = scope { remote = section == .overview } else { remote = false }
+        let changed = previousFilter != filter || previousScope != scope || previousSection != section
+        let first = previousFilter == nil
+        previousFilter = filter
+        previousScope = scope
+        previousSection = section
+        let allowPreview = section == .overview && scope == .all && store.combinedOverview != nil
+        if remote, case .remote(let id) = scope {
+            if store.cloud.remote(for: filter)[id] == nil && (changed || remoteTask == nil) {
+                remoteTask?.cancel()
+                remoteTask = Task { [weak self, store] in
+                    let year = UsageStore.reportingYear(ending: .now)
+                    await store.cloud.select(
+                        filter, from: year.from, to: year.to,
+                        whileCurrent: {
+                            !Task.isCancelled && self?.section == .overview && store.dashboardIsVisible
+                                && self?.scope == scope && store.filter == filter
+                        })
+                }
+            }
         } else {
-            ToolbarItem(placement: .primaryAction) { Spacer() }
-        }
-        ToolbarItemGroup(placement: .primaryAction) {
-            UsageDatePicker(presentation: $datePickerDraft)
-            Button { store.scan() } label: {
-                Label {
-                    Text(L("action.scan"))
-                } icon: {
-                    DesktopLineSymbol(.refresh, size: 16)
-                        .opacity(showsScanProgress ? 0 : 1)
-                        .overlay {
-                            if showsScanProgress { ProgressView().controlSize(.small).accessibilityHidden(true) }
-                        }
+            remoteTask?.cancel()
+            remoteTask = nil
+            if section != .turns, changed, !first || store.connected,
+                filter != store.reportFilter || store.loading || (store.reportIsProvisional && !allowPreview)
+            {
+                reportTask?.cancel()
+                reportTask = Task { [store, section] in
+                    guard !Task.isCancelled else { return }
+                    await store.refreshSelection(filter, allowsProvisional: section == .overview && scope == .all)
                 }
             }
-            .accessibilityValue(store.scanInProgress ? L("status.scanning") : (showsReportProgress ? L("usage.loading_stats") : ""))
-            .disabled(store.scanInProgress || !store.connected)
-            if !store.connected && store.errorAction != .reconnect && (dashboardSelection == nil || activeReportError == nil) {
-                Button(L("action.reconnect")) { store.start() }
+        }
+        filters.refresh(speed: section == .turns, scope: section == .overview ? scope : nil)
+        dates.refresh()
+        previous.isEnabled = store.steppedDateRange(.earlier) != nil
+        next.isEnabled = store.steppedDateRange(.later) != nil
+        conversation.refresh()
+        showToolbarItem("conversation", at: 2, show: section == .details)
+        var report: UsageReport?
+        if remote, case .remote(let id) = scope {
+            report = store.cloud.remote(for: filter)[id]
+        } else if (allowPreview || !store.reportIsProvisional)
+            && (section == .details || store.reportFilter?.conversation == nil)
+        {
+            report = store.report
+        }
+        let error = allowPreview && store.reportIsProvisional && store.reportFilter == filter ? nil : store.reportLoadError
+        let waiting = section != .turns && error == nil && (report == nil || (!remote && store.loading))
+        setProgress(waiting, first: report == nil)
+        let spinning = store.scanRequested || (progressStart != nil && !firstLoad && error == nil && section != .turns)
+        if spinning { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        scan.image = spinning ? NSImage(size: .init(width: 16, height: 16)) : UI.line(.refresh)
+        scan.isEnabled = !store.scanInProgress && store.connected
+        scan.setAccessibilityValue(store.scanInProgress ? L("status.scanning") : spinning ? L("usage.loading_stats") : "")
+        showToolbarItem("reconnect", at: 10, show: !store.connected && store.errorAction != .reconnect && error == nil)
+        var issues: [WorkspaceWarning] = []
+        if section != .turns, report != nil, let error {
+            let range = store.reportFilter.flatMap { f in
+                f.from.flatMap { from in f.to.map { Localization.dateRange(from, $0) } }
             }
+            issues.append(
+                .init(
+                    title: L("usage.report_failed"),
+                    detail: LF("usage.previous_report", range ?? L("range.all")) + "\n" + error,
+                    action: L("action.retry"), retry: { [store] in Task { await store.retryReport() } }))
         }
-    }
-
-    private func refreshSelection(_ selection: UsageFilter) {
-        guard remoteProjectionFilter == nil else { return }
-        let allowsProvisional = section == .overview && overviewScope == .all
-        Task { await store.refreshSelection(selection, allowsProvisional: allowsProvisional) }
-    }
-
-    private func openDatePicker() {
-        datePickerDraft = DateRangeDraft(filter: store.filter, selectedRange: store.dateRange)
-    }
-
-    private enum ReportPhase: Equatable {
-        case loading, content, error, empty
-    }
-
-    private func displayReport(allowConversation: Bool, allowProvisional: Bool) -> UsageReport? {
-        if !allowConversation, case .remote(let id) = overviewScope {
-            return store.cloud.remote(for: store.filter)[id]
+        if section == .turns, let message = store.turnsError, store.turnAnalytics?.points.isEmpty == false,
+            let displayed = store.turnsQuery
+        {
+            issues.append(TurnsView.warning(message, store: store, displayed: displayed))
         }
-        guard allowProvisional || !store.reportIsProvisional,
-              allowConversation || store.reportFilter?.conversation == nil else { return nil }
-        return store.report
-    }
-
-    private func displayError(overview: Bool, allowProvisional: Bool) -> String? {
-        if overview, case .remote = overviewScope { return nil }
-        return allowProvisional && store.reportIsProvisional && store.reportFilter == store.reportSelection
-            ? nil : store.reportLoadError
-    }
-
-    private func reportPhase(report: UsageReport?, error: String?) -> ReportPhase {
-        if progress?.firstLoad == true, error == nil { return .loading }
-        if report != nil { return .content }
-        if error != nil { return .error }
-        return .empty
-    }
-
-    @ViewBuilder
-    private func usageReport<Content: View>(
-        allowConversationReport: Bool = true,
-        allowProvisional: Bool = false,
-        @ViewBuilder content: (UsageReport) -> Content
-    ) -> some View {
-        let report = displayReport(allowConversation: allowConversationReport, allowProvisional: allowProvisional)
-        let error = displayError(overview: !allowConversationReport, allowProvisional: allowProvisional)
-        let phase = reportPhase(report: report, error: error)
-        VStack(spacing: 0) {
-            if phase == .loading {
-                if allowConversationReport {
-                    ProgressView(L("usage.loading_stats")).frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .transition(.opacity)
-                } else {
-                    OverviewLoadingPlaceholder()
-                        .transition(.opacity)
+        if let issue = WorkspaceWarning.global(store),
+            !(store.errorAction == .reconnect && section != .turns && !store.connected && error == store.error)
+        {
+            issues.append(issue)
+        }
+        warnings = issues
+        warning.title = issues.first?.title ?? ""
+        warning.isHidden = issues.isEmpty
+        dot.isHidden = !issues.isEmpty
+        status.isHidden = !issues.isEmpty
+        if status.stringValue != store.statusText {
+            status.stringValue = store.statusText
+            needsLayout = true
+        }
+        dot.layer?.backgroundColor = (store.connected ? NSColor.systemGreen : NSColor.systemOrange).cgColor
+        let openDate: () -> Void = { [weak self] in self?.dates.performClick(nil) }
+        if section == .turns {
+            let page = turns ?? TurnsView(store: store, openDatePicker: openDate)
+            turns = page
+            displayPage(page)
+            page.update()
+        } else if firstLoad && progressStart != nil && error == nil {
+            if fallbackView == nil {
+                let view: NSView =
+                    section == .overview
+                    ? OverviewSummaryCard.placeholder(
+                        for: filter, availableWidth: max(420, detail.bounds.width), store: store) : UI.spinner()
+                (view as? NSProgressIndicator)?.startAnimation(nil)
+                displayFallback(view)
+            }
+        } else if let report {
+            if section == .overview {
+                let view = overview ?? OverviewView(store: store, openDatePicker: openDate)
+                overview = view
+                retainedOverview = report
+                #if CLOUD_DEVELOPMENT
+                let appearing = currentPage !== view
+                #endif
+                displayPage(view)
+                view.update(report: report, scope: scope, isActive: true)
+                #if CLOUD_DEVELOPMENT
+                if appearing, ProcessInfo.processInfo.arguments.contains("--cloud-sync-receipt") {
+                    FileHandle.standardError.write(Data("TOKENORY_OVERVIEW_READY \(Date().timeIntervalSince1970)\n".utf8))
                 }
-            } else if let report {
-                content(report)
-                    .transition(.opacity)
-            } else if let error {
-                ScrollView {
-                    WorkspacePanel(surface: WorkspaceStyle.warningSurface) {
-                        WorkspaceErrorMessage(title: L("usage.report_failed"), detail: error) {
-                            reportRetryButton
-                        }
-                    }
-                    .padding(.horizontal, 22).padding(.bottom, 22)
-                }
-                .transition(.opacity)
+                #endif
             } else {
-                Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+                let view = records ?? RecordWorkspace(store: store, report: report, openDatePicker: openDate)
+                records = view
+                displayPage(view)
+                view.update(report: report, active: true)
             }
-        }
-        .animation(DashboardMotion.animation(DashboardMotion.load, reduceMotion: reduceMotion), value: phase)
-    }
-
-    private var reportRetryButton: some View {
-        Button(L("action.retry")) { Task { await store.retryReport() } }
-    }
-}
-
-private struct SidebarResizeHandle: View {
-    @Binding var width: Double
-    @State private var startingWidth: Double?
-    @Environment(\.layoutDirection) private var direction
-    private let limits = 145.0...240.0
-
-    var body: some View {
-        Color.clear
-            .frame(width: 8)
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .pointerStyle(.columnResize)
-            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                .onChanged { value in
-                    let clamped = min(limits.upperBound, max(limits.lowerBound, width))
-                    let start = startingWidth ?? clamped
-                    startingWidth = start
-                    let delta = direction == .leftToRight ? value.translation.width : -value.translation.width
-                    width = min(limits.upperBound, max(limits.lowerBound, start + delta))
-                }
-                .onEnded { _ in startingWidth = nil })
-            .accessibilityRepresentation {
-                Slider(value: $width, in: limits, step: 1) { Text(L("nav.sidebar_width")) }
-                    .accessibilityValue(Text(width.formatted(.number.precision(.fractionLength(0)))))
-            }
-    }
-}
-
-private struct OverviewLoadingPlaceholder: View {
-    @Environment(UsageStore.self) private var store
-
-    var body: some View {
-        GeometryReader { geometry in
-            OverviewSummaryCard.placeholder(for: store.filter, availableWidth: geometry.size.width)
-                .padding(.horizontal, 22).padding(.top, 4)
+        } else if let error {
+            displayFallback(
+                WorkspaceWarning(
+                    title: L("usage.report_failed"), detail: error, action: L("action.retry"),
+                    retry: { [store] in Task { await store.retryReport() } }
+                ).card(width: max(320, detail.bounds.width - 44)))
+        } else {
+            displayPage(nil)
         }
     }
-}
-
-private struct RecordWorkspace: View {
-    let report: UsageReport
-    let isActive: Bool
-    let openDatePicker: () -> Void
-    @Environment(UsageStore.self) private var store
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var selectedRecordID: UsageDetail.ID?
-
-    var body: some View {
-        GeometryReader { geometry in
-            let wide = geometry.size.width >= 936
-            let selected = selectedRecordID.flatMap { id in report.details.first { $0.id == id } }
-            HStack(spacing: 16) {
-                RecordsView(
-                    report: report,
-                    isActive: isActive,
-                    selectedID: selected?.id,
-                    compactColumns: wide && selected != nil,
-                    openDetail: { detail in
-                        let next = wide && selectedRecordID == detail.id ? nil : detail.id
-                        if wide && (selected == nil || next == nil) {
-                            DashboardMotion.withAnimation(DashboardMotion.panel, reduceMotion: reduceMotion) {
-                                selectedRecordID = next
-                            }
-                        } else {
-                            selectedRecordID = next
-                        }
-                    },
-                    openDatePicker: openDatePicker
-                )
-                if wide, let selected {
-                    RecordDetailContent(detail: selected, closeInspector: {
-                        DashboardMotion.withAnimation(DashboardMotion.panel, reduceMotion: reduceMotion) {
-                            selectedRecordID = nil
-                        }
-                    })
-                        .frame(width: min(352, geometry.size.width - 632))
-                        .frame(maxHeight: .infinity, alignment: .top)
-                        .background(WorkspaceStyle.surface(scheme), in: RoundedRectangle(cornerRadius: WorkspaceStyle.panelRadius))
-                        .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
-                }
-            }
-            .clipped()
-            .sheet(item: Binding(get: { wide ? nil : selected }, set: { if $0 == nil && !wide { selectedRecordID = nil } })) { detail in
-                RecordDetailSheet(detail: detail)
-            }
-        }
-        .padding(.horizontal, 22).padding(.bottom, 22)
-        .onChange(of: isActive) { _, active in
-            if !active { selectedRecordID = nil }
-        }
-        .onChange(of: store.reportFilter) { _, _ in
-            if let id = selectedRecordID, store.report?.details.contains(where: { $0.id == id }) != true {
-                selectedRecordID = nil
-            }
-        }
-    }
-}
-
-private struct RecordDetailSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    let detail: UsageDetail
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            RecordDetailContent(detail: detail).frame(maxHeight: 480)
-            HStack { Spacer(); Button(L("action.done")) { dismiss() }.keyboardShortcut(.defaultAction) }
-                .padding(.horizontal, 24).padding(.bottom, 24)
-        }.frame(width: 600)
-    }
-}
-
-private struct RecordDetailContent: View {
-    let detail: UsageDetail
-    var closeInspector: (() -> Void)? = nil
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top) {
-                BrandLabel(name: detail.model, kind: .model, size: 22)
-                    .font(.title2).lineLimit(1).truncationMode(.middle)
-                    .textSelection(.enabled)
-                if let mode = detail.inferenceSpeed, mode.isFast {
-                    FastModeMark(title: L("fast.title"), helpText: mode.fastHelp)
-                        .padding(.top, 4)
-                }
-                if let closeInspector {
-                    Spacer(minLength: 8)
-                    Button(action: closeInspector) {
-                        Image(systemName: "xmark").frame(width: 24, height: 24).contentShape(Rectangle())
-                    }
-                    .buttonStyle(WorkspaceHoverStyle())
-                    .keyboardShortcut(.cancelAction)
-                    .accessibilityLabel(L("record.close_details"))
-                }
-            }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 10) {
-                        row(L("field.date"), Localization.day(detail.date))
-                        GridRow {
-                            Text(L("field.tool_provider")).foregroundStyle(.secondary)
-                            ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 8) {
-                                    toolLabel
-                                    Text("/").foregroundStyle(.tertiary)
-                                    providerLabel
-                                }.fixedSize(horizontal: true, vertical: false)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    toolLabel
-                                    providerLabel
-                                }
-                            }
-                        }
-                        row(L("field.source"), detail.source)
-                        tokenRow("token.input", detail.tokens.input)
-                        tokenRow("token.output", detail.tokens.output)
-                        tokenRow("token.cache_read", detail.tokens.cacheRead)
-                        tokenRow("token.cache_write", detail.tokens.cacheWrite)
-                        tokenRow("token.reasoning", detail.tokens.reasoning)
-                        row(L("cost.estimate"), usd(detail.estimatedCostUsd))
-                        row(L("field.source_cost"), detail.sourceCostUsd.map { usd($0) } ?? L("value.unavailable"))
-                        if let session = detail.sessionId { row(L("field.session"), session) }
-                        row(L("field.date_basis"), detail.timezone ?? L("value.unknown_timezone"))
-                    }
-                    if let basis = detail.costBasis { DisclosureGroup(L("cost.calculation")) { Text(basis).font(.caption).textSelection(.enabled).foregroundStyle(.secondary) } }
-                    if let snapshotID = detail.priceSnapshotId {
-                        RecordPriceSnapshot(id: snapshotID)
-                            .id(snapshotID)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .padding(closeInspector == nil ? 24 : 16)
-        .disclosureGroupStyle(WorkspaceDisclosureStyle())
-        .id(detail.id)
-    }
-
-    private var toolLabel: some View {
-        BrandLabel(name: detail.client, kind: .tool, title: clientName(detail.client))
-    }
-
-    private var providerLabel: some View {
-        BrandLabel(name: detail.provider, kind: .provider)
-    }
-
-    private func tokenRow(_ key: String, _ count: Int64) -> some View {
-        row(L(key), count.formatted(.number.locale(Localization.locale)))
-    }
-
-    private func row(_ title: String, _ value: String) -> some View {
-        GridRow {
-            Text(title).foregroundStyle(.secondary)
-            Text(value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-private struct RecordPriceSnapshot: View {
-    let id: String
-    @Environment(UsageStore.self) private var store
-    @State private var expanded = false
-    @State private var price: String?
-    @State private var error: String?
-
-    var body: some View {
-        DisclosureGroup(L("price.snapshot"), isExpanded: $expanded) {
-            if let price {
-                ScrollView { Text(price).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
-                    .frame(maxHeight: 180)
-            } else if let error {
-                WorkspaceErrorMessage(title: L("record.snapshot_failed"), detail: error) {}
+    private func setProgress(_ value: Bool, first: Bool) {
+        guard value != pending else { return }
+        pending = value
+        progressTask?.cancel()
+        progressTask = Task { [weak self] in
+            if value {
+                guard self?.progressStart == nil else { return }
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
+                self?.progressStart = .now
+                self?.firstLoad = first
+            } else if let began = self?.progressStart {
+                try? await Task.sleep(until: began.advanced(by: .milliseconds(500)), clock: .continuous)
+                guard !Task.isCancelled else { return }
+                self?.progressStart = nil
             } else {
-                ProgressView().controlSize(.small).accessibilityLabel(L("usage.loading"))
+                return
             }
-        }
-        .task(id: expanded) {
-            guard expanded, price == nil else { return }
-            error = nil
-            do {
-                let value = try await store.perform("priceSnapshot", payload: .object(["id": .string(id)]))
-                let formatted = try await Self.format(value)
-                try Task.checkCancellation()
-                price = formatted
-            } catch {
-                if !Task.isCancelled { self.error = error.localizedDescription }
-            }
+            self?.refresh()
         }
     }
-
-    nonisolated private static func format(_ value: JSONValue) async throws -> String {
-        try Task.checkCancellation()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return String(decoding: try encoder.encode(value), as: UTF8.self)
+    private func displayFallback(_ page: NSView) {
+        displayPage(page)
+        fallbackView = page
+        needsLayout = true
+    }
+    private func displayPage(_ page: NSView?) {
+        guard currentPage !== page else { return }
+        // A device change can replace the overview with a loading or error view without changing tabs.
+        if let overview, currentPage === overview, let report = retainedOverview {
+            overview.update(report: report, scope: scope, isActive: false)
+        }
+        currentPage?.isHidden = true
+        fallbackView?.removeFromSuperview()
+        fallbackView = nil
+        currentPage = page
+        if let page {
+            if page.superview == nil { detail.addSubview(page) }
+            page.isHidden = false
+            page.frame = detail.bounds
+        }
+        needsLayout = true
+    }
+    override func layout() {
+        super.layout()
+        let top = max(38, window.map { $0.frame.height - $0.contentLayoutRect.height } ?? 52)
+        background.frame = bounds
+        sidebar.frame = .init(x: 0, y: 0, width: sidebarWidth, height: bounds.height)
+        detail.frame = .init(x: sidebarWidth, y: 0, width: max(0, bounds.width - sidebarWidth), height: bounds.height)
+        handle.frame = .init(x: sidebarWidth - 4, y: 0, width: 8, height: bounds.height)
+        handle.current = sidebarWidth
+        handle.setAccessibilityValue(sidebarWidth)
+        spacerWidth.constant = max(0, sidebarWidth - 84)
+        for (index, item) in DashboardSection.allCases.enumerated() {
+            tabs[item]?.frame = NSRect(x: 12, y: top + 4 + CGFloat(index) * 40, width: sidebarWidth - 24, height: 36)
+        }
+        indicator.frame = tabs[section]?.frame ?? .zero
+        let footerCenter = bounds.height - 28
+        settings.frame = .init(x: sidebarWidth - 40, y: footerCenter - 12, width: 24, height: 24)
+        dot.frame = .init(x: 16, y: footerCenter - 2.5, width: 5, height: 5)
+        let statusWidth = sidebarWidth - 71
+        let statusHeight = min(34, ceil(status.cell?.cellSize(
+            forBounds: .init(x: 0, y: 0, width: statusWidth, height: 34)).height ?? 16))
+        status.frame = .init(x: 28, y: footerCenter - statusHeight / 2, width: statusWidth, height: statusHeight)
+        warning.frame = .init(x: 16, y: bounds.height - 42, width: sidebarWidth - 61, height: 28)
+        let area = NSRect(x: 0, y: top, width: detail.bounds.width, height: max(0, detail.bounds.height - top))
+        overview?.frame = area
+        turns?.frame = area
+        records?.frame = .init(x: 22, y: top, width: max(0, area.width - 44), height: max(0, area.height - 22))
+        if let fallbackView {
+            let size = fallbackView.fittingSize
+            if fallbackView is NSProgressIndicator {
+                fallbackView.frame = NSRect(x: area.midX - 8, y: area.midY - 8, width: 16, height: 16)
+            } else {
+                fallbackView.frame = NSRect(
+                    x: 22, y: top + 4, width: max(0, area.width - 44),
+                    height: max(44, size.height, fallbackView.intrinsicContentSize.height))
+            }
+        }
     }
 }

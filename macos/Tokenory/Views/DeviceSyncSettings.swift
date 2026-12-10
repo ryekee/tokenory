@@ -1,135 +1,139 @@
-// [INPUT]: Private-library state and deliberate user actions.
-// [OUTPUT]: In-card iCloud controls and storage actions with live relative status, a busy-only indicator, inline errors and two-step deletion.
-// [POS]: iCloud settings section.
+// [INPUT]: Private-library state, ledger operations and deliberate user actions.
+// [OUTPUT]: iCloud controls, storage, import and backup cards with non-destructive defaults.
+// [POS]: Data and sync pane, active only while the user visits the pane.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-import SwiftUI
+import AppKit
 
-struct DeviceSyncSettings: View {
-    @Environment(UsageStore.self) private var store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var choosingDeletionScope = false
-    @State private var deletion: Scope?
-    private enum Scope: Identifiable {
-        case device, all
-        var id: Self { self }
-        var title: String { L(self == .device ? "cloud.deleteDevice" : "cloud.deleteAll") }
-        var detail: String { L(self == .device ? "cloud.confirmDevice" : "cloud.confirmAll") }
-    }
-
-    var body: some View {
-        let sync = store.cloud
-        if !sync.availableForLedger {
-            WorkspacePanel {
-                Label(L("cloud.default_ledger_only"), systemImage: "icloud.slash")
-                    .foregroundStyle(.secondary)
-            }
+extension PrefSession {
+    func dataCards() -> [NSView] {
+        let cloud = store.cloud
+        var cards: [NSView] = []
+        if cloud.availableForLedger {
+            cards.append(PrefRegion { [self] in syncControls(cloud) })
+            cards.append(PrefRegion { [self] in storageControls(cloud) })
         } else {
-            syncControls(sync)
+            cards.append(Pref.card([Pref.row([Pref.symbol("icloud.slash"), Pref.note(L("cloud.default_ledger_only"), size: 13)])]))
+        }
+        cards.append(PrefRegion { [self] in importCard() })
+        cards.append(PrefRegion { [self] in backupCard() })
+        let path = store.dataDirectory
+        cards.append(Pref.card([Pref.row([
+            Pref.explanation(L("data.location"), path.path, selectable: true),
+            Pref.button(L("data.finder")) { NSWorkspace.shared.open(path) }
+        ], gap: 12, top: true)]))
+        return cards
+    }
+
+    private func syncControls(_ sync: DeviceSyncStore) -> NSView {
+        let toggle = Pref.toggle("settings.cloud", value: sync.enabled, enabled: !sync.managing) { value in
+            Task {
+                if value { await sync.enable() } else { await sync.stop() }
+            }
+        }
+        var rows: [NSView] = [Pref.row([Pref.explanation(L("settings.cloud"), L("cloud.scope")), toggle], gap: 16, top: true)]
+        if sync.enabled || sync.busy || sync.managing || sync.lastContact != nil {
+            var status: [NSView] = []
+            if let date = sync.lastContact { status.append(PrefSyncTime(date)) }
+            status += [Pref.space(), Pref.activity(sync.busy || sync.managing)]
+            if sync.enabled {
+                status.append(Pref.button(L("cloud.refresh"), enabled: !sync.busy && !sync.managing) {
+                    sync.refresh(localChanged: true)
+                })
+            }
+            rows.append(Pref.row(status))
+        }
+        if sync.pausing { rows.append(Pref.note(L("cloud.pausing"))) }
+        if let message = sync.message { rows.append(Pref.warning(message)) }
+        if let notice = sync.compatibilityNotice { rows.append(Pref.note(notice)) }
+        return Pref.card(rows)
+    }
+
+    private func storageControls(_ sync: DeviceSyncStore) -> NSView {
+        let options = [L("cloud.deleteDevice"), L("cloud.deleteAll")]
+        let removal = Pref.button(L("cloud.delete_data"), enabled: !sync.managing) { [weak self] in
+            guard !sync.managing, let window = self?.window else { return }
+            Pref.confirm(window, title: L("cloud.choose_delete_scope"), detail: "", actions: options) { index in
+                let all = index == 1
+                Pref.confirm(window, title: options[index], detail: L(all ? "cloud.confirmAll" : "cloud.confirmDevice"),
+                             actions: [options[index]]) { _ in
+                    guard !sync.managing else { return }
+                    Task { await sync.delete(all: all) }
+                }
+            }
+        }
+        var controls: [NSView] = [removal]
+        if sync.hasUnconfirmedDeviceDeletion {
+            controls.append(Pref.button(L("cloud.checkDeviceDeletion"), enabled: !sync.managing) {
+                Task { await sync.confirmPreviousDeletion(all: false) }
+            })
+        }
+        if sync.hasUnconfirmedAllDeletion {
+            controls.append(Pref.button(L("cloud.checkAllDeletion"), enabled: !sync.managing) {
+                Task { await sync.confirmPreviousDeletion(all: true) }
+            })
+        }
+        let actions = NSStackView(views: controls)
+        actions.orientation = .vertical
+        actions.alignment = .trailing
+        actions.spacing = 8
+        actions.setHuggingPriority(.required, for: .horizontal)
+        return Pref.card([Pref.row([Pref.explanation(L("cloud.storage"), L("cloud.pauseNote")), actions], gap: 16, top: true)])
+    }
+
+    private func backupCard() -> NSView {
+        let menu = Pref.menu(L("data.backup_management"), enabled: !busy, actions: [
+            (L("data.backup"), backup), (L("data.restore"), chooseRestore)
+        ])
+        var rows: [NSView] = [Pref.row([Pref.explanation(L("data.backups"), L("data.backup_note")), menu], gap: 20, top: true)]
+        if let status = ledgerStatus {
+            switch status.phase {
+            case .pending: rows.append(Pref.row([Pref.activity(), Pref.note(status.message), Pref.space()]))
+            case .succeeded: rows.append(Pref.success(status.message))
+            case .failed(let detail):
+                rows.append(Pref.warning(status.message, detail: detail, action: Pref.button(L("action.retry"), enabled: !busy) { [self] in
+                    retry(status.operation)
+                }))
+            }
+        }
+        return Pref.card(rows, gap: 12)
+    }
+}
+
+private final class PrefSyncTime: NSTextField {
+    private let date: Date
+    private var timer: Task<Void, Never>?
+
+    init(_ date: Date) {
+        self.date = date
+        super.init(frame: .zero)
+        isEditable = false
+        isBordered = false
+        drawsBackground = false
+        textColor = .secondaryLabelColor
+        font = .systemFont(ofSize: 12)
+        updateTime()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        timer?.cancel()
+        guard window != nil else { return }
+        timer = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                guard self?.window != nil else { return }
+                self?.updateTime()
+            }
         }
     }
 
-    private func syncControls(_ sync: DeviceSyncStore) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            WorkspacePanel {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(alignment: .top, spacing: 16) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(L("settings.cloud")).font(.callout.weight(.semibold))
-                            Text(L("cloud.scope"))
-                                .font(.callout).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 0)
-                        SettingsSwitch(label: L("settings.cloud"), isOn: Binding(get: { sync.enabled }, set: { on in
-                            Task { if on { await sync.enable() } else { await sync.stop() } }
-                        })).disabled(sync.managing)
-                    }
-                    if sync.enabled || sync.busy || sync.managing || sync.lastContact != nil {
-                        HStack(spacing: 8) {
-                            if let date = sync.lastContact {
-                                TimelineView(.periodic(from: .now, by: 30)) { context in
-                                    Text(LF("cloud.last", relativeSyncTime(date, now: context.date)))
-                                        .font(.callout).foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
-                            SettingsProgressIndicator(active: sync.busy || sync.managing)
-                            if sync.enabled {
-                                Button(L("cloud.refresh")) { sync.refresh(localChanged: true) }
-                                    .settingsActionForeground().disabled(sync.busy || sync.managing)
-                            }
-                        }
-                        .transition(DashboardMotion.inlineRevealTransition(reduceMotion: reduceMotion))
-                    }
-                    if sync.pausing {
-                        Text(L("cloud.pausing")).font(.callout).foregroundStyle(.secondary)
-                            .transition(.opacity)
-                    }
-                    if let message = sync.message {
-                        WorkspaceErrorMessage(title: message) {}
-                            .transition(.opacity)
-                    }
-                    if let notice = sync.compatibilityNotice {
-                        Text(notice).font(.callout).foregroundStyle(.secondary)
-                            .transition(.opacity)
-                    }
-                }
-                .clipped()
-                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: sync.enabled || sync.busy || sync.managing || sync.lastContact != nil)
-                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: sync.pausing)
-                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: sync.message != nil)
-                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: sync.compatibilityNotice != nil)
-            }
-            WorkspacePanel {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(alignment: .top, spacing: 16) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(L("cloud.storage")).font(.callout.weight(.semibold))
-                            Text(L("cloud.pauseNote"))
-                                .font(.callout).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 0)
-                        VStack(alignment: .trailing, spacing: 8) {
-                            Button(L("cloud.delete_data")) { choosingDeletionScope = true }
-                                .settingsActionForeground()
-                            if sync.hasUnconfirmedDeviceDeletion {
-                                Button(L("cloud.checkDeviceDeletion")) { Task { await sync.confirmPreviousDeletion(all: false) } }
-                                    .settingsActionForeground()
-                                    .transition(.opacity)
-                            }
-                            if sync.hasUnconfirmedAllDeletion {
-                                Button(L("cloud.checkAllDeletion")) { Task { await sync.confirmPreviousDeletion(all: true) } }
-                                    .settingsActionForeground()
-                                    .transition(.opacity)
-                            }
-                        }
-                        .disabled(sync.managing)
-                    }
-                }
-                .clipped()
-                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: sync.hasUnconfirmedDeviceDeletion)
-                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: sync.hasUnconfirmedAllDeletion)
-            }
-        }
-        .confirmationDialog(L("cloud.choose_delete_scope"), isPresented: $choosingDeletionScope, titleVisibility: .visible) {
-            Button(Scope.device.title, role: .destructive) { deletion = .device }
-            Button(Scope.all.title, role: .destructive) { deletion = .all }
-            Button(L("action.cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
-        }
-        .alert(deletion?.title ?? "", isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
-               presenting: deletion) { scope in
-            Button(L("action.cancel"), role: .cancel) {}.keyboardShortcut(.defaultAction)
-            Button(scope.title, role: .destructive) { Task { await sync.delete(all: scope == .all) } }
-        } message: { scope in
-            Text(scope.detail)
-        }
-    }
-
-    private func relativeSyncTime(_ date: Date, now: Date) -> String {
-        if now.timeIntervalSince(date) < 1 { return L("cloud.just_now") }
+    private func updateTime() {
+        let now = Date()
         let formatter = RelativeDateTimeFormatter()
         formatter.locale = Localization.locale
-        return formatter.localizedString(for: date, relativeTo: now)
+        let relative = now.timeIntervalSince(date) < 1 ? L("cloud.just_now") : formatter.localizedString(for: date, relativeTo: now)
+        stringValue = LF("cloud.last", relative)
     }
 }

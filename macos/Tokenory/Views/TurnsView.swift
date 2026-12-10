@@ -1,667 +1,738 @@
-// [INPUT]: Lazy turn report, shared dates and toolbar tool/model selection.
-// [OUTPUT]: Turn analytics with saved conversation names in both the list and selected turn heading. The project folder is identified in the detail popover.
-// [POS]: Native speed analysis; initial errors replace unloaded content, retained reports expose retry in the dashboard sidebar.
-// [PROTOCOL]: Update this header on change, then check AGENTS.md
-import SwiftUI
+// [INPUT]: Whole-range turn presentation, active query, bucket, ordering and selected ID.
+// [OUTPUT]: Speed summary, timeline, six-row list and turn details sized to their content.
+// [POS]: The page owns cancellation and selection. Filtering and sorting stay in TurnListOrdering.
+import AppKit
 
-struct TurnsView: View {
-    let isActive: Bool
-    let openDatePicker: () -> Void
-    @Environment(UsageStore.self) private var store
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var selectedID: String?
-    @State private var order: TurnSort = .newest
-    @State private var page = 0
-    private enum ContentPhase: Equatable {
-        case content, loading, error, empty
+final class AgentCoveragePopover: OVBox {
+    private var icons: [(rect: NSRect, name: String, supported: Bool)] = []
+    private let tip = CursorTooltip()
+    private var current: String?
+    private var group: Bool?
+    private var expiry: ContinuousClock.Instant?
+    private var pending: Task<Void, Never>?
+    private var pointer: NSPoint = .zero
+    private var visible = false
+    init(capabilities: [TurnCapability]) {
+        super.init(frame: .zero)
+        var y: CGFloat = 18
+        for enabled in [true, false] {
+            let agents = capabilities.filter { $0.supported == enabled }
+            guard !agents.isEmpty else { continue }
+            label(
+                L(enabled ? "turns.coverage.supported" : "turns.coverage.unsupported"), 18, y, 304, 20, size: 13,
+                weight: .semibold, color: WorkspaceStyle.text)
+            y += 32
+            for (i, item) in agents.enumerated() {
+                let icon = BrandIcon(name: item.client, kind: .tool, size: 24)
+                place(icon, 22 + CGFloat(i % 7) * 44, y + CGFloat(i / 7) * 44, 24, 24)
+                icon.setAccessibilityElement(true)
+                icon.setAccessibilityLabel(clientName(item.client))
+                icons.append((icon.frame.insetBy(dx: -4, dy: -4), item.client, enabled))
+            }
+            y += CGFloat((agents.count + 6) / 7) * 44 + 12
+        }
+        frame.size = .init(width: 340, height: y + 6)
+        addTrackingArea(
+            NSTrackingArea(
+                rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseMoved, .mouseEnteredAndExited], owner: self))
     }
-    private static func selectedQuery(in store: UsageStore) -> TurnQuery {
-        TurnQuery(from: store.filter.from, to: store.filter.to, model: store.turnModel, client: store.turnClient)
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+    override func mouseExited(with event: NSEvent) {
+        if visible { expiry = .now + .milliseconds(400) }
+        pending?.cancel()
+        tip.hide()
+        current = nil
+        visible = false
     }
+    override func mouseMoved(with event: NSEvent) {
+        pointer = convert(event.locationInWindow, from: nil)
+        guard let entry = icons.first(where: { $0.rect.contains(pointer) }) else {
+            if !icons.contains(where: { $0.supported == group && $0.rect.insetBy(dx: -10, dy: -10).contains(pointer) }) {
+                mouseExited(with: event)
+            }
+            return
+        }
+        if current == entry.name {
+            tip.move(to: pointer, avoiding: entry.rect)
+            return
+        }
+        let immediate = group == entry.supported && (visible || expiry.map { .now < $0 } == true)
+        pending?.cancel()
+        tip.hide()
+        visible = false
+        group = entry.supported
+        current = entry.name
+        pending = Task { [weak self] in
+            if !immediate { do { try await Task.sleep(for: .milliseconds(500)) } catch { return } }
+            guard let self else { return }
+            visible = true
+            tip.show(UI.label(clientName(entry.name), 11), in: self, at: pointer, avoiding: entry.rect)
+        }
+    }
+}
+
+private final class TurnPickerButton: ActionButton {
+    private let label = UI.label("", 12, .regular, .labelColor)
+    private let chevron = NSImageView(image: NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)!)
+
+    init(action: @escaping () -> Void) {
+        super.init("", action: action)
+        label.alignment = .center
+        label.lineBreakMode = .byTruncatingTail
+        label.setAccessibilityElement(false)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        chevron.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
+        chevron.contentTintColor = .secondaryLabelColor
+        chevron.setAccessibilityElement(false)
+        chevron.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        addSubview(chevron)
+        NSLayoutConstraint.activate([
+            chevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            chevron.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            label.trailingAnchor.constraint(equalTo: chevron.leadingAnchor, constant: -6),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    var displayText: String {
+        get { label.stringValue }
+        set {
+            label.stringValue = newValue
+            toolTip = newValue
+            setAccessibilityValue(newValue)
+        }
+    }
+}
+
+final class TurnsView: TopView {
+    private let store: UsageStore
+    private let openDatePicker: () -> Void
+    private let scroll = NSScrollView()
+    private let doc = OVBox()
+    private let list = OVBox()
+    private let inspector = OVBox()
+    private let picker = TurnPickerButton(action: {})
+    private var timeline: TurnSpeedChart?
+    private var report: TurnPresentation?
+    private var requested: TurnQuery?
+    private var displayed: TurnQuery?
+    private var loading: Task<Void, Never>?
+    private var sorting: Task<Void, Never>?
+    private let ordering = TurnListOrdering()
+    private var prepared: TurnListOrdering.Selection?
+    private var order: TurnSort = .newest
+    private var search = ""
+    private var page = 0
+    private var selectedID: String?
+    private var chartSelection: AgentTurn?
+    private var bucketStart: Date?
+    private var representative: AgentTurn?
+    private var renderedWidth: CGFloat = 0
+    private var phase = ""
+    private var range: DashboardDateSpan?
+    private var values: [DashboardRollingValue] = []
+    private var selectedDetail: AgentTurn?
+    private var listIDs = [String]()
+    private var rowViews: [OVBox] = []
     private var query: TurnQuery { Self.selectedQuery(in: store) }
 
-    var body: some View {
-        let visible = isActive && store.dashboardIsVisible
-        let requestedQuery = visible ? query : nil
-        let waiting = visible && (store.turnsLoading || (store.turnsQuery != requestedQuery && store.turnsError == nil))
-        let hasContent = store.turnAnalytics?.points.isEmpty == false && store.turnsQuery != nil
-        let phase: ContentPhase = hasContent ? .content : waiting ? .loading : store.turnsError != nil ? .error : .empty
-        VStack(spacing: 0) {
-            if let data = store.turnAnalytics, let displayed = store.turnsQuery,
-               store.turnsError == nil || hasContent {
-                TurnsContent(data: data, range: DashboardDateSpan(from: displayed.from, to: displayed.to),
-                             isActive: visible, selectedID: $selectedID, order: $order, page: $page)
-                    .transition(.opacity)
-            } else if waiting {
-                ProgressView(L("usage.loading_stats")).frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .transition(.opacity)
-            } else if let error = store.turnsError {
-                ScrollView {
-                    Self.errorCard(error, in: store).padding(.horizontal, 22).padding(.bottom, 22)
-                }
-                .transition(.opacity)
-            } else {
-                ContentUnavailableView {
-                    Label { Text(L("turns.empty")) } icon: { DesktopSymbol(.speed, size: 30) }
-                } actions: {
-                    if query.client != nil || query.model != nil {
-                        Button(L("record.clear_filters")) {
-                            store.turnClient = nil
-                            store.turnModel = nil
-                        }
+    init(store: UsageStore, openDatePicker: @escaping () -> Void) {
+        self.store = store
+        self.openDatePicker = openDatePicker
+        super.init(frame: .zero)
+        scroll.documentView = doc
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.automaticallyAdjustsContentInsets = false
+        addSubview(scroll)
+        picker.invoke = { [weak self] in self?.openPicker() }
+    }
+    static func selectedQuery(in store: UsageStore) -> TurnQuery {
+        TurnQuery(from: store.filter.from, to: store.filter.to, model: store.turnModel, client: store.turnClient)
+    }
+    static func warning(_ detail: String, store: UsageStore, displayed: TurnQuery? = nil) -> WorkspaceWarning {
+        var note = ""
+        if let displayed {
+            let label =
+                displayed.from.flatMap { from in displayed.to.map { Localization.dateRange(from, $0) } } ?? L("range.all")
+            note =
+                LF(
+                    "usage.previous_report",
+                    [label, displayed.client.map(clientName), displayed.model].compactMap { $0 }.joined(separator: " · "))
+                + "\n"
+        }
+        return .init(
+            title: L("turns.load_failed"), detail: note + detail, action: L("turns.retry"),
+            retry: {
+                Task { await store.loadAgentTurns(selectedQuery(in: store), force: true) }
+            })
+    }
+    func pause() {
+        guard requested != nil else { return }
+        requested = nil
+        loading?.cancel()
+        sorting?.cancel()
+        prepared = nil
+        picker.popup?.close()
+        store.pauseAgentTurns()
+        timeline?.clearPreview()
+    }
+    func update() {
+        guard store.dashboardIsVisible else {
+            pause()
+            return
+        }
+        let query = query
+        if query != requested {
+            requested = query
+            loading?.cancel()
+            loading = Task { [store] in
+                guard !Task.isCancelled else { return }
+                await store.loadAgentTurns(query)
+            }
+        }
+        let next = store.turnAnalytics
+        let waiting = store.turnsLoading || (store.turnsQuery != query && store.turnsError == nil)
+        let hasReport = next != nil && store.turnsQuery != nil
+            && (store.turnsError == nil || next?.points.isEmpty == false)
+        let state = hasReport ? "data" : (waiting ? "loading" : store.turnsError ?? "empty")
+        if next !== report || displayed != store.turnsQuery || state != phase {
+            if displayed != store.turnsQuery {
+                bucketStart = nil
+                chartSelection = nil
+                representative = nil
+                selectedID = nil
+                page = 0
+            }
+            if let next {
+                ordering.discardPreviousReport(next)
+                if let turn = chartSelection { chartSelection = next.points.first { $0.id == turn.id } }
+            }
+            if !phase.isEmpty && state != phase { UI.fade(doc) }
+            displayed = store.turnsQuery
+            report = next
+            phase = state
+            renderedWidth = 0
+            prepared = nil
+            needsLayout = true
+        } else if prepared == nil && phase == "data" {
+            sortAndRender()
+        }
+    }
+    override func layout() {
+        super.layout()
+        scroll.frame = bounds
+        let w = scroll.contentSize.width
+        guard w >= 200, renderedWidth != w else { return }
+        renderedWidth = w
+        let width = w - 44
+        doc.subviews = []
+        doc.frame.size = NSSize(width: w, height: scroll.contentSize.height)
+        guard phase == "data", let data = report, let displayed else {
+            switch phase {
+            case "loading":
+                let spin = UI.spinner()
+                spin.startAnimation(nil)
+                doc.place(spin, w / 2 - 8, bounds.midY - 8, 16, 16)
+            case "empty":
+                doc.place(DesktopSymbol(.speed, size: 30), w / 2 - 15, bounds.midY - 50, 30, 30)
+                doc.label(
+                    L("turns.empty"), 22, bounds.midY - 12, width, 24, size: 16, weight: .semibold,
+                    color: WorkspaceStyle.text, align: .center)
+                let filtered = query.model != nil || query.client != nil
+                let b = ActionButton(L(filtered ? "record.clear_filters" : "record.change_dates")) { [weak self] in
+                    if filtered {
+                        self?.store.turnClient = nil
+                        self?.store.turnModel = nil
                     } else {
-                        Button(L("record.change_dates"), action: openDatePicker)
+                        self?.openDatePicker()
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .transition(.opacity)
+                doc.place(b, (w - b.fittingSize.width) / 2, bounds.midY + 22, b.fittingSize.width, 30)
+            case "": break
+            default:
+                let card = Self.warning(phase, store: store).card(width: width)
+                doc.place(card, 22, 4, width, max(74, card.fittingSize.height))
+            }
+            return
+        }
+        let prior = range
+        let range = DashboardDateSpan(from: displayed.from, to: displayed.to)
+        self.range = range
+        let animate = prior != nil && prior != range && !doc.reduceMotion
+        let summary = doc.card(22, 4, width, 100)
+        let metrics: [(String, String, String)] = [
+            (
+                "turns.average_speed",
+                data.averageSpeed.map { (data.containsEstimates ? "≈ " : "") + TurnFormat.number($0) } ?? "—",
+                data.averageSpeed == nil ? "" : "tokens/s"
+            ),
+            (
+                "turns.average_ttft", TurnFormat.number(data.averageTTFTSeconds),
+                data.averageTTFTSeconds == nil ? "" : L("turns.seconds_unit")
+            ),
+            (
+                "turns.average_reasoning",
+                data.averageReasoning?.formatted(.number.precision(.fractionLength(0)).locale(Localization.locale)) ?? "—",
+                data.averageReasoning == nil ? "" : L("turns.tokens_per_turn")
+            ),
+        ]
+        for (i, metric) in metrics.enumerated() {
+            let column = width / 3
+            let x = column * CGFloat(i) + 18
+            let available = column - 32
+            if i > 0 { summary.swatch(.separatorColor.withAlphaComponent(0.65), x - 18, 18, 0.5, 62, radius: 0) }
+            summary.label(L(metric.0), x, 16, column - 26, 18, size: 12)
+            if i >= values.count { values.append(.init(value: metric.1, size: 32)) }
+            let number = values[i]
+            let unitFont = NSFont.systemFont(ofSize: 11)
+            let unitWidth = metric.2.isEmpty ? 0 : ceil((metric.2 as NSString).size(withAttributes: [.font: unitFont]).width)
+            let unitSpace = unitWidth > 0 ? unitWidth + 5 : 0
+            let numberWidth = max(1, available - unitSpace)
+            let size = stride(from: CGFloat(32), through: 20, by: -1).first {
+                (metric.1 as NSString).size(withAttributes: [.font: DisplayNumberFont.native(size: $0)]).width <= numberWidth
+            } ?? 20
+            number.font = DisplayNumberFont.native(size: size)
+            summary.addSubview(number)
+            number.setValue(metric.1, animated: animate)
+            let measured = min(number.intrinsicContentSize.width, numberWidth)
+            summary.place(number, x, 40, measured, 46)
+            if unitWidth > 0 {
+                let unit = summary.label(metric.2, x + measured + 5, 55, unitWidth, 18, font: unitFont)
+                let baseline = number.frame.minY + number.firstBaselineOffsetFromTop
+                unit.frame.origin.y = baseline - unit.firstBaselineOffsetFromTop
             }
         }
-        .animation(DashboardMotion.animation(DashboardMotion.load, reduceMotion: reduceMotion), value: phase)
-        .task(id: requestedQuery) {
-            guard !Task.isCancelled else { return }
-            if let requestedQuery { await store.loadAgentTurns(requestedQuery) }
-            else { store.pauseAgentTurns() }
+        let heading = doc.place(OVBox(), 22, 122, width, 22)
+        heading.title("turns.trend", glyph: .speedTrend)
+        heading.label("tokens/s", width - 95, 0, 95, 20, align: .right)
+        let chartCard = doc.card(22, 156, width, 226)
+        let chart = TurnSpeedChart(
+            data: data, range: range, animateRangeChanges: animate, selected: nil, selectedBucketStart: bucketStart,
+            hasChartSelection: chartSelection != nil || bucketStart != nil,
+            onSelect: { [weak self] turn, bucket in
+                self?.selectChart(turn, bucket: bucket)
+            }, onClearSelection: { [weak self] in self?.clearChart() })
+        chartCard.place(chart, 18, 18, width - 36, 190)
+        if data.points.isEmpty {
+            chartCard.label(L("turns.empty"), 18, 101, width - 36, 24, size: 12, align: .center)
         }
-        .onDisappear { store.pauseAgentTurns() }
+        timeline = chart
+        let wide = width >= 720
+        let left = wide ? floor((width - 18) / 2) : width
+        doc.place(list, 22, 400, left, 460)
+        doc.place(inspector, wide ? 40 + left : 22, wide ? 400 : 880, wide ? width - left - 18 : width, 0)
+        fitResultsHeight()
+        listIDs = []
+        selectedDetail = nil
+        sortAndRender()
     }
-
-    static func errorCard(_ detail: String, in store: UsageStore, displayed: TurnQuery? = nil) -> some View {
-        let note = displayed.map { previous in
-            let range = previous.from.flatMap { from in previous.to.map { Localization.dateRange(from, $0) } }
-            let scope = [range ?? L("range.all"), previous.client.map(clientName), previous.model]
-                .compactMap { $0 }.joined(separator: " · ")
-            return LF("usage.previous_report", scope)
-        }
-        return WorkspacePanel(surface: WorkspaceStyle.warningSurface) {
-            WorkspaceErrorMessage(title: L("turns.load_failed"), note: note, detail: detail) {
-                Button(L("turns.retry")) { Task { await store.loadAgentTurns(selectedQuery(in: store), force: true) } }
-            }
-        }
-    }
-}
-
-struct AgentCoveragePopover: View {
-    let capabilities: [TurnCapability]
-    @State private var supportedHover = HoverDwell<String>.groupedLabels
-    @State private var unsupportedHover = HoverDwell<String>.groupedLabels
-    @State private var activeGroup: Bool?
-    @State private var sample: (client: String, pointer: CGPoint, icon: CGRect)?
-    @State private var iconFrames: [String: CGRect] = [:]
-    @State private var measuredSizes: [String: CGSize] = [:]
-
-    private func labelHover(for supported: Bool) -> HoverDwell<String> {
-        supported ? supportedHover : unsupportedHover
-    }
-
-    private func tooltipSize(for client: String) -> CGSize {
-        if let measured = measuredSizes[client] { return measured }
-        return CGSize(width: ceil(CursorTooltipLayout.textWidth(clientName(client))) + 20, height: 26)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            ForEach([true, false], id: \.self) { supported in
-                let group = capabilities.filter { $0.supported == supported }
-                if !group.isEmpty {
-                    capabilityGroup(group, supported: supported)
-                }
-            }
-        }
-        .padding(18).frame(width: 340, alignment: .leading)
-        .coordinateSpace(name: "agentCoverage")
-        .overlay(alignment: .topLeading) {
-            GeometryReader { geometry in
-                if let activeGroup, let hovered = sample,
-                   hovered.client == labelHover(for: activeGroup).readoutTarget {
-                    let size = tooltipSize(for: hovered.client)
-                    let above = min(hovered.pointer.y - 10, hovered.icon.minY - 4) - size.height
-                    let below = max(hovered.pointer.y + 12, hovered.icon.maxY + 4)
-                    let y = above >= 8 ? above : below
-                    Text(clientName(hovered.client))
-                        .font(.caption).foregroundStyle(.primary)
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
-                        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(.primary.opacity(0.12)) }
-                        .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
-                        .fixedSize()
-                        .onGeometryChange(for: CGSize.self) { $0.size } action: { measuredSizes[hovered.client] = $0 }
-                        .offset(x: max(8, min(hovered.pointer.x + 10, geometry.size.width - size.width - 8)), y: max(8, y))
-                        .accessibilityHidden(true)
-                }
-            }.allowsHitTesting(false)
-        }
-        .onDisappear {
-            activeGroup = nil
-            sample = nil
-            supportedHover.reset()
-            unsupportedHover.reset()
-        }
-    }
-
-    private func capabilityGroup(_ group: [TurnCapability], supported: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L(supported ? "turns.coverage.supported" : "turns.coverage.unsupported"))
-                .font(.headline)
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(32)), count: 7), alignment: .leading, spacing: 12) {
-                ForEach(group, id: \.client) { capability in
-                    BrandIcon(name: capability.client, kind: .tool, size: 24)
-                        .frame(width: 32, height: 32)
-                        .onGeometryChange(for: CGRect.self) { icon in
-                            icon.frame(in: .named("agentCoverage"))
-                        } action: { frame in
-                            iconFrames[capability.client] = frame
-                        }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(clientName(capability.client))
-                }
-            }
-            .contentShape(Rectangle())
-            .onContinuousHover(coordinateSpace: .named("agentCoverage")) { phase in
-                updateLabel(phase, tools: group, supported: supported)
-            }
-        }
-    }
-
-    private func updateLabel(_ phase: HoverPhase, tools: [TurnCapability], supported: Bool) {
-        let hover = labelHover(for: supported)
-        switch phase {
-        case .active(let point):
-            if activeGroup != supported {
-                if let activeGroup { labelHover(for: activeGroup).update(nil) }
-                activeGroup = supported
-                sample = nil
-            }
-            guard let tool = tools.first(where: { iconFrames[$0.client]?.contains(point) == true }),
-                  let icon = iconFrames[tool.client] else {
-                hover.update(nil, withinGroup: true)
+    private func selectChart(_ turn: AgentTurn, bucket: Date?) {
+        if let bucket {
+            if bucket == bucketStart {
+                clearChart()
                 return
             }
-            sample = (tool.client, point, icon)
-            hover.update(tool.client)
-        case .ended:
-            hover.update(nil)
-            if activeGroup == supported {
-                activeGroup = nil
-                sample = nil
-            }
-        }
-    }
-}
-
-private struct TurnsContent: View {
-    let data: TurnPresentation
-    let range: DashboardDateSpan
-    let isActive: Bool
-    @Binding var selectedID: String?
-    @Binding var order: TurnSort
-    @Binding var page: Int
-    @Environment(\.timeZone) private var timeZone
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var selectedBucketStart: Date?
-    private struct ChartSelection {
-        let reportID: ObjectIdentifier
-        let turn: AgentTurn
-    }
-    @State private var chartSelection: ChartSelection?
-    @State private var bucketRepresentative: AgentTurn?
-    @State private var search = ""
-    private let pageSize = 6
-    private let rowHeight: CGFloat = 52
-
-    @State private var ordering = TurnListOrdering()
-
-    private var listSelection: TurnListOrdering.Selection {
-        .init(data: data, order: order, bucketStart: selectedBucketStart, search: search.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-
-    private var selectedBucket: TurnSpeedBucket? {
-        selectedBucketStart.flatMap { data.speedTimeline?.bucket(at: $0) }
-    }
-
-    var body: some View {
-        let selection = listSelection
-        let ready = ordering.rows(for: selection)
-        let sorted = ready ?? ordering.previousRows(for: selection)
-        let pageCount = max(1, (sorted.count + pageSize - 1) / pageSize)
-        let currentPage = min(page, pageCount - 1)
-        let visible = sorted.dropFirst(currentPage * pageSize).prefix(pageSize)
-        let chartTurn = chartSelection.flatMap { $0.reportID == ObjectIdentifier(data) ? $0.turn : nil }
-        let selected = chartTurn
-            ?? visible.first { $0.id == selectedID }
-            ?? visible.first
-        return GeometryReader { geometry in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    WorkspacePanel { TurnSummary(data: data, range: range, isActive: isActive) }
-                    WorkspacePanel(header: {
-                        HStack {
-                            OverviewCardTitle(title: L("turns.trend"), symbol: .speedTrend)
-                            Spacer()
-                            Text("tokens/s").font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-                        }
-                    }) {
-                        TurnSpeedChart(data: data, range: range, animateRangeChanges: isActive,
-                                       selected: selected, selectedBucketStart: selectedBucket?.start,
-                                       hasChartSelection: chartTurn != nil || selectedBucket != nil,
-                                       onSelect: select, onClearSelection: clearChartSelection)
-                    }
-                    let wide = geometry.size.width - 44 >= 720
-                    let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 18)) : AnyLayout(VStackLayout(spacing: 18))
-                    layout {
-                        turnList(count: sorted.count, visible: visible, selected: selected,
-                                 page: currentPage, pageCount: pageCount, wide: wide, updating: ready == nil) { next in
-                            page = next
-                            chartSelection = nil
-                            selectedID = sorted[next * pageSize].id
-                        }
-                        if let selected {
-                            WorkspacePanel(header: {
-                                HStack(alignment: .top, spacing: 8) {
-                                    DesktopSymbol(.turnDetail, size: 22)
-                                    Text(data.displayName(for: selected))
-                                        .lineLimit(2).truncationMode(.tail)
-                                        .textSelection(.enabled)
-                                        .font(.headline).foregroundStyle(WorkspaceStyle.text)
-                                        .frame(minHeight: 24, alignment: .leading)
-                                        .accessibilityAddTraits(.isHeader)
-                                }
-                            }) {
-                                TurnDetail(turn: selected)
-                                    .frame(maxWidth: .infinity, maxHeight: wide ? .infinity : nil, alignment: .topLeading)
-                            }
-                        } else if wide {
-                            Color.clear.frame(maxWidth: .infinity).accessibilityHidden(true)
-                        }
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                }.padding(.horizontal, 22).padding(.bottom, 22)
-            }
-        }
-        .onChange(of: ObjectIdentifier(data)) { _, reportID in
-            ordering.discardPreviousReport(data)
-            if let current = chartSelection {
-                chartSelection = data.points.first { $0.id == current.turn.id }.map {
-                    ChartSelection(reportID: reportID, turn: $0)
-                }
-            }
-        }
-        .task(id: isActive ? selection : nil) {
-            if isActive { await ordering.prepare(selection) }
-        }
-        .onChange(of: range) { _, _ in
-            selectedBucketStart = nil
-            bucketRepresentative = nil
+            bucketStart = bucket
             chartSelection = nil
+            representative = turn
+            selectedID = turn.id
             page = 0
-        }
-        .onChange(of: ready == nil ? nil : selection, initial: true) { _, resolved in
-            guard resolved != nil else { return }
-            if selectedBucket == nil {
-                selectedBucketStart = nil
-                bucketRepresentative = nil
-            }
-            if let representative = bucketRepresentative, selectedBucket != nil {
-                selectedID = sorted.first { $0.id == representative.id }?.id
-                    ?? sorted.min { abs($0.speed - representative.speed) < abs($1.speed - representative.speed) }?.id
-                bucketRepresentative = nil
-            }
-            if let selectedID, let index = sorted.firstIndex(where: { $0.id == selectedID }) {
-                page = index / pageSize
-            } else {
-                selectedID = nil
-                page = min(page, pageCount - 1)
-            }
-        }
-        .cursorTooltipSurface()
-    }
-
-    private func turnList(count: Int, visible: Slice<TurnListRows>, selected: AgentTurn?,
-                          page: Int, pageCount: Int, wide: Bool, updating: Bool, changePage: @escaping (Int) -> Void) -> some View {
-        WorkspacePanel(header: {
-            HStack(spacing: 8) {
-                DesktopSymbol(.turnList, size: 22)
-                listTitle(count: count).frame(maxWidth: .infinity, alignment: .leading)
-                sortPicker.fixedSize()
-            }
-            .frame(minHeight: 24)
-        }) {
-            VStack(spacing: 0) {
-                VStack(spacing: 12) {
-                    turnRowColumns {
-                        Text(L("turns.turn")); Text(L("turns.duration")); Text(L("token.reasoning")); Text("tokens/s")
-                    }.font(.caption2).foregroundStyle(WorkspaceStyle.subtext).padding(.horizontal, 5)
-                    Divider()
-                }
-                VStack(spacing: 0) {
-                    if visible.isEmpty, !search.isEmpty, !updating {
-                        HStack {
-                            Text(L("turns.search_empty")).font(.callout).foregroundStyle(WorkspaceStyle.subtext)
-                            Spacer(minLength: 8)
-                            Button(L("turns.clear_search")) { updateSearch("") }.controlSize(.small)
-                        }.padding(.vertical, 18)
-                    }
-                    ForEach(visible) { turn in
-                        Button {
-                            chartSelection = nil
-                            selectedID = turn.id
-                        } label: {
-                            TurnRowLabel(turn: turn, name: data.displayName(for: turn), subtitle: data.matchingSubtitle(for: turn, search: search.trimmingCharacters(in: .whitespacesAndNewlines)), timeZone: timeZone)
-                                .equatable()
-                                .padding(.horizontal, 5)
-                                .frame(height: rowHeight)
-                                .contentShape(Rectangle())
-                            .background(selected?.id == turn.id ? WorkspaceStyle.selection.opacity(0.1) : .clear)
-                        }
-                        .buttonStyle(WorkspaceHoverStyle())
-                        .disabled(updating)
-                        .overlay(alignment: .bottom) { Divider().opacity(0.5).allowsHitTesting(false) }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityAddTraits(selected?.id == turn.id ? [.isSelected] : [])
-                    }
-                }
-                .frame(height: CGFloat(pageSize) * rowHeight, alignment: .top)
-                Spacer(minLength: 12)
-                if pageCount > 1 {
-                    HStack {
-                        Button { changePage(page - 1) } label: { Image(systemName: "chevron.left") }
-                            .disabled(updating || page == 0).accessibilityLabel(L("action.previous"))
-                        Spacer()
-                        Text(LF("turns.page", page + 1, pageCount)).font(.caption).monospacedDigit()
-                            .contentTransition(reduceMotion ? .identity : .numericText())
-                            .animation(DashboardMotion.animation(DashboardMotion.pagination, reduceMotion: reduceMotion), value: page)
-                        Spacer()
-                        Button { changePage(page + 1) } label: { Image(systemName: "chevron.right") }
-                            .disabled(updating || page + 1 >= pageCount).accessibilityLabel(L("action.next"))
-                    }
-                }
-            }
-            .frame(maxHeight: wide ? .infinity : nil, alignment: .top)
-        }
-    }
-    @ViewBuilder
-    private func listTitle(count: Int) -> some View {
-        if let selectedBucket, let granularity = data.speedTimeline?.granularity {
-            HStack(spacing: 8) {
-                Text("\(TurnFormat.speedBucket(selectedBucket, granularity: granularity)) · \(LF("turns.count", count))").font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                Button(L("turns.show_all"), action: clearBucket).controlSize(.small)
-            }
+            sortAndRender()
         } else {
-            DashboardRollingValue(text: LF("turns.count", count), value: Double(count),
-                                  range: isActive ? range : nil, style: .headline)
-                .accessibilityAddTraits(.isHeader)
+            chartSelection = chartSelection?.id == turn.id ? nil : turn
+            renderRows()
         }
     }
-    private var sortPicker: some View {
-        TurnListPicker(order: $order, search: Binding(get: { search }, set: updateSearch))
+    private func clearChart() {
+        if chartSelection != nil {
+            chartSelection = nil
+            renderRows()
+            return
+        }
+        bucketStart = nil
+        representative = nil
+        page = 0
+        sortAndRender()
+    }
+    private func sortAndRender() {
+        guard let data = report, list.frame.width > 0 else { return }
+        let selection = TurnListOrdering.Selection(
+            data: data, order: order, bucketStart: bucketStart, search: search.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        sorting?.cancel()
+        prepared = selection
+        listIDs = []
+        if ordering.rows(for: selection) != nil {
+            renderRows(resolve: true)
+            return
+        }
+        renderRows()
+        sorting = Task { [weak self, ordering] in
+            await ordering.prepare(selection)
+            guard !Task.isCancelled, self?.prepared == selection else { return }
+            self?.listIDs = []
+            self?.renderRows(resolve: true)
+        }
+    }
+    private func renderRows(resolve: Bool = false) {
+        guard let selection = prepared else { return }
+        let data = selection.data
+        let sorted = ordering.rows(for: selection) ?? ordering.previousRows(for: selection)
+        if resolve {
+            if let representative {
+                selectedID =
+                    sorted.first { $0.id == representative.id }?.id
+                    ?? sorted.min { abs($0.speed - representative.speed) < abs($1.speed - representative.speed) }?.id
+                self.representative = nil
+            }
+            if let id = selectedID, let index = sorted.firstIndex(where: { $0.id == id }) { page = index / 6 }
+        }
+        let pages = max(1, (sorted.count + 5) / 6)
+        page = min(page, pages - 1)
+        let visible = Array(sorted.dropFirst(page * 6).prefix(6))
+        let chosen = chartSelection ?? visible.first { $0.id == selectedID } ?? visible.first
+        timeline?.setSelection(chosen, bucket: bucketStart, pinned: chartSelection != nil || bucketStart != nil)
+        let width = list.bounds.width
+        guard width > 0 else { return }
+        let ids = visible.map(\.id)
+        if ids != listIDs || ids.isEmpty {
+            listIDs = ids
+            rowViews = []
+            for child in list.subviews where child !== picker { child.removeFromSuperview() }
+            let name = LF("turns.count", sorted.count)
+            list.place(DesktopSymbol(.turnList, size: 22), 0, 1, 22, 22)
+            let pickerWidth = min(182, max(146, width * 0.34))
+            let titleWidth = width - pickerWidth - 38
+            if let bucketStart, let t = data.speedTimeline, let b = t.bucket(at: bucketStart) {
+                list.label(
+                    TurnFormat.speedBucket(b, granularity: t.granularity) + " · " + name, 30, 0, titleWidth - 72, 24,
+                    size: 13, weight: .semibold, color: WorkspaceStyle.text)
+                let clear = ActionButton(L("turns.show_all")) { [weak self] in
+                    self?.chartSelection = nil
+                    self?.clearChart()
+                }
+                clear.controlSize = .small
+                list.place(clear, 30 + titleWidth - 72, 0, 70, 24)
+            } else {
+                list.label(name, 30, 0, titleWidth, 24, size: 13, weight: .semibold, color: WorkspaceStyle.text)
+            }
+            picker.displayText = search.isEmpty ? L("turns.search_sort") : search
+            picker.setAccessibilityLabel(L("turns.search_sort"))
+            if picker.superview == nil { list.addSubview(picker) }
+            picker.frame = .init(x: width - pickerWidth, y: 0, width: pickerWidth, height: 24)
+            let card = list.card(0, 36, width, 416)
+            let inner = width - 36
+            let columnX = [5, inner - 185, inner - 117, inner - 51]
+            let widths = [inner - 195, 60, 58, 48]
+            for (i, text) in [L("turns.turn"), L("turns.duration"), L("token.reasoning"), "tokens/s"].enumerated() {
+                card.label(text, 18 + columnX[i], 17, widths[i], 16, size: 10, align: i == 0 ? .left : .right)
+            }
+            card.separator(at: 43, inset: 18)
+            if visible.isEmpty && !search.isEmpty {
+                card.label(L("turns.search_empty"), 20, 70, inner - 126, 22, size: 12)
+                card.place(
+                    ActionButton(L("turns.clear_search")) { [weak self] in self?.updateSearch("") }, width - 138, 68, 120, 26)
+            }
+            let rowBleed: CGFloat = 8
+            for (i, turn) in visible.enumerated() {
+                let rowWidth = inner + rowBleed * 2
+                let row = card.place(OVBox(), 18 - rowBleed, 44 + CGFloat(i) * 52, rowWidth, 52)
+                rowViews.append(row)
+                row.corner = 6
+                let name = data.displayName(for: turn)
+                row.place(BrandIcon(name: turn.client, kind: .tool), rowBleed + 5, 10, 14, 14)
+                row.label(
+                    name + (turn.inferenceSpeed?.isFast == true ? " ⚡︎" : ""), rowBleed + 24, 9, widths[0] - 19, 16, size: 12,
+                    weight: .medium, color: WorkspaceStyle.text)
+                let subtitle =
+                    data.matchingSubtitle(for: turn, search: selection.search)
+                    ?? TurnFormat.timestamp(turn.start, timeZone: store.systemTimeZone)
+                row.label(subtitle, rowBleed + 5, 28, widths[0], 14, size: 10)
+                let prefix = turn.durationEstimated ? "≈ " : ""
+                let strings = [
+                    prefix + TurnFormat.clockDuration(turn.durationMs), turn.reasoningTokens.map { compactTokens($0) } ?? "—",
+                    prefix + TurnFormat.number(turn.speed),
+                ]
+                for (n, s) in strings.enumerated() {
+                    row.label(s, rowBleed + columnX[n + 1], 0, widths[n + 1], 52, size: 11, color: WorkspaceStyle.text, align: .right)
+                }
+                if i < visible.count - 1 {
+                    row.swatch(.separatorColor.withAlphaComponent(0.18), rowBleed, 51.5, inner, 0.5, radius: 0)
+                }
+                let button = ActionButton("") { [weak self] in
+                    self?.chartSelection = nil
+                    self?.selectedID = turn.id
+                    self?.renderRows()
+                }
+                button.isBordered = false
+                button.hoverCornerRadius = 6
+                button.isEnabled = ordering.rows(for: selection) != nil
+                if let inference = turn.inferenceSpeed, inference.isFast { button.toolTip = inference.fastHelp }
+                button.setAccessibilityLabel(([name, subtitle] + strings).joined(separator: ", "))
+                row.place(button, 0, 0, rowWidth, 52)
+            }
+            if pages > 1 {
+                for side in [-1, 1] {
+                    let b = UI.icon(
+                        side < 0 ? "chevron.left" : "chevron.right", L(side < 0 ? "action.previous" : "action.next")
+                    ) { [weak self] in
+                        guard let self else { return }
+                        UI.fade(self.list, duration: DashboardMotion.paginationDuration)
+                        self.page += side
+                        self.chartSelection = nil
+                        self.selectedID = nil
+                        self.renderRows()
+                    }
+                    b.isEnabled = (0..<pages).contains(page + side) && ordering.rows(for: selection) != nil
+                    card.place(b, side < 0 ? 18 : width - 46, 372, 28, 24)
+                }
+                card.label(LF("turns.page", page + 1, pages), 50, 372, width - 100, 24, align: .center)
+            }
+        }
+        for (row, turn) in zip(rowViews, visible) {
+            row.surface = chosen?.id == turn.id ? WorkspaceStyle.selection.withAlphaComponent(0.12) : nil
+            row.subviews.last?.setAccessibilityValue(chosen?.id == turn.id ? 1 : 0)
+        }
+        if selectedDetail != chosen {
+            selectedDetail = chosen
+            inspector.subviews = []
+            inspector.frame.size.height = 0
+            if let chosen { showDetail(chosen, data: data) }
+            fitResultsHeight()
+        }
     }
     private func updateSearch(_ value: String) {
         search = value
-        bucketRepresentative = nil
         page = 0
         selectedID = nil
         chartSelection = nil
+        representative = nil
+        sortAndRender()
     }
-    private func clearBucket() {
-        selectedBucketStart = nil
-        bucketRepresentative = nil
-        chartSelection = nil
+    private func openPicker() {
+        let w: CGFloat = 256
+        let searchField = SearchBox(L("turns.search_prompt")).sized(w - 24)
+        searchField.stringValue = search
+        searchField.didChange = { [weak self] in self?.updateSearch($0) }
+        searchField.submit = { [weak self] in self?.picker.popup?.close() }
+        let root = UI.column([], gap: 0)
+        root.addWide(UI.column([searchField], inset: 12))
+        root.addWide(UI.rule())
+        let rows = UI.column([], gap: 2, inset: 6)
+        for option in TurnSort.allCases {
+            let b = ChoiceRow(option.title, selected: option == order) { [weak self] in
+                self?.picker.popup?.close()
+                self?.order = option
+                self?.sortAndRender()
+            }
+            rows.addWide(b)
+        }
+        root.addWide(rows)
+        root.sized(w)
+        picker.present(root)
+    }
+    private func fitResultsHeight() {
+        let bottom = inspector.frame.height > 0 ? max(list.frame.maxY, inspector.frame.maxY) : list.frame.maxY
+        doc.frame.size.height = bottom + 16
     }
 
-    private func clearChartSelection() {
-        if chartSelection == nil {
-            clearBucket()
+    private func showDetail(_ t: AgentTurn, data: TurnPresentation) {
+        let width = inspector.bounds.width
+        inspector.place(DesktopSymbol(.turnDetail, size: 22), 0, 1, 22, 22)
+        let title = inspector.label(
+            data.displayName(for: t), 30, 0, width - 30, 24, size: 14, weight: .semibold, color: WorkspaceStyle.text)
+        title.isSelectable = true
+        let card = TurnDetailCard(turn: t, width: width)
+        inspector.place(card, 0, 36, width, card.frame.height)
+        inspector.frame.size.height = card.frame.maxY
+    }
+}
+
+final class TurnDetailCard: OVBox {
+    private let inset: CGFloat = 18
+
+    init(turn t: AgentTurn, width: CGFloat) {
+        super.init(frame: .init(x: 0, y: 0, width: width, height: 0))
+        canDrawSubviewsIntoLayer = true
+        bordered = true
+        surface = WorkspaceStyle.surface
+        let w = width - inset * 2
+
+        // Meta row: timestamp + basis popover trigger
+        label(TurnFormat.timestamp(t.start), inset, 16, w - 28, 18,
+              color: WorkspaceStyle.subtext, font: .monospacedDigitSystemFont(ofSize: 11, weight: .regular))
+        let info = UI.icon("info.circle", L("turns.basis"), {})
+        info.invoke = { [weak info] in
+            var lines = [L("turns.basis_summary") + (t.durationEstimated ? " " + L("turns.basis_estimate") : "")]
+            if !t.project.isEmpty { lines.append(L("turns.project_folder") + "  " + t.project) }
+            lines += [L("turns.session") + "  " + t.sessionId, L("turns.turn") + "  " + t.turnId]
+            let message = UI.label(lines.joined(separator: "\n\n"), 12, .regular, .labelColor, wrap: true)
+            message.isSelectable = true
+            message.preferredMaxLayoutWidth = 320
+            info?.present(UI.column([message.sized(320)], inset: 16))
+        }
+        place(info, width - 40, 13, 24, 24)
+
+        // Agent & model context row
+        let contextY: CGFloat = 42
+        place(BrandIcon(name: t.client, kind: .tool), inset, contextY + 2, 14, 14)
+        let toolName = clientName(t.client)
+        let toolMaxW = min(w * 0.30, OVText.width(toolName, 12, weight: .medium))
+        label(toolName, inset + 20, contextY, toolMaxW, 18, size: 12, weight: .medium, color: WorkspaceStyle.text)
+        let dotX = inset + 20 + toolMaxW + 6
+        label("·", dotX, contextY, 8, 18, size: 12, color: WorkspaceStyle.subtext, align: .center)
+        let modelIconX = dotX + 14
+        place(BrandIcon(name: t.model, kind: .model), modelIconX, contextY + 2, 14, 14)
+        let model = [t.model, t.inferenceSpeed?.isFast == true ? L("fast.title") : nil, t.effort].compactMap { $0 }.joined(
+            separator: " · ")
+        label(model, modelIconX + 20, contextY, max(20, width - inset - (modelIconX + 20)), 18, size: 12, color: WorkspaceStyle.subtext)
+
+        // Hero duration
+        let prefix = t.durationEstimated ? "≈ " : ""
+        let durationText = (prefix + TurnFormat.duration(t.durationMs), "")
+        let durationSize = fittingMetricSize([durationText], preferred: 30, width: w)
+        let duration = metricValue(durationText, size: durationSize)
+        let durationY: CGFloat = 76
+        place(duration, inset - 2, durationY, w + 4, duration.intrinsicContentSize.height)
+        duration.setAccessibilityLabel(L("turns.duration"))
+        duration.setAccessibilityValue(duration.stringValue)
+
+        // Trim Maple Mono's tall line-box bottom padding using its baseline so section spacing stays crisp.
+        var y = visualBottom(of: duration) + 16
+        if let wait = t.toolWaitMs {
+            y = breakdown(
+                fraction: Double(wait) / Double(max(1, t.durationMs)), height: 6, y: y,
+                left: (LF("turns.wait_value", TurnFormat.duration(wait)), WorkspaceStyle.toolWait),
+                right: (LF("turns.remaining_value", TurnFormat.duration(t.durationMs - wait)), WorkspaceStyle.otherTurnTime))
+            y += 16
+        }
+
+        // Section 2: 3-column performance metrics
+        separator(at: y, inset: inset)
+        y += 16
+
+        let metrics = [
+            (L("turns.speed"), prefix + TurnFormat.number(t.speed), "tokens/s"),
+            (L("token.reasoning"), t.reasoningTokens?.formatted(.number.locale(Localization.locale)) ?? "—", ""),
+            (L("turns.ttft"), TurnFormat.number(t.ttftMs.map { Double($0) / 1000 }), t.ttftMs == nil ? "" : L("turns.seconds_unit")),
+        ]
+        let gap: CGFloat = 14
+        let column = (w - gap * 2) / 3
+        let headings = metrics.map { metric in
+            UI.label(metric.0, 11, .regular, WorkspaceStyle.subtext, wrap: true)
+        }
+        let headingHeight = headings.map { heading in
+            ceil(heading.cell?.cellSize(forBounds: .init(x: 0, y: 0, width: column + 4, height: 200)).height ?? 16)
+        }.max() ?? 16
+        let readings = metrics.map { ($0.1, $0.2) }
+        let numberSize = fittingMetricSize(readings, preferred: 22, width: column)
+        let values = readings.map { metricValue($0, size: numberSize) }
+        let valueHeight = values.map { $0.intrinsicContentSize.height }.max() ?? 30
+        let labelGap: CGFloat = 8
+        for i in metrics.indices {
+            let x = inset + CGFloat(i) * (column + gap)
+            place(headings[i], x - 2, y, column + 4, headingHeight)
+            place(values[i], x - 2, y + headingHeight + labelGap, column + 4, valueHeight)
+        }
+        let metricsBottom = values.map { visualBottom(of: $0) }.max() ?? (y + headingHeight + labelGap + valueHeight)
+        let ruleHeight = max(28, metricsBottom - y - 2)
+        for i in 1..<metrics.count {
+            let ruleX = inset + CGFloat(i) * (column + gap) - gap / 2
+            swatch(.separatorColor.withAlphaComponent(0.65), ruleX, y + 2, 0.5, ruleHeight, radius: 0)
+        }
+        y = metricsBottom + 16
+
+        // Section 3: Generated tokens breakdown + responses/tool calls footer
+        separator(at: y, inset: inset)
+        y += 16
+
+        func count(_ value: Int64?) -> String {
+            value?.formatted(.number.locale(Localization.locale)) ?? "—"
+        }
+        label(L("turns.generated"), inset, y, w * 0.6, 18, size: 11, color: WorkspaceStyle.subtext)
+        label(count(t.generatedTokens), inset + w * 0.6, y, w * 0.4, 18,
+              color: WorkspaceStyle.text, align: .right,
+              font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
+        y += 22
+        if let reasoning = t.reasoningTokens {
+            y = breakdown(
+                fraction: t.reasoningShare ?? 0, height: 6, y: y + 4,
+                left: (L("token.reasoning") + " " + count(reasoning), WorkspaceStyle.reasoningTokens),
+                right: (L("turns.other_output") + " " + count(t.generatedTokens - reasoning), WorkspaceStyle.outputTokens))
+            y += 12
         } else {
-            chartSelection = nil
+            y += 4
         }
+        label(LF("turns.responses_tools", count(t.requests), count(t.toolCalls)), inset, y, w, 16,
+              size: 11, color: WorkspaceStyle.subtext)
+        y += 16
+        let contentBottom = subviews.map(\.frame.maxY).max() ?? y
+        frame.size.height = max(y + inset, contentBottom + 6)
     }
 
-    private func select(_ turn: AgentTurn, bucketStart: Date?) {
-        if let bucketStart {
-            if selectedBucket?.start == bucketStart {
-                clearBucket()
-                return
-            }
-            selectedBucketStart = bucketStart
-            chartSelection = nil
-            bucketRepresentative = turn
-            selectedID = turn.id
-            page = 0
-        } else {
-            chartSelection = chartSelection?.turn.id == turn.id ? nil : ChartSelection(reportID: ObjectIdentifier(data), turn: turn)
+    required init?(coder: NSCoder) { nil }
+
+    private func visualBottom(of field: NSTextField) -> CGFloat {
+        field.frame.minY + ceil(field.firstBaselineOffsetFromTop) + 4
+    }
+
+    private func fittingMetricSize(_ readings: [(String, String)], preferred: CGFloat, width: CGFloat) -> CGFloat {
+        let minimum = ceil(preferred * 0.72)
+        return stride(from: preferred, through: minimum, by: -1).first { size in
+            readings.allSatisfy { metricText($0, size: size).size().width <= width }
+        } ?? minimum
+    }
+
+    private func metricText(_ reading: (number: String, unit: String), size: CGFloat) -> NSAttributedString {
+        let text = NSMutableAttributedString(string: reading.number, attributes: [
+            .font: DisplayNumberFont.native(size: size), .foregroundColor: WorkspaceStyle.text,
+        ])
+        if !reading.unit.isEmpty {
+            text.append(NSAttributedString(string: " " + reading.unit, attributes: [
+                .font: NSFont.systemFont(ofSize: 11), .foregroundColor: WorkspaceStyle.subtext,
+            ]))
         }
+        return text
     }
-}
 
-@MainActor private func turnRowColumns<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-    HStack(spacing: 8) {
-        Group(subviews: content()) { cells in
-            cells[0].frame(maxWidth: .infinity, alignment: .leading)
-            cells[1].frame(width: 60, alignment: .trailing)
-            cells[2].frame(width: 58, alignment: .trailing)
-            cells[3].frame(width: 48, alignment: .trailing)
+    private func metricValue(_ reading: (String, String), size: CGFloat) -> NSTextField {
+        let value = NSTextField(labelWithString: "")
+        value.font = DisplayNumberFont.native(size: size)
+        value.lineBreakMode = .byTruncatingMiddle
+        value.maximumNumberOfLines = 1
+        value.cell?.usesSingleLineMode = true
+        value.isSelectable = true
+        value.attributedStringValue = metricText(reading, size: size)
+        value.toolTip = value.stringValue
+        return value
+    }
+
+    private func breakdown(fraction: Double, height: CGFloat, y: CGFloat,
+                           left: (String, NSColor), right: (String, NSColor)) -> CGFloat {
+        let width = bounds.width - inset * 2
+        let first = width * min(1, max(0, fraction))
+        let strip = place(OVSection(), inset, y, width, height)
+        strip.wantsLayer = true
+        strip.layer?.cornerRadius = height / 2
+        strip.layer?.masksToBounds = true
+        strip.swatch(left.1.withAlphaComponent(0.85), 0, 0, first, height, radius: 0)
+        strip.swatch(right.1.withAlphaComponent(0.85), first, 0, width - first, height, radius: 0)
+
+        let leftWidth = OVText.width(left.0, 10) + 12
+        let rightWidth = OVText.width(right.0, 10) + 12
+        let stacked = leftWidth + rightWidth + 12 > width
+        var legendY = y + height + 8
+        for (index, legend) in [left, right].enumerated() {
+            let x = index == 0 || stacked ? inset : bounds.width - inset - rightWidth
+            if index == 1, stacked { legendY += 18 }
+            swatch(legend.1, x, legendY + 5.5, 5, 5, radius: 2.5)
+            let available = stacked ? width - 12 : (index == 0 ? leftWidth : rightWidth) - 12
+            label(legend.0, x + 10, legendY, available, size: 10)
         }
-    }.lineLimit(1).minimumScaleFactor(0.85)
-}
-
-private struct TurnRowLabel: View, Equatable {
-    let turn: AgentTurn
-    let name: String
-    let subtitle: String?
-    let timeZone: TimeZone
-
-    var body: some View {
-        turnRowColumns {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 5) {
-                    BrandIcon(name: turn.client, kind: .tool)
-                    Text(name).fontWeight(.medium).foregroundStyle(WorkspaceStyle.text).lineLimit(1).truncationMode(.middle)
-                    if let mode = turn.inferenceSpeed, mode.isFast {
-                        FastModeMark(helpText: mode.fastHelp)
-                    }
-                }
-                Text(subtitle ?? TurnFormat.timestamp(turn.start, timeZone: timeZone)).font(.caption2).foregroundStyle(WorkspaceStyle.subtext)
-                    .lineLimit(1).truncationMode(.middle)
-            }
-            Text((turn.durationEstimated ? "≈ " : "") + TurnFormat.clockDuration(turn.durationMs)).foregroundStyle(WorkspaceStyle.text)
-            Text(turn.reasoningTokens.map { compactTokens($0) } ?? "—").foregroundStyle(WorkspaceStyle.text)
-            Text((turn.durationEstimated ? "≈ " : "") + TurnFormat.number(turn.speed)).foregroundStyle(WorkspaceStyle.text)
-        }
-        .font(.callout).monospacedDigit()
-    }
-}
-
-private struct TurnSummary: View {
-    let data: TurnPresentation
-    let range: DashboardDateSpan
-    let isActive: Bool
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 18) {
-            let speedText = data.averageSpeed.map { (data.containsEstimates ? "≈ " : "") + TurnFormat.number($0) } ?? "—"
-            metric("turns.average_speed", speedText,
-                   amount: data.averageSpeed, unit: data.averageSpeed == nil ? "" : "tokens/s")
-            Divider().frame(height: 58)
-            metric("turns.average_ttft",
-                   data.averageTTFTSeconds.map(TurnFormat.number) ?? "—",
-                   amount: data.averageTTFTSeconds,
-                   unit: data.averageTTFTSeconds == nil ? "" : L("turns.seconds_unit"))
-            Divider().frame(height: 58)
-            metric("turns.average_reasoning",
-                   data.averageReasoning.map { $0.formatted(.number.precision(.fractionLength(0)).locale(Localization.locale)) } ?? "—",
-                   amount: data.averageReasoning,
-                   unit: data.averageReasoning == nil ? "" : L("turns.tokens_per_turn"))
-        }
-    }
-    private func metric(_ key: String, _ value: String, amount: Double?, unit: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(L(key)).font(.subheadline).foregroundStyle(WorkspaceStyle.subtext).fixedSize(horizontal: false, vertical: true)
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                DashboardRollingValue(text: value, value: amount, range: isActive ? range : nil, style: .displayNumber(32), themed: true)
-                if !unit.isEmpty {
-                    Text(unit).font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-                }
-            }
-            .lineLimit(1).minimumScaleFactor(0.75).textSelection(.enabled)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(unit.isEmpty ? value : "\(value) \(unit)")
-        }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
-    }
-
-}
-
-private struct TurnListPicker: View {
-    @Binding var order: TurnSort
-    @Binding var search: String
-    @State private var showing = false
-    @FocusState private var searchFocused: Bool
-
-    var body: some View {
-        let title = L("turns.search_sort")
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        WorkspaceDropdownTrigger(label: title, value: query.isEmpty ? title : query,
-                                 width: max(105, WorkspaceDropdownTrigger.fittingWidth(for: [title]))) {
-            showing.toggle()
-        }
-        .controlSize(.small)
-        .popover(isPresented: $showing, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 0) {
-                WorkspaceDropdownSearchField(prompt: L("turns.search_prompt"), text: $search, focus: $searchFocused) {
-                    showing = false
-                }
-                VStack(spacing: 1) {
-                    ForEach(TurnSort.allCases, id: \.self) { option in
-                        WorkspaceDropdownRow(selected: option == order) {
-                            order = option
-                            showing = false
-                        } content: { Text(option.title) }
-                    }
-                }.padding(.horizontal, 6).padding(.bottom, 6)
-            }
-            .frame(width: 280)
-            .onAppear { searchFocused = true }
-        }
-    }
-}
-
-private struct TurnDetail: View {
-    let turn: AgentTurn
-
-    private var basis: String {
-        turn.durationEstimated ? L("turns.basis_summary") + " " + L("turns.basis_estimate") : L("turns.basis_summary")
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(TurnFormat.timestamp(turn.start)).font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-                    Spacer()
-                    WorkspaceInfoPopover(title: L("turns.basis")) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(basis)
-                            if !turn.project.isEmpty {
-                                LabeledContent(L("turns.project_folder"), value: turn.project)
-                            }
-                            LabeledContent(L("turns.session"), value: turn.sessionId)
-                            LabeledContent(L("turns.turn"), value: turn.turnId)
-                        }.font(.caption).textSelection(.enabled).padding(14).frame(width: 320)
-                    }.accessibilityHint(basis)
-                }
-                HStack(spacing: 12) {
-                    BrandLabel(name: turn.client, kind: .tool, title: clientName(turn.client))
-                        .fixedSize()
-                    BrandLabel(name: turn.model, kind: .model)
-                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                    if let mode = turn.inferenceSpeed, mode.isFast {
-                        FastModeMark(title: L("fast.title"), helpText: mode.fastHelp)
-                    }
-                    if let effort = turn.effort {
-                        Text(effort).foregroundStyle(WorkspaceStyle.subtext).fixedSize()
-                    }
-                }.font(.caption)
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                Text(L("turns.duration")).font(.caption).hidden().accessibilityHidden(true)
-                Text((turn.durationEstimated ? "≈ " : "") + TurnFormat.duration(turn.durationMs))
-                    .font(DisplayNumberFont.font(size: 32)).foregroundStyle(WorkspaceStyle.text)
-                    .accessibilityLabel(L("turns.duration"))
-                    .accessibilityValue(TurnFormat.duration(turn.durationMs))
-            }
-            if let wait = turn.toolWaitMs {
-                VStack(spacing: 8) {
-                    GeometryReader { geometry in
-                        HStack(spacing: 0) {
-                            Rectangle().fill(WorkspaceStyle.toolWait.opacity(0.8)).frame(width: geometry.size.width * Double(wait) / Double(turn.durationMs))
-                            Rectangle().fill(WorkspaceStyle.otherTurnTime.opacity(0.8))
-                        }.clipShape(Capsule())
-                    }.frame(height: 7).accessibilityHidden(true)
-                    ViewThatFits(in: .horizontal) {
-                        HStack { waitLabel(wait); Spacer(); remainingLabel(wait) }
-                        VStack(alignment: .leading, spacing: 4) { waitLabel(wait); remainingLabel(wait) }
-                    }.font(.caption2).foregroundStyle(WorkspaceStyle.subtext)
-                }
-            }
-            HStack(alignment: .top, spacing: 12) {
-                detailMetric("turns.speed", value: (turn.durationEstimated ? "≈ " : "") + TurnFormat.number(turn.speed), unit: "tokens/s")
-                detailMetric("token.reasoning", value: turn.reasoningTokens.map { $0.formatted(.number.locale(Localization.locale)) } ?? "—")
-                detailMetric("turns.ttft", value: TurnFormat.number(turn.ttftMs.map { Double($0) / 1000 }), unit: L("turns.seconds_unit"))
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                Text(LF("turns.responses_tools", turn.requests.map { $0.formatted(.number.locale(Localization.locale)) } ?? "—", turn.toolCalls.map { $0.formatted(.number.locale(Localization.locale)) } ?? "—")).font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-                HStack { Text(L("turns.generated")).foregroundStyle(WorkspaceStyle.subtext); Spacer(); Text(turn.generatedTokens.formatted(.number.locale(Localization.locale))).foregroundStyle(WorkspaceStyle.text).monospacedDigit() }.font(.caption)
-                if let reasoning = turn.reasoningTokens {
-                    GeometryReader { geometry in
-                        HStack(spacing: 0) {
-                            Rectangle().fill(WorkspaceStyle.reasoningTokens.opacity(0.8))
-                                .frame(width: geometry.size.width * (turn.reasoningShare ?? 0))
-                            Rectangle().fill(WorkspaceStyle.outputTokens.opacity(0.8))
-                        }.clipShape(Capsule())
-                    }.frame(height: 5).accessibilityHidden(true)
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        mixLabel("token.reasoning", value: reasoning, color: WorkspaceStyle.reasoningTokens)
-                        Spacer(minLength: 0)
-                        mixLabel("turns.other_output", value: turn.generatedTokens - reasoning, color: WorkspaceStyle.outputTokens)
-                    }
-                }
-            }
-            .padding(.top, 6)
-        }
-    }
-    private func detailMetric(_ key: String, value: String, unit: String = "") -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(L(key)).font(.caption).foregroundStyle(WorkspaceStyle.subtext).fixedSize(horizontal: false, vertical: true)
-            TurnMetricValue(value: value, unit: unit, size: 24)
-        }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
-    }
-    private func mixLabel(_ key: String, value: Int64, color: Color) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Circle().fill(color).frame(width: 5, height: 5).accessibilityHidden(true)
-            Text(L(key)).foregroundStyle(WorkspaceStyle.subtext)
-            Text(value.formatted(.number.locale(Localization.locale))).foregroundStyle(WorkspaceStyle.text).monospacedDigit()
-        }.font(.caption2).accessibilityElement(children: .combine)
-    }
-    private func waitLabel(_ ms: Int64) -> some View {
-        HStack(spacing: 4) {
-            Circle().fill(WorkspaceStyle.toolWait).frame(width: 5, height: 5).accessibilityHidden(true)
-            Text(LF("turns.wait_value", TurnFormat.duration(ms)))
-        }
-    }
-    private func remainingLabel(_ ms: Int64) -> some View {
-        HStack(spacing: 4) {
-            Circle().fill(WorkspaceStyle.otherTurnTime).frame(width: 5, height: 5).accessibilityHidden(true)
-            Text(LF("turns.remaining_value", TurnFormat.duration(turn.durationMs - ms)))
-        }
-    }
-}
-
-private struct TurnMetricValue: View {
-    let value: String
-    let unit: String
-    let size: CGFloat
-    var body: some View {
-        Text("\(Text(value).font(DisplayNumberFont.font(size: size)).foregroundStyle(WorkspaceStyle.text))\(Text(unit.isEmpty ? "" : " " + unit).font(.caption).foregroundStyle(WorkspaceStyle.subtext))")
-            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75).textSelection(.enabled)
+        return legendY + 16
     }
 }

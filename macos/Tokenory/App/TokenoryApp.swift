@@ -1,21 +1,24 @@
-// [INPUT]: SwiftUI scenes and native window lifecycle events.
+// [INPUT]: AppKit window controllers and native window lifecycle events.
 // [OUTPUT]: Present the retained dashboard and the resizable Settings scene.
 import AppKit
-import SwiftUI
+import Combine
 
 /// macOS can post the midnight notification on a background queue.
 @MainActor
 final class SystemClockObserver: NSObject {
     private let onChange: @MainActor () -> Void
 
-    init(center: NotificationCenter = .default,
-         workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
-         onChange: @escaping @MainActor () -> Void) {
+    init(
+        center: NotificationCenter = .default,
+        workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
+        onChange: @escaping @MainActor () -> Void
+    ) {
         self.onChange = onChange
         super.init()
         center.addObserver(self, selector: #selector(clockChanged(_:)), name: .NSCalendarDayChanged, object: nil)
         center.addObserver(self, selector: #selector(clockChanged(_:)), name: .NSSystemTimeZoneDidChange, object: nil)
-        workspaceCenter.addObserver(self, selector: #selector(clockChanged(_:)), name: NSWorkspace.didWakeNotification, object: nil)
+        workspaceCenter.addObserver(
+            self, selector: #selector(clockChanged(_:)), name: NSWorkspace.didWakeNotification, object: nil)
     }
 
     @objc private nonisolated func clockChanged(_ notification: Notification) {
@@ -24,25 +27,27 @@ final class SystemClockObserver: NSObject {
 }
 
 @MainActor
-func openDashboard(using openWindow: OpenWindowAction) {
-    if !bringDashboardForward(in: NSApp.windows, includeClosed: false) { openWindow(id: "dashboard") }
-    if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
-}
+func openDashboard() { (NSApp.delegate as? AppDelegate)?.showDashboard() }
+
+@MainActor
+func openSettings() { (NSApp.delegate as? AppDelegate)?.showSettings() }
 
 @MainActor
 func bringDashboardForward(in windows: [NSWindow], includeClosed: Bool) -> Bool {
-    guard let window = windows.first(where: { window in
-        window.identifier?.rawValue == "dashboard" &&
-            (includeClosed || window.isVisible || window.isMiniaturized ||
-             (window.delegate as? DashboardCloseDelegate)?.hiddenWindow === window)
-    }) else { return false }
+    guard
+        let window = windows.first(where: { window in
+            window.identifier?.rawValue == "dashboard"
+                && (includeClosed || window.isVisible || window.isMiniaturized
+                    || (window.delegate as? DashboardCloseDelegate)?.hiddenWindow === window)
+        })
+    else { return false }
     (window.delegate as? DashboardCloseDelegate)?.hiddenWindow = nil
     if window.isMiniaturized { window.deminiaturize(nil) }
     window.makeKeyAndOrderFront(nil)
     return true
 }
 
-/// Forward SwiftUI's existing delegate methods (toolbar, sizing, restoration and sheets).
+/// Forward existing delegate methods (toolbar, sizing, restoration and sheets).
 /// Intercept only user-initiated closes. Programmatic close and application termination stay native.
 final class DashboardCloseDelegate: NSObject, NSWindowDelegate {
     private weak var original: (any NSWindowDelegate)?
@@ -75,23 +80,37 @@ final class DashboardCloseDelegate: NSObject, NSWindowDelegate {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dashboardCloseDelegate: DashboardCloseDelegate?
+    private var menuBar: MenuBarController?
+    private var dashboard: NSWindow?
+    private var preferences: NSWindow?
+    private var updateSubscription: AnyCancellable?
     private var clockObserver: SystemClockObserver?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--light-appearance") {
-            UserDefaults.standard.register(defaults: [AppAppearance.defaultsKey: AppAppearance.light.rawValue])
-        }
+            if ProcessInfo.processInfo.arguments.contains("--light-appearance") {
+                UserDefaults.standard.register(defaults: [AppAppearance.defaultsKey: AppAppearance.light.rawValue])
+            }
         #endif
         let preference = UserDefaults.standard.string(forKey: AppAppearance.defaultsKey) ?? ""
         (AppAppearance(rawValue: preference) ?? .system).apply()
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard ProcessInfo.processInfo.environment["TOKENORY_TESTING"] != "1" else { return }
-        NotificationCenter.default.addObserver(self, selector: #selector(workspaceOpened(_:)), name: NSWindow.didBecomeMainNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(workspaceClosed(_:)), name: NSWindow.willCloseNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(dashboardMinimizationChanged(_:)), name: NSWindow.didMiniaturizeNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(dashboardMinimizationChanged(_:)), name: NSWindow.didDeminiaturizeNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(workspaceOpened(_:)), name: NSWindow.didBecomeMainNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(workspaceClosed(_:)), name: NSWindow.willCloseNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(dashboardMinimizationChanged(_:)), name: NSWindow.didMiniaturizeNotification,
+            object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(dashboardMinimizationChanged(_:)), name: NSWindow.didDeminiaturizeNotification,
+            object: nil)
+        installMenus()
+        menuBar = MenuBarController(store: .shared)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(languageChanged), name: .init("TokenoryLanguageChanged"), object: nil)
         // A restored dashboard can become main before the launch notification.
         let dashboard = NSApp.windows.first { $0.identifier?.rawValue == "dashboard" }
         if let dashboard { prepareDashboard(dashboard) }
@@ -100,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UsageStore.shared.start()
         HUDController.shared.start()
         UpdateChecker.shared.start()
+        if ProcessInfo.processInfo.arguments.contains("--show-dashboard") { showDashboard() }
     }
     @objc private func workspaceOpened(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window.canBecomeMain, !(window is NSPanel) else { return }
@@ -138,55 +158,136 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !anotherWorkspace { NSApp.setActivationPolicy(.accessory) }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        _ = bringDashboardForward(in: sender.windows, includeClosed: true)
+        showDashboard()
         return true
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         HUDController.shared.stop()
-        Task { await UsageStore.shared.engine.stop(); NSApp.reply(toApplicationShouldTerminate: true) }
+        Task {
+            await UsageStore.shared.engine.stop()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
         return .terminateLater
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-}
-@main
-struct TokenoryApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var store = UsageStore.shared
-    @AppStorage("appLanguage") private var language = AppLanguage.system.rawValue
-    var body: some Scene {
-        MenuBarExtra { MenuBarView().environment(store).environment(\.locale, Localization.locale).tint(WorkspaceStyle.selection).focusEffectDisabled().id(language) } label: {
-            Image("MenuBarIcon")
-                .renderingMode(.original)
-                .accessibilityLabel("Tokenory")
-        }.menuBarExtraStyle(.window)
-        Window("Tokenory", id: "dashboard") {
-            DashboardView()
-                .environment(store)
-                .environment(\.locale, Localization.locale)
-                .environment(\.timeZone, store.systemTimeZone)
-                .focusEffectDisabled()
-                .id(language)
+
+    @objc func showDashboard() {
+        if dashboard == nil {
+            let window = makeWindow(
+                title: "Tokenory", identifier: "dashboard", size: .init(width: 1034, height: 907),
+                minimum: .init(width: 800, height: 560))
+            dashboard = window
+            window.contentView = DashboardView(store: .shared)
+            prepareDashboard(window)
         }
-        .windowToolbarStyle(.unified(showsTitle: false))
-        .defaultSize(width: 1034, height: 907)
-        .defaultLaunchBehavior(ProcessInfo.processInfo.arguments.contains("--show-dashboard") ? .presented : .suppressed)
-        .commands { DashboardCommands() }
-        Settings { SettingsView().environment(store).environment(\.locale, Localization.locale).tint(WorkspaceStyle.selection).focusEffectDisabled() }
-            .defaultSize(width: 880, height: 610)
-            .windowResizability(.contentMinSize)
+        if let dashboard { bringForward(dashboard) }
+    }
+
+    @objc func showSettings() {
+        if preferences == nil {
+            let window = makeWindow(
+                title: L("settings.window"), identifier: "settings", size: .init(width: 880, height: 610),
+                minimum: .init(width: 780, height: 520))
+            let size = window.frame.size
+            window.contentViewController = SettingsView(store: .shared)
+            window.setFrame(.init(origin: window.frame.origin, size: size), display: false)
+            preferences = window
+        }
+        if let preferences { bringForward(preferences) }
+    }
+
+    private func makeWindow(title: String, identifier: String, size: NSSize, minimum: NSSize) -> NSWindow {
+        let window = NSWindow(
+            contentRect: .init(origin: .zero, size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered,
+            defer: false)
+        window.title = title
+        window.identifier = .init(identifier)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isReleasedWhenClosed = false
+        window.contentMinSize = minimum
+        window.toolbarStyle = .unified
+        window.titlebarSeparatorStyle = .none
+        window.center()
+        window.setFrameAutosaveName("Tokenory." + identifier)
+        return window
+    }
+
+    private func bringForward(_ window: NSWindow) {
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        if window === dashboard {
+            _ = bringDashboardForward(in: [window], includeClosed: true)
+            UsageStore.shared.dashboardIsVisible = true
+        } else {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc private func languageChanged() {
+        installMenus()
+        (dashboard?.contentView as? DashboardView)?.changeLanguage()
+    }
+
+    @objc private func update() { UpdateChecker.shared.check() }
+    private func installMenus() {
+        let bar = NSMenu()
+        func menu(_ title: String) -> NSMenu {
+            let m = NSMenu(title: title)
+            let item = NSMenuItem()
+            item.submenu = m
+            bar.addItem(item)
+            return m
+        }
+        let main = menu("Tokenory")
+        main.addItem(
+            withTitle: L("appMenu.about"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+            keyEquivalent: "")
+        let check = main.addItem(withTitle: L("update.check"), action: #selector(update), keyEquivalent: "")
+        check.target = self
+        main.autoenablesItems = false
+        updateSubscription = UpdateChecker.shared.$canCheckForUpdates.sink { [weak check] in check?.isEnabled = $0 }
+        main.addItem(.separator())
+        main.addItem(withTitle: L("settings.title") + "…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        main.addItem(.separator())
+        main.addItem(withTitle: L("appMenu.hide"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        main.addItem(
+            withTitle: L("appMenu.hideOthers"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h"
+        ).keyEquivalentModifierMask = [.command, .option]
+        main.addItem(
+            withTitle: L("appMenu.show"), action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        main.addItem(.separator())
+        main.addItem(withTitle: L("appMenu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let file = menu(L("appMenu.file"))
+        file.addItem(withTitle: L("action.open_stats"), action: #selector(showDashboard), keyEquivalent: "o").target = self
+        file.addItem(withTitle: L("appMenu.close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let edit = menu(L("appMenu.edit"))
+        for (name, key, action) in [
+            ("appMenu.undo", "z", "undo:"), ("appMenu.redo", "Z", "redo:"), ("appMenu.cut", "x", "cut:"),
+            ("appMenu.copy", "c", "copy:"), ("appMenu.paste", "v", "paste:"), ("appMenu.select", "a", "selectAll:"),
+        ] {
+            edit.addItem(withTitle: L(name), action: NSSelectorFromString(action), keyEquivalent: key)
+        }
+        let view = menu(L("appMenu.view"))
+        view.addItem(withTitle: L("appMenu.enter"), action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+            .keyEquivalentModifierMask = [.control, .command]
+        let windows = menu(L("appMenu.window"))
+        windows.addItem(
+            withTitle: L("appMenu.minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windows.addItem(withTitle: L("appMenu.zoom"), action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        NSApp.windowsMenu = windows
+        NSApp.mainMenu = bar
     }
 }
 
-private struct DashboardCommands: Commands {
-    @Environment(\.openWindow) private var openWindow
-    @ObservedObject private var updates = UpdateChecker.shared
-    var body: some Commands {
-        CommandGroup(after: .appInfo) {
-            Button(L("update.check")) { updates.check() }
-                .disabled(!updates.canCheckForUpdates)
-        }
-        CommandGroup(after: .newItem) {
-            Button(L("action.open_stats")) { openDashboard(using: openWindow) }.keyboardShortcut("o")
-        }
+@main
+struct TokenoryApp {
+    @MainActor static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
     }
 }

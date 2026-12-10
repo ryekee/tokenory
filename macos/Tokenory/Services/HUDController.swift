@@ -5,7 +5,6 @@
 import AppKit
 import CoreText
 import Observation
-import SwiftUI
 
 @MainActor
 final class HUDController {
@@ -61,7 +60,6 @@ final class HUDController {
     private var activeDisplayID: UInt32?
     private var lastRestingOrigin: CGPoint?
     private var screenObserver: NSObjectProtocol?
-    private var animator: HUDAnimator?
 
     private var motionGeneration = 0
     private var motionMode: MotionMode = .hidden
@@ -240,7 +238,7 @@ final class HUDController {
         panel.hidesOnDeactivate = false; panel.isReleasedWhenClosed = false
         panel.isMovableByWindowBackground = false
         panel.becomesKeyOnlyIfNeeded = true
-        // NSPanel starts with an empty NSView; replace it with hosted content on first show too.
+        // NSPanel starts with an empty NSView; install the drum view on first show too.
         panel.contentView = nil
         panel.setContentSize(MechanicalHUDView.windowSize)
         self.panel = panel
@@ -258,19 +256,18 @@ final class HUDController {
         isHiding = false
 
         if panel.contentView == nil {
-            let animator = HUDAnimator()
-            self.animator = animator
-            panel.contentView = NSHostingView(rootView: MechanicalHUDView(
+            panel.contentView = MechanicalHUDView(
+                store: store, preferences: preferences,
                 canPlaySound: { [weak panel] in panel?.isOnActiveSpace == true },
                 dismiss: { [weak self] in self?.dismissFromHUD() },
                 openStatistics: openStatistics,
-                animator: animator,
                 onDragChanged: { [weak self] in self?.handleDragChanged() },
                 onDragEnded: { [weak self] in self?.handleDragEnded() },
                 onHoverChanged: { [weak self] hovering in self?.handleHoverChanged(hovering) }
-            ).environment(store).environment(preferences).focusEffectDisabled())
+            )
         }
 
+        if interruptedHide { (panel.contentView as? MechanicalHUDView)?.refresh() }
         guard let screen = targetScreenForShow() else { return }
         let metrics = HUDDisplayMetrics.live(for: screen, pointer: NSEvent.mouseLocation)
         let anchor = preferences.anchor
@@ -329,15 +326,13 @@ final class HUDController {
         pendingSwitchTask?.cancel(); pendingSwitchTask = nil; pendingSwitchDisplayID = nil
         isSwitchingScreen = false; switchingTargetScreen = nil
         // Immediately stop rolling animation and sound when hiding begins.
-        animator?.settle()
-        HUDSound.shared.stop()
+        (panel?.contentView as? MechanicalHUDView)?.suspend()
         motionGeneration += 1
         let generation = motionGeneration
 
         guard let panel else {
             stopMotionTimer()
             motionMode = .hidden
-            animator = nil
             isHiding = false
             return
         }
@@ -367,9 +362,8 @@ final class HUDController {
         isHiding = false
         panel.orderOut(nil)
         panel.alphaValue = 1
-        // Release the SwiftUI task as well as hiding the window; no hidden rolling or sound.
+        // Removing the counter releases its display link, observation and pending gestures.
         panel.contentView = nil
-        animator = nil
     }
 
     func stop() {

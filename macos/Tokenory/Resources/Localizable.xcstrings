@@ -1,6 +1,139 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "appMenu.about": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "About Tokenory" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "关于 Tokenory" } }
+      }
+    },
+    "appMenu.hide": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Hide Tokenory" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "隐藏 Tokenory" } }
+      }
+    },
+    "appMenu.hideOthers": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Hide Others" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "隐藏其他" } }
+      }
+    },
+    "appMenu.show": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Show All" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "全部显示" } }
+      }
+    },
+    "appMenu.quit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Quit Tokenory" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "退出 Tokenory" } }
+      }
+    },
+    "appMenu.file": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "File" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "文件" } }
+      }
+    },
+    "appMenu.close": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Close Window" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "关闭窗口" } }
+      }
+    },
+    "appMenu.edit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Edit" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "编辑" } }
+      }
+    },
+    "appMenu.view": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "View" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "显示" } }
+      }
+    },
+    "appMenu.enter": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Enter Full Screen" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "进入全屏幕" } }
+      }
+    },
+    "appMenu.window": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Window" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "窗口" } }
+      }
+    },
+    "appMenu.minimize": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Minimize" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "最小化" } }
+      }
+    },
+    "appMenu.zoom": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Zoom" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "缩放" } }
+      }
+    },
+    "appMenu.undo": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Undo" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "撤销" } }
+      }
+    },
+    "appMenu.redo": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Redo" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "重做" } }
+      }
+    },
+    "appMenu.cut": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Cut" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "剪切" } }
+      }
+    },
+    "appMenu.copy": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Copy" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "拷贝" } }
+      }
+    },
+    "appMenu.paste": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Paste" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "粘贴" } }
+      }
+    },
+    "appMenu.select": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Select All" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "全选" } }
+      }
+    },
     "insight.pace_basis_one": {
       "extractionState": "manual",
       "localizations": {

@@ -1,5 +1,5 @@
 // [INPUT]: 接收 worker 的 JSON 数据流和协议字段。
-// [OUTPUT]: 实时用量、类型化报告与分页记录、设备快照分块、Antigravity 本机和多设备日期口径的子代理明细、模型、用量汇总和可核实的请求样本、对话身份与标题。
+// [OUTPUT]: 实时用量、类型化报告与可比较的分页记录、设备快照分块、Antigravity 本机和多设备日期口径的子代理明细、模型、用量汇总和可核实的请求样本、对话身份与标题。
 // [POS]: 原生 IPC 的解析边界；已扫描的数据不重复遍历。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -143,7 +143,7 @@ struct UsageSummary: Codable, Sendable {
     }
 }
 struct UsageGroup: Decodable, Identifiable, Sendable { let key: String; let summary: UsageSummary; var id: String { key } }
-struct UsageDetail: Decodable, Identifiable, Sendable {
+struct UsageDetail: Decodable, Equatable, Identifiable, Sendable {
     let source: String; let batchId: String; let key: String; let client: String; let provider: String; let model: String; let date: String
     let timezone: String?; let sessionId: String?; let timestampMs: Int64?; let tokens: TokenBreakdown; let requests: Int64?
     let sourceCostUsd: Double?; let estimatedCostUsd: Double?; let costBasis: String?; let priceSnapshotId: String?; let metadata: JSONValue

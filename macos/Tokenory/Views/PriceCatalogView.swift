@@ -1,234 +1,510 @@
-// [INPUT]: 接收完整目录、账本已用模型、范围和模型选择。
-// [OUTPUT]: 直接复用完整价格目录；在独立搜索框内过滤已排序的模型选项。
-// [POS]: 设置价格页的只读目录；折叠状态不改变计价数据。
+// [INPUT]: Prepared rates, selected scope and the ledger's used model identities.
+// [OUTPUT]: Price refresh and review, grouped native rate rows and a searchable model picker.
+// [POS]: The model picker sorts once away from the main actor and reuses rows while typing.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-import SwiftUI
+import AppKit
 
-struct PriceCatalogView: View {
-    let providers: [PriceProviderGroup]
-    let usedModels: Set<PriceModelIdentity>
-    @AppStorage("priceCatalog.usedOnly") private var usedOnly = false
-    @State private var selectedModel: PriceModelIdentity?
-    @State private var showingPicker = false
-    @State private var expandedProviders: Set<String> = []
+private func priceTitle(_ entry: PriceCatalogEntry) -> String {
+    entry.provider == "devin" && entry.model == "compactor" ? L("price.compactor_reference") : entry.model
+}
 
-    private var filtered: [PriceProviderGroup] {
-        guard usedOnly || selectedModel != nil else { return providers }
-        return providers.compactMap { provider in
-            if let selectedModel, provider.id != selectedModel.provider { return nil }
+extension PrefSession {
+    func priceCards() -> [NSView] {
+        [PrefRegion { [self] in priceActions() }, PrefRegion { [self] in priceCatalog() }]
+    }
+
+    private func priceActions() -> NSView {
+        var rows: [NSView] = [Pref.row([
+            Pref.explanation(L("price.automatic"), L("price.explanation")),
+            Pref.activity(pricingBusy && priceReview == nil),
+            Pref.button(L("price.refresh"), enabled: !busy && priceReview == nil, refreshPricesAndPreview)
+        ], gap: 10, top: true)]
+        if let review = priceReview {
+            rows.append(Pref.divider())
+            let estimate = review.estimate
+            if review.usesSavedRates { rows.append(Pref.note(L("price.refresh_fallback"))) }
+            rows.append(Pref.text(LF("price.preview_summary", estimate.records, usd(estimate.before), usd(estimate.after)), size: 12, wrap: true))
+            if estimate.unpricedTokens > 0 { rows.append(Pref.note(LF("price.preview_unpriced", compactTokens(estimate.unpricedTokens)))) }
+            rows.append(Pref.row([
+                Pref.space(), Pref.button(L("action.cancel"), enabled: !pricingBusy) { [self] in priceReview = nil },
+                Pref.activity(pricingBusy),
+                Pref.button(L("price.apply"), enabled: !busy, prominent: true) { [self] in applyReprice(estimate) }
+            ]))
+        }
+        if let failure = priceFailure { rows.append(Pref.warning(failure.title, detail: failure.detail)) }
+        else if let priceNotice, priceReview == nil { rows.append(Pref.success(priceNotice)) }
+        return Pref.card(rows)
+    }
+
+    private func priceCatalog() -> NSView {
+        let catalog = store.priceCatalog
+        var rows: [NSView] = [Pref.disclosure(L("price.rates"), open: ratesExpanded) { [self] in ratesExpanded.toggle() }]
+        if ratesExpanded, let catalog {
+            let picker = PrefScopeButton("", action: {})
+            picker.invoke = { [weak picker, self] in
+                guard let picker else { return }
+                let options = PrefModelPicker(prefs: self, catalog: catalog)
+                let popover = picker.present(options, size: NSSize(width: 320, height: 408))
+                options.dismiss = { [weak popover] in popover?.performClose(nil) }
+            }
+            picker.identifier = .init("price-catalog-scope")
+            picker.setAccessibilityIdentifier("price-catalog-scope")
+            picker.setAccessibilityLabel(L("price.scope"))
+            picker.setAccessibilityValue(selectionTitle(catalog))
+            picker.alignment = .left
+            picker.lineBreakMode = .byTruncatingMiddle
+            let value = Pref.text(selectionTitle(catalog))
+            picker.toolTip = value.stringValue
+            Pref.pin(Pref.row([value, Pref.space(), Pref.symbol("chevron.down", size: 10)]), in: picker, x: 12)
+            picker.widthAnchor.constraint(equalToConstant: 264).isActive = true
+            rows.append(Pref.row([Pref.note(L("price.rate_units"), size: 11), picker], gap: 12))
+            let providers = filtered(catalog)
+            if providers.isEmpty { rows.append(Pref.note(L("filter.no_models"), size: 13)) }
+            else { rows.append(PrefProviderList(providers, prefs: self)) }
+        } else if ratesExpanded, store.error == nil {
+            rows.append(Pref.row([Pref.activity(), Pref.note(L("usage.loading")), Pref.space()]))
+        }
+        var cards = [Pref.card(rows, gap: 16)]
+        if let missing = catalog?.missing, !missing.isEmpty {
+            var missingRows: [NSView] = [
+                Pref.disclosure(LF("price.missing_models", missing.count), open: missingExpanded) { [self] in missingExpanded.toggle() }
+            ]
+            if missingExpanded {
+                missingRows.append(Pref.note(L("price.missing_reason"), size: 11))
+                for entry in missing {
+                    let tokens = Pref.text(compactTokens(entry["tokens"].int ?? 0), size: 12)
+                    tokens.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+                    missingRows.append(Pref.row([Pref.brand(entry["model"].string ?? "", .model), Pref.space(), tokens]))
+                }
+            }
+            cards.append(Pref.card(missingRows, gap: 10))
+        }
+        return Pref.column(cards)
+    }
+
+    private func selectionTitle(_ catalog: PriceCatalogPresentation) -> String {
+        guard let selectedModel else { return L(usedOnly ? "price.scope_used" : "price.scope_all") }
+        let provider = catalog.providers.first { $0.id == selectedModel.provider }
+        let entry = provider?.groups.lazy.flatMap(\.entries).first { $0.model == selectedModel.model }
+        return "\(provider?.title ?? selectedModel.provider) · \(entry.map(priceTitle) ?? selectedModel.model)"
+    }
+
+    private func filtered(_ catalog: PriceCatalogPresentation) -> [PriceProviderGroup] {
+        let selected = selectedModel
+        let used = usedOnly
+        guard used || selected != nil else { return catalog.providers }
+        return catalog.providers.compactMap { provider in
+            if let selected, provider.id != selected.provider { return nil }
             let groups = provider.groups.compactMap { group -> PriceRateGroup? in
                 let entries = group.entries.filter { entry in
-                    (!usedOnly || usedModels.contains(PriceModelIdentity(provider: entry.provider, model: entry.model)))
-                        && (selectedModel == nil || selectedModel == PriceModelIdentity(provider: entry.provider, model: entry.model))
+                    let id = PriceModelIdentity(provider: entry.provider, model: entry.model)
+                    return (!used || catalog.usedModels.contains(id)) && (selected == nil || selected == id)
                 }
                 return entries.isEmpty ? nil : PriceRateGroup(entries: entries)
             }
             return groups.isEmpty ? nil : PriceProviderGroup(id: provider.id, groups: groups)
         }
     }
+}
 
-    private struct ModelOption: Identifiable {
+/// Each provider keeps its native disclosure button. Expanding one provider only
+/// changes that group's rows and the positions of the following providers.
+private final class PrefProviderList: TopView {
+    private struct Item {
+        let provider: PriceProviderGroup
+        let button: PrefButton
+        var grid: PrefRateGrid?
+    }
+
+    private let prefs: PrefSession
+    private var entries: [Item] = []
+    private var contentHeight: CGFloat = 0
+    override var intrinsicContentSize: NSSize { .init(width: NSView.noIntrinsicMetric, height: contentHeight) }
+
+    init(_ providers: [PriceProviderGroup], prefs: PrefSession) {
+        self.prefs = prefs
+        super.init(frame: .zero)
+        for (index, provider) in providers.enumerated() {
+            let button = PrefButton(provider.title) { [weak self] _ in self?.toggle(index) }
+            button.isBordered = false
+            button.hover = true
+            button.alignment = .left
+            button.font = .systemFont(ofSize: 13, weight: .semibold)
+            button.imagePosition = .imageLeading
+            button.imageScaling = .scaleProportionallyDown
+            button.setAccessibilityIdentifier("price-provider-" + provider.id)
+            button.setAccessibilityLabel(provider.title)
+            addSubview(button)
+            entries.append(Item(provider: provider, button: button))
+            update(index)
+        }
+        contentHeight = CGFloat(entries.count) * 46
+        setContentCompressionResistancePriority(.required, for: .vertical)
+        setContentHuggingPriority(.required, for: .vertical)
+    }
+
+    private func toggle(_ index: Int) {
+        let id = entries[index].provider.id
+        if !prefs.expandedProviders.insert(id).inserted { prefs.expandedProviders.remove(id) }
+        update(index)
+        needsLayout = true
+        if let scroll = enclosingScrollView { Pref.reveal(scroll) }
+    }
+
+    private func update(_ index: Int) {
+        let provider = entries[index].provider
+        let open = prefs.expandedProviders.contains(provider.id)
+        entries[index].button.setAccessibilityValue(L(open ? "state.expanded" : "state.collapsed"))
+        entries[index].grid?.removeFromSuperview()
+        let grid = open ? PrefRateGrid(provider) : nil
+        if let grid { addSubview(grid) }
+        entries[index].grid = grid
+    }
+
+    override func layout() {
+        super.layout()
+        var y: CGFloat = 0
+        for item in entries {
+            item.button.frame = CGRect(x: 0, y: y, width: bounds.width, height: 42)
+            y += 46
+            if let grid = item.grid {
+                let width = max(1, bounds.width - 16)
+                let height = grid.height(for: width)
+                grid.frame = .init(x: 16, y: y, width: width, height: height)
+                y += height + 10
+            }
+        }
+        if contentHeight != y {
+            contentHeight = y
+            invalidateIntrinsicContentSize()
+        }
+        updateVisibleRows()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
+        if let clip = enclosingScrollView?.contentView, window != nil {
+            clip.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(updateVisibleRows),
+                                                   name: NSView.boundsDidChangeNotification, object: clip)
+            updateVisibleRows()
+        }
+    }
+
+    @objc private func updateVisibleRows() {
+        let viewport = visibleRect.insetBy(dx: 0, dy: -100)
+        for item in entries {
+            if item.button.image == nil, viewport.intersects(item.button.frame) {
+                let image = Brand.image(item.provider.id, kind: .provider)
+                image.size = .init(width: 18, height: 18)
+                item.button.image = image
+            }
+            item.grid?.updateVisibleRows()
+        }
+    }
+}
+
+/// Rates share the pane's scroller. Measure names when the column width changes,
+/// then mount only the native, selectable controls in and around the viewport.
+private final class PrefRateGrid: TopView {
+    private enum Row {
+        case note(String), headings, group(PriceRateGroup), link
+    }
+    private static let tier = "deepseek-cn-2026-v1"
+    private static let fields = [
+        ("token.input", "input_cost_per_token"),
+        ("token.cache_read", "cache_read_input_token_cost"),
+        ("token.output", "output_cost_per_token")
+    ]
+    private let hasSchedule: Bool
+    private var rows: [Row] = []
+    private var frames: [NSRect] = []
+    private var mounted: [Int: NSView] = [:]
+
+    init(_ provider: PriceProviderGroup) {
+        hasSchedule = provider.groups.contains { $0.entries.first?.schedule == Self.tier }
+        super.init(frame: .zero)
+        setAccessibilityLabel(provider.title)
+        if ProviderBrand.all[provider.id]?.subscription == true { rows.append(.note(L("price.subscription_rates"))) }
+        rows.append(.headings)
+        rows.append(contentsOf: provider.groups.map(Row.group))
+        if provider.id == "deepseek", hasSchedule {
+            rows.append(.note(L("price.deepseek_schedule")))
+            rows.append(.link)
+        }
+    }
+
+    func height(for width: CGFloat) -> CGFloat {
+        if let last = frames.last, last.width == width { return last.maxY }
+        let nameWidth = max(1, width - (hasSchedule ? 4 : 3) * 88 - 20)
+        func measure(_ string: String, width: CGFloat, size: CGFloat) -> CGFloat {
+            let rect = (string as NSString).boundingRect(with: .init(width: width, height: .greatestFiniteMagnitude),
+                                                         options: [.usesLineFragmentOrigin, .usesFontLeading],
+                                                         attributes: [.font: NSFont.systemFont(ofSize: size)])
+            return max(16, ceil(rect.height))
+        }
+        var y: CGFloat = 0
+        frames = rows.map { row in
+            let height: CGFloat
+            switch row {
+            case .note(let text): height = measure(text, width: width, size: 11) + 12
+            case .headings: height = 32
+            case .link: height = 24
+            case .group(let group):
+                let names = group.entries.reduce(CGFloat(-6)) { $0 + measure(priceTitle($1), width: nameWidth, size: 12) + 6 }
+                height = max(names, group.entries.first?.schedule == Self.tier ? 38 : 16) + 24
+            }
+            defer { y += height }
+            return NSRect(x: 0, y: y, width: width, height: height)
+        }
+        return y
+    }
+
+    func updateVisibleRows() {
+        let region = visibleRect.insetBy(dx: 0, dy: -100)
+        for (index, row) in mounted where !region.intersects(frames[index]) {
+            row.removeFromSuperview()
+            mounted[index] = nil
+        }
+        guard !region.isEmpty else { return }
+        for (index, frame) in frames.enumerated() where region.intersects(frame) {
+            if mounted[index] == nil {
+                let row = makeRow(rows[index])
+                addSubview(row)
+                mounted[index] = row
+            }
+            mounted[index]?.frame = frame
+        }
+    }
+
+    private func makeRow(_ row: Row) -> NSView {
+        switch row {
+        case .note(let text):
+            let view = NSView()
+            Pref.pin(Pref.note(text, size: 11), in: view, y: 6)
+            return view
+        case .link:
+            let link = Pref.button(L("price.official_page")) {
+                if let url = URL(string: "https://api-docs.deepseek.com/quick_start/pricing/") { NSWorkspace.shared.open(url) }
+            }
+            link.isBordered = false
+            link.alignment = .left
+            link.font = .systemFont(ofSize: 11)
+            link.contentTintColor = .linkColor
+            return link
+        case .headings:
+            var headings: [NSView] = [Pref.text(L("field.model"), size: 11, color: .secondaryLabelColor)]
+            if hasSchedule { headings.append(fixed(L("price.period"), secondary: true)) }
+            headings += Self.fields.map { fixed(L($0.0), secondary: true) }
+            return line(headings, inset: 8)
+        case .group(let group):
+            let scheduled = group.entries.first?.schedule == Self.tier
+            let names = group.entries.map { Pref.brand($0.model, .model, title: priceTitle($0), selectable: true) }
+            var values: [NSView] = [Pref.column(names, gap: 6)]
+            if hasSchedule {
+                values.append(Pref.column((scheduled ? [L("price.peak"), L("price.off_peak")] : ["—"]).map {
+                    fixed($0, secondary: true)
+                }, gap: 6))
+            }
+            for (label, key) in Self.fields {
+                func price(_ factor: Double) -> String {
+                    guard let value = group.price(key) else { return L("value.unavailable") }
+                    return (value * 1_000_000 * factor).formatted(.currency(code: "USD").locale(Locale(identifier: "en_US")).precision(.fractionLength(2...4)))
+                }
+                let prices = scheduled ? [price(1), price(0.5)] : [price(1)]
+                let rates = prices.enumerated().map { index, string in
+                    let value = fixed(string)
+                    let period = scheduled ? L(index == 0 ? "price.peak" : "price.off_peak") + " " : ""
+                    value.setAccessibilityLabel(L(label) + " " + period + string)
+                    return value
+                }
+                values.append(Pref.column(rates, gap: 6))
+            }
+            return line(values, inset: 12)
+        }
+    }
+
+    private func line(_ values: [NSView], inset: CGFloat) -> NSView {
+        let container = NSView()
+        let row = Pref.row(values, gap: 16, top: true)
+        let separator = Pref.divider()
+        for child in [row, separator] as [NSView] {
+            container.addSubview(child)
+            child.translatesAutoresizingMaskIntoConstraints = false
+            child.leadingAnchor.constraint(equalTo: container.leadingAnchor).isActive = true
+            child.trailingAnchor.constraint(equalTo: container.trailingAnchor).isActive = true
+        }
+        row.topAnchor.constraint(equalTo: container.topAnchor, constant: inset).isActive = true
+        separator.bottomAnchor.constraint(equalTo: container.bottomAnchor).isActive = true
+        return container
+    }
+
+    private func fixed(_ text: String, secondary: Bool = false) -> NSTextField {
+        let field = Pref.text(text, size: secondary ? 11 : 12, color: secondary ? .secondaryLabelColor : .labelColor, selectable: !secondary)
+        field.alignment = .right
+        field.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        if !secondary { field.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular) }
+        return field
+    }
+}
+
+private final class PrefScopeButton: ActionButton {
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+}
+
+private final class PrefModelPicker: NSView, NSTableViewDataSource, NSTableViewDelegate {
+    private struct Option: Sendable {
         let id: PriceModelIdentity
         let provider: String
         let title: String
     }
 
-    private var modelOptions: [ModelOption] {
-        var seen = Set<PriceModelIdentity>()
-        return providers.flatMap { provider in
-            provider.groups.flatMap(\.entries).compactMap { entry in
+    private let search = SearchBox(L("filter.search_models"))
+    private let table = NSTableView()
+    private let scroll = NSScrollView()
+    private let prefs: PrefSession
+    private let empty = Pref.note(L("filter.no_models"), size: 11)
+    private var options: [Option] = []
+    private var matches: [Option] = []
+    private var preparation: Task<Void, Never>?
+    private var filtering: Task<Void, Never>?
+    private var submitAfterFilter = false
+    var dismiss: () -> Void = {}
+
+    init(prefs: PrefSession, catalog: PriceCatalogPresentation) {
+        self.prefs = prefs
+        super.init(frame: .init(x: 0, y: 0, width: 320, height: 408))
+        widthAnchor.constraint(equalToConstant: 320).isActive = true
+        heightAnchor.constraint(equalToConstant: 408).isActive = true
+        let used = prefs.usedOnly
+        let scopes = [false, true].map { only in
+            ChoiceRow(L(only ? "price.scope_used" : "price.scope_all"), selected: used == only) { [weak self] in
+                self?.dismiss()
+                prefs.usedOnly = only
+                prefs.selectedModel = nil
+            }
+        }
+        search.didChange = { [weak self] in self?.filter($0) }
+        search.submit = { [weak self] in
+            guard let self else { return }
+            if filtering != nil || preparation != nil { submitAfterFilter = true }
+            else if let first = matches.first { select(first.id) }
+        }
+        let column = NSTableColumn(identifier: .init("models"))
+        column.resizingMask = .autoresizingMask
+        column.width = 304
+        table.addTableColumn(column)
+        table.style = .plain
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        table.headerView = nil
+        table.backgroundColor = .clear
+        table.selectionHighlightStyle = .none
+        table.intercellSpacing = .zero
+        table.rowHeight = 44
+        table.dataSource = self
+        table.delegate = self
+        table.target = self
+        table.action = #selector(clicked)
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.documentView = table
+        scroll.automaticallyAdjustsContentInsets = false
+        let top = Pref.column([search, Pref.divider(), Pref.column(scopes, gap: 2), Pref.divider(), scroll], gap: 6)
+        Pref.pin(top, in: self, x: 8, y: 8)
+        empty.isHidden = true
+        empty.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(empty)
+        empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor).isActive = true
+        empty.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 12).isActive = true
+        preparation = Task { [weak self] in
+            let list = await Self.prepare(catalog, onlyUsed: used)
+            guard !Task.isCancelled, let self else { return }
+            options = list
+            preparation = nil
+            filter(search.stringValue)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { preparation?.cancel(); filtering?.cancel() }
+    }
+
+    func focus() { window?.makeFirstResponder(search) }
+
+    @concurrent private static func prepare(_ catalog: PriceCatalogPresentation, onlyUsed: Bool) async -> [Option] {
+        var seen: Set<PriceModelIdentity> = []
+        var result: [Option] = []
+        for provider in catalog.providers {
+            guard !Task.isCancelled else { return [] }
+            let title = provider.title
+            let available = provider.groups.flatMap(\.entries).compactMap { entry -> Option? in
                 let id = PriceModelIdentity(provider: entry.provider, model: entry.model)
-                guard (!usedOnly || usedModels.contains(id)),
-                      seen.insert(id).inserted else { return nil }
-                return ModelOption(id: id, provider: provider.title, title: modelTitle(entry))
-            }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+                guard (!onlyUsed || catalog.usedModels.contains(id)), seen.insert(id).inserted else { return nil }
+                return Option(id: id, provider: title, title: priceTitle(entry))
+            }
+            result.append(contentsOf: available.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending })
+        }
+        return result
+    }
+
+    private func filter(_ query: String) {
+        filtering?.cancel()
+        guard preparation == nil else { return }
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { display(options); return }
+        filtering = Task { [weak self, options] in
+            let result = await Self.matching(options, query: text)
+            guard !Task.isCancelled else { return }
+            self?.display(result)
         }
     }
 
-    private var selectionTitle: String {
-        guard let selectedModel else { return L(usedOnly ? "price.scope_used" : "price.scope_all") }
-        let provider = providers.first { $0.id == selectedModel.provider }
-        let entry = provider?.groups.lazy.flatMap(\.entries).first { $0.model == selectedModel.model }
-        return "\(provider?.title ?? selectedModel.provider) · \(entry.map(modelTitle) ?? selectedModel.model)"
+    @concurrent private static func matching(_ options: [Option], query: String) async -> [Option] {
+        var result: [Option] = []
+        for option in options {
+            guard !Task.isCancelled else { break }
+            if option.provider.localizedCaseInsensitiveContains(query) || option.id.model.localizedCaseInsensitiveContains(query) {
+                result.append(option)
+            }
+        }
+        return result
     }
 
-    var body: some View {
-        let visible = filtered
-        return VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                Text(L("price.rate_units")).font(.caption).foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-                catalogPicker
-            }
-            LazyVStack(alignment: .leading, spacing: 4) {
-                if visible.isEmpty { Text(L("filter.no_models")).foregroundStyle(.secondary).padding(.vertical, 16) }
-                ForEach(visible) { provider in
-                    let hasSchedule = provider.groups.contains { $0.entries[0].schedule == "deepseek-cn-2026-v1" }
-                    DisclosureGroup(isExpanded: Binding(
-                        get: { expandedProviders.contains(provider.id) },
-                        set: { if $0 { expandedProviders.insert(provider.id) } else { expandedProviders.remove(provider.id) } }
-                    )) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            if ProviderBrand.all[provider.id]?.subscription == true {
-                                Text(L("price.subscription_rates")).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 0) {
-                                GridRow {
-                                    Text(L("field.model")).frame(maxWidth: .infinity, alignment: .leading)
-                                    if hasSchedule { Text(L("price.period")) }
-                                    Text(L("token.input")).frame(width: 72, alignment: .trailing)
-                                    Text(L("token.cache_read")).frame(width: 72, alignment: .trailing)
-                                    Text(L("token.output")).frame(width: 72, alignment: .trailing)
-                                }.font(.caption).foregroundStyle(.secondary).padding(.vertical, 8)
-                                Divider().gridCellUnsizedAxes(.horizontal)
-                                ForEach(provider.groups) { group in
-                                    GridRow(alignment: .top) {
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            ForEach(group.entries, id: \.model) { entry in
-                                                BrandLabel(name: entry.model, kind: .model, title: modelTitle(entry)).textSelection(.enabled)
-                                                    .fixedSize(horizontal: false, vertical: true)
-                                            }
-                                        }.frame(maxWidth: .infinity, alignment: .leading)
-                                        if hasSchedule {
-                                            VStack(alignment: .leading, spacing: 6) {
-                                                if group.entries[0].schedule == "deepseek-cn-2026-v1" {
-                                                    Text(L("price.peak"))
-                                                    Text(L("price.off_peak"))
-                                                } else { Text("—") }
-                                            }.foregroundStyle(.secondary)
-                                        }
-                                        rate(group, "input_cost_per_token")
-                                        rate(group, "cache_read_input_token_cost")
-                                        rate(group, "output_cost_per_token")
-                                    }.font(.callout).padding(.vertical, 12)
-                                    Divider().gridCellUnsizedAxes(.horizontal)
-                                }
-                            }
-                            .accessibilityRepresentation {
-                                VStack {
-                                    ForEach(provider.groups) { group in
-                                        VStack {
-                                            Text(group.entries.map { modelTitle($0) }.joined(separator: ", "))
-                                            Text("\(L("token.input")): \(accessibleRate(group, "input_cost_per_token"))")
-                                            Text("\(L("token.cache_read")): \(accessibleRate(group, "cache_read_input_token_cost"))")
-                                            Text("\(L("token.output")): \(accessibleRate(group, "output_cost_per_token"))")
-                                        }.accessibilityElement(children: .combine)
-                                    }
-                                }.accessibilityElement(children: .contain).accessibilityLabel(provider.title)
-                            }
-                            if provider.id == "deepseek" && hasSchedule {
-                                Text(L("price.deepseek_schedule")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                                Link(L("price.official_page"), destination: URL(string: "https://api-docs.deepseek.com/quick_start/pricing/")!).font(.caption)
-                            }
-                        }
-                    } label: {
-                        BrandLabel(name: provider.id, kind: .provider, title: provider.title, size: 18).font(.headline)
-                            .accessibilityLabel(provider.title)
-                    }
-                    .disclosureGroupStyle(WorkspaceDisclosureStyle())
-                    .accessibilityIdentifier("price-provider-" + provider.id)
-                }
-            }
+    private func display(_ results: [Option]) {
+        filtering = nil
+        matches = results
+        empty.isHidden = !matches.isEmpty
+        table.reloadData()
+        if !matches.isEmpty { table.scrollRowToVisible(0) }
+        if submitAfterFilter {
+            submitAfterFilter = false
+            if let first = matches.first { select(first.id) }
         }
     }
 
-    private var catalogPicker: some View {
-        WorkspaceDropdownTrigger(label: L("price.scope"), value: selectionTitle, width: 240) {
-            showingPicker = true
+    func numberOfRows(in tableView: NSTableView) -> Int { matches.count }
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let option = matches[row]
+        let item = ChoiceRow(option.title, selected: option.id == prefs.selectedModel,
+                             icon: Brand.image(option.id.model, kind: .model), subtitle: option.provider) { [weak self] in
+            self?.select(option.id)
         }
-        .accessibilityIdentifier("price-catalog-scope")
-        .popover(isPresented: $showingPicker, arrowEdge: .bottom) {
-            ModelPicker(options: modelOptions, usedOnly: usedOnly, selectedModel: selectedModel,
-                        selectScope: selectScope, select: select)
-        }
+        item.setAccessibilityLabel(option.title + " · " + option.provider)
+        return item
     }
 
-    private struct ModelPicker: View {
-        let options: [ModelOption]
-        let usedOnly: Bool
-        let selectedModel: PriceModelIdentity?
-        let selectScope: (Bool) -> Void
-        let select: (PriceModelIdentity) -> Void
-        @State private var query = ""
-        @FocusState private var searchFocused: Bool
-
-        var body: some View {
-            let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            let matches = search.isEmpty ? options : options.filter {
-                $0.provider.localizedCaseInsensitiveContains(search) || $0.id.model.localizedCaseInsensitiveContains(search)
-            }
-            return VStack(spacing: 0) {
-                WorkspaceDropdownSearchField(prompt: L("filter.search_models"), text: $query, focus: $searchFocused) {
-                    if let first = matches.first { select(first.id) }
-                }
-                Divider()
-                VStack(spacing: 2) {
-                    WorkspaceDropdownRow(selected: !usedOnly) {
-                        selectScope(false)
-                    } content: {
-                        Text(L("price.scope_all"))
-                    }
-                    WorkspaceDropdownRow(selected: usedOnly) {
-                        selectScope(true)
-                    } content: {
-                        Text(L("price.scope_used"))
-                    }
-                }.padding(6)
-                Divider()
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(matches) { option in
-                            WorkspaceDropdownRow(selected: selectedModel == option.id) {
-                                select(option.id)
-                            } content: {
-                                BrandIcon(name: option.id.model, kind: .model)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(option.title).lineLimit(1).truncationMode(.middle)
-                                    Text(option.provider).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                            }
-                        }
-                        if matches.isEmpty {
-                            Text(L("filter.no_models")).font(.caption).foregroundStyle(.secondary).padding(16)
-                        }
-                    }.padding(6)
-                }
-                .frame(maxHeight: 290)
-            }
-            .frame(width: 320)
-            .onAppear { searchFocused = true }
-        }
+    @objc private func clicked() {
+        guard matches.indices.contains(table.clickedRow) else { return }
+        select(matches[table.clickedRow].id)
     }
 
-    private func selectScope(usedOnly: Bool) {
-        self.usedOnly = usedOnly
-        selectedModel = nil
-        showingPicker = false
-    }
-
-    private func select(_ model: PriceModelIdentity) {
-        selectedModel = model
-        expandedProviders.insert(model.provider)
-        showingPicker = false
-    }
-    private func modelTitle(_ entry: PriceCatalogEntry) -> String {
-        entry.provider == "devin" && entry.model == "compactor" ? L("price.compactor_reference") : entry.model
-    }
-    private func rate(_ group: PriceRateGroup, _ key: String) -> some View {
-        VStack(alignment: .trailing, spacing: 6) {
-            Text(rateText(group, key))
-            if group.entries[0].schedule == "deepseek-cn-2026-v1" {
-                Text(rateText(group, key, factor: 0.5))
-            }
-        }.monospacedDigit().frame(width: 72, alignment: .trailing).textSelection(.enabled)
-    }
-    private func accessibleRate(_ group: PriceRateGroup, _ key: String) -> String {
-        guard group.entries[0].schedule == "deepseek-cn-2026-v1" else { return rateText(group, key) }
-        return "\(L("price.peak")) \(rateText(group, key)), \(L("price.off_peak")) \(rateText(group, key, factor: 0.5))"
-    }
-    private func rateText(_ group: PriceRateGroup, _ key: String, factor: Double = 1) -> String {
-        group.price(key).map {
-            ($0 * 1_000_000 * factor).formatted(.currency(code: "USD").locale(Locale(identifier: "en_US")).precision(.fractionLength(2...4)))
-        } ?? L("value.unavailable")
+    private func select(_ id: PriceModelIdentity) {
+        dismiss()
+        prefs.expandedProviders.insert(id.provider)
+        if prefs.selectedModel == id { prefs.selectedModel = nil }
+        prefs.selectedModel = id
     }
 }

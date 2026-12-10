@@ -59,7 +59,7 @@ Antigravity 中的 Claude Opus 5.5 和 Sonnet 5.5 保留原始推理档位，各
 
 ### 融入 macOS 的日常使用
 
-原生 SwiftUI 界面，支持简体中文和 English，可设置登录时启动。关闭窗口后继续采集，退出应用后停止采集。
+原生 AppKit 界面，支持简体中文和 English，可设置登录时启动。关闭窗口后继续采集，退出应用后停止采集。
 
 内置更新检查、下载与安装，安装前由你确认。自动检查默认每天一次，可调整频率或关闭。
 
@@ -208,7 +208,7 @@ Tokenory 基于 [missuo/tokens](https://github.com/missuo/tokens) 的日志发�
 | 公共排名 | 上游功能 | App 不提交用量 |
 | 共享能力 | 客户端发现、解析、去重、参考价格 | 复用并按需修复 |
 
-基于上游版本 `c2f3857c328478e2599a3ba871151ec255e00831`。`macos/` 是 SwiftUI App，`cli/tokenory/` 提供本地采集、账本和进程协议，`cli/tokens-core/` 保留并按需更新上游解析核心，`site/` 提供双语官网。上游 CLI、Web 和自托管部署入口见 [missuo/tokens](https://github.com/missuo/tokens)。
+基于上游版本 `c2f3857c328478e2599a3ba871151ec255e00831`。`macos/` 是 AppKit App，`cli/tokenory/` 提供本地采集、账本和进程协议，`cli/tokens-core/` 保留并按需更新上游解析核心，`site/` 提供双语官网。上游 CLI、Web 和自托管部署入口见 [missuo/tokens](https://github.com/missuo/tokens)。
 
 保留上游版权，遵循 [MIT License](LICENSE)。图标归属见[品牌资源说明](assets/brand/NOTICE.md)、[双色功能图标说明](assets/duotone/NOTICE.md)和[单色功能图标说明](assets/line/NOTICE.md)。
 

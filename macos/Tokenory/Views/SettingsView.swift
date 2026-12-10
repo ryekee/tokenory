@@ -3,25 +3,12 @@
 // [POS]: 设置窗口入口；价格目录交给 PriceCatalogView 展示。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
-import SwiftUI
+import Combine
+import Observation
+import UniformTypeIdentifiers
 import ServiceManagement
 
-// The native Settings scene omits the resizable style even when its content has a flexible frame.
-private struct SettingsWindowResizeSupport: NSViewRepresentable {
-    final class HostView: NSView {
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if let window, !window.styleMask.contains(.resizable) {
-                window.styleMask.insert(.resizable)
-            }
-        }
-    }
-
-    func makeNSView(context: Context) -> HostView { HostView() }
-    func updateNSView(_ view: HostView, context: Context) {}
-}
-
-private enum SettingsSection: String, CaseIterable {
+enum SettingsSection: String, CaseIterable {
     case general, hud, collection, prices, data
     var title: String {
         switch self {
@@ -41,7 +28,7 @@ private enum SettingsSection: String, CaseIterable {
     }
 }
 
-private enum SettingsOperation {
+enum SettingsOperation {
     case saveCollection, backup, restore
 
     var section: SettingsSection { self == .saveCollection ? .collection : .data }
@@ -55,7 +42,7 @@ private enum SettingsOperation {
     }
 }
 
-private struct SettingsOperationStatus {
+struct SettingsOperationStatus {
     enum Phase {
         case pending, succeeded, failed(String)
 
@@ -91,7 +78,7 @@ private struct SettingsOperationStatus {
     }
 }
 
-private struct PriceReview {
+struct PriceReview {
     let estimate: RepricePreview
     let usesSavedRates: Bool
 }
@@ -132,399 +119,51 @@ struct CollectionPathCheck: Equatable, Sendable {
     }
 }
 
-struct SettingsView: View {
-    @Environment(UsageStore.self) private var store
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var ratesExpanded = true
-    @State private var tab: SettingsSection = .general
-    @AppStorage("appLanguage") private var language = AppLanguage.system.rawValue
-    @AppStorage(AppAppearance.defaultsKey) private var appearance = AppAppearance.system
-    @State private var login = LoginItemService()
-    @State private var interval = 60
-    @State private var scanPaths: [String: String] = [:]
-    @State private var defaultScanPaths: [String: [String]] = [:]
-    @State private var defaultPathsLoaded = false
-    @State private var defaultPathsFailed = false
-    @State private var pathCheckResult: (input: CollectionPathCheck, conflict: String?)?
-    @State private var collectionDraftInitialized = false
-    @State private var selectedClient = "claude"
-    @State private var pricingBusy = false
-    @State private var priceNotice: String?
-    @State private var priceFailure: (title: String, detail: String)?
-    @State private var collectionStatus: SettingsOperationStatus?
-    @State private var ledgerStatus: SettingsOperationStatus?
-    @State private var importDraft = ImportDraft()
-    @State private var exportState = SourceExportState()
-    @State private var priceReview: PriceReview?
-    @State private var pendingRestore: URL?
 
-    private var busy: Bool {
+@MainActor @Observable
+final class PrefSession {
+    let store: UsageStore
+    weak var window: NSWindow?
+    var tab: SettingsSection = .general
+    let login = LoginItemService()
+    var ratesExpanded = true
+    var missingExpanded = false
+    @ObservationIgnored var expandedProviders: Set<String> = []
+    var selectedModel: PriceModelIdentity?
+    var usedOnly = UserDefaults.standard.bool(forKey: "priceCatalog.usedOnly") {
+        didSet { UserDefaults.standard.set(usedOnly, forKey: "priceCatalog.usedOnly") }
+    }
+    var expandedTools: Set<String> = []
+    var showSupportedClients = false
+    var showBatches = false
+    var sourceLoading = false
+    @ObservationIgnored private var validation: Task<Void, Never>?
+
+    init(store: UsageStore) {
+        self.store = store
+    }
+    var interval = 60
+    var scanPaths: [String: String] = [:]
+    var defaultScanPaths: [String: [String]] = [:]
+    var defaultPathsLoaded = false
+    var defaultPathsFailed = false
+    var pathCheckResult: (input: CollectionPathCheck, conflict: String?)?
+    var collectionDraftInitialized = false
+    var selectedClient = "claude"
+    var pricingBusy = false
+    var priceNotice: String?
+    var priceFailure: (title: String, detail: String)?
+    var collectionStatus: SettingsOperationStatus?
+    var ledgerStatus: SettingsOperationStatus?
+    var importDraft = ImportDraft()
+    var exportState = SourceExportState()
+    var priceReview: PriceReview?
+    var busy: Bool {
         importDraft.busy || exportState.inProgress || pricingBusy
             || collectionStatus?.isPending == true || ledgerStatus?.isPending == true
     }
 
-    var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                WorkspaceTabs(items: SettingsSection.allCases.map { WorkspaceTab(id: $0, title: $0.title, icon: $0.icon) }, selection: $tab)
-                Spacer()
-                if let action = store.errorAction {
-                    WorkspaceWarningButton(title: ErrorBanner.title(for: action)) { ErrorBanner() }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(16)
-                }
-            }.frame(width: 212).workspaceColumnBackground(.sidebar)
-            VStack(alignment: .leading, spacing: 0) {
-                ScrollViewReader { scroll in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Group {
-                                switch tab {
-                                case .general:
-                                    generalSettings
-                                    AboutSettingsView()
-                                case .hud: HUDSettingsView()
-                                case .prices: priceSettings
-                                case .collection:
-                                    SourcesView(exportState: exportState, exportAllowed: !busy, loadOnEntry: loadCollectionPage) {
-                                        collectionSettings
-                                    }
-                                case .data:
-                                    DeviceSyncSettings()
-                                    dataSettings
-                                }
-                            }
-                            .transition(.opacity)
-                        }.padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 24)
-                            .id("settings-top")
-                            .animation(DashboardMotion.animation(DashboardMotion.load, reduceMotion: reduceMotion), value: tab)
-                    }
-                    .onChange(of: tab) { _, _ in
-                        scroll.scrollTo("settings-top", anchor: .top)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .workspaceColumnBackground(.detail)
-        }
-        .workspaceWindowBackground()
-        .frame(minWidth: 780, idealWidth: 880, maxWidth: .infinity, minHeight: 520, idealHeight: 610, maxHeight: .infinity)
-        .background(SettingsWindowResizeSupport())
-        .navigationTitle(L("settings.window"))
-            .toolbar(removing: .title)
-            .disclosureGroupStyle(WorkspaceDisclosureStyle())
-            .onChange(of: appearance) { _, value in value.apply() }
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                if tab == .general { login.refresh() }
-            }
-            .onChange(of: interval) { _, _ in clearSavedCollectionStatus() }
-            .onChange(of: scanPaths) { _, _ in clearSavedCollectionStatus() }
-            .task(id: tab) {
-                switch tab {
-                case .general: login.refresh()
-                case .prices: await store.loadManagement(.prices)
-                case .data: await store.loadManagement(.data)
-                case .collection, .hud: break
-                }
-            }
-            .alert(
-                L("data.restore_confirm_title"),
-                isPresented: Binding(get: { pendingRestore != nil }, set: { if !$0 { pendingRestore = nil } }),
-                presenting: pendingRestore
-            ) { backup in
-                Button(L("action.cancel"), role: .cancel) {}
-                    .keyboardShortcut(.defaultAction)
-                Button(L("data.restore_confirm_action"), role: .destructive) { restore(from: backup) }
-            } message: { backup in
-                Text(LF("data.restore_confirm_message", backup.lastPathComponent))
-            }
-    }
-    private var generalSettings: some View {
-        let pickerWidth = WorkspaceDropdownTrigger.fittingWidth(for: AppLanguage.allCases.map(\.title) + AppAppearance.allCases.map(\.title))
-        return WorkspacePanel {
-            VStack(spacing: 16) {
-                HStack {
-                    Text(L("appearance.title"))
-                    Spacer()
-                    WorkspaceDropdown(
-                        label: L("appearance.title"), selection: $appearance,
-                        options: AppAppearance.allCases, width: pickerWidth, title: { $0.title }
-                    )
-                }
-                Divider()
-                HStack {
-                    Text(L("language.title"))
-                    Spacer()
-                    WorkspaceDropdown(
-                        label: L("language.title"), selection: $language,
-                        options: AppLanguage.allCases.map(\.rawValue), width: pickerWidth,
-                        title: { (AppLanguage(rawValue: $0) ?? .system).title }
-                    )
-                }
-                Divider()
-                HStack {
-                    Text(L("currency.title"))
-                    Spacer()
-                    Text(L("currency.usd")).foregroundStyle(.secondary)
-                }
-                Divider()
-                HStack {
-                    Text(L("settings.login"))
-                    Spacer()
-                    SettingsSwitch(label: L("settings.login"), isOn: Binding(get: { login.enabled }, set: { value in do { try login.setEnabled(value) } catch { store.fail(error) } }))
-                }
-                if login.status == .requiresApproval {
-                    HStack {
-                        Text(login.statusText).font(.callout).foregroundStyle(.secondary)
-                        Spacer()
-                        Button(L("settings.open_login")) { SMAppService.openSystemSettingsLoginItems() }
-                            .settingsActionForeground()
-                    }
-                    .transition(DashboardMotion.inlineRevealTransition(reduceMotion: reduceMotion))
-                }
-            }
-            .clipped()
-            .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: login.status == .requiresApproval)
-        }
-    }
-
-    private var priceSettings: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            WorkspacePanel {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack(alignment: .top, spacing: 20) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(L("price.automatic")).font(.callout.weight(.semibold))
-                            Text(L("price.explanation")).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        HStack(spacing: 8) {
-                            SettingsProgressIndicator(active: pricingBusy && priceReview == nil)
-                            Button(L("price.refresh"), action: refreshPricesAndPreview)
-                                .settingsActionForeground().disabled(busy || priceReview != nil)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                    }
-                    if let priceReview {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Divider()
-                            priceReviewContent(priceReview)
-                        }
-                        .transition(DashboardMotion.inlineRevealTransition(reduceMotion: reduceMotion))
-                    }
-                    if let priceFailure {
-                        WorkspaceErrorMessage(title: priceFailure.title, detail: priceFailure.detail) {}
-                            .transition(.opacity)
-                    } else if let priceNotice, priceReview == nil {
-                        Label(priceNotice, systemImage: "checkmark.circle")
-                            .font(.callout).foregroundStyle(.secondary)
-                            .transition(.opacity)
-                    }
-                }
-                .clipped()
-                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: priceReview != nil)
-                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: priceFailure != nil)
-                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: priceNotice)
-            }
-            WorkspacePanel {
-                DisclosureGroup(L("price.rates"), isExpanded: $ratesExpanded) {
-                    if let catalog = store.priceCatalog {
-                        PriceCatalogView(providers: catalog.providers, usedModels: catalog.usedModels)
-                    } else if store.error == nil {
-                        ProgressView(L("usage.loading")).controlSize(.small)
-                    }
-                }
-                .disclosureGroupStyle(WorkspaceDisclosureStyle(showsChevron: true))
-            }
-            let missingModels = store.priceCatalog?.missing ?? []
-            if !missingModels.isEmpty {
-                WorkspacePanel {
-                    DisclosureGroup(LF("price.missing_models", missingModels.count)) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(L("price.missing_reason")).font(.caption).foregroundStyle(.secondary)
-                            ForEach(missingModels, id: \.self) { missing in
-                                HStack {
-                                    BrandLabel(name: missing["model"].string ?? "", kind: .model).lineLimit(1).truncationMode(.middle)
-                                    Spacer()
-                                    Text(compactTokens(missing["tokens"].int ?? 0)).monospacedDigit()
-                                }.font(.callout)
-                            }
-                        }
-                    }
-                    .disclosureGroupStyle(WorkspaceDisclosureStyle(showsChevron: true))
-                }
-            }
-        }
-    }
-
-    private func priceReviewContent(_ review: PriceReview) -> some View {
-        let estimate = review.estimate
-        return VStack(alignment: .leading, spacing: 9) {
-            if review.usesSavedRates {
-                Text(L("price.refresh_fallback")).font(.callout).foregroundStyle(.secondary)
-            }
-            Text(LF("price.preview_summary", estimate.records, usd(estimate.before), usd(estimate.after)))
-            if estimate.unpricedTokens > 0 {
-                Text(LF("price.preview_unpriced", compactTokens(estimate.unpricedTokens)))
-                    .foregroundStyle(.secondary)
-            }
-            HStack(spacing: 8) {
-                Spacer()
-                Button(L("action.cancel")) { priceReview = nil }.settingsActionForeground().disabled(pricingBusy)
-                SettingsProgressIndicator(active: pricingBusy)
-                Button(L("price.apply")) { applyReprice(estimate) }
-                    .buttonStyle(.borderedProminent).disabled(busy)
-            }
-        }
-        .font(.callout)
-    }
-    private var collectionSettings: some View {
-        let check = pathCheck
-        let pathsValidated = check == nil || pathCheckResult?.input == check
-        let conflict = pathsValidated && check != nil ? pathCheckResult?.conflict : nil
-        let intervals = [30, 60, 120]
-        let intervalTitles = (intervals + [interval]).map { LF("settings.interval_seconds", $0) }
-        return VStack(alignment: .leading, spacing: 14) {
-            WorkspacePanel {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Text(L("settings.interval"))
-                        Spacer()
-                        WorkspaceDropdown(
-                            label: L("settings.interval"), selection: $interval, options: intervals,
-                            width: WorkspaceDropdownTrigger.fittingWidth(for: intervalTitles),
-                            title: { LF("settings.interval_seconds", $0) }
-                        )
-                    }
-                    Divider()
-                    HStack {
-                        Text(L("settings.timezone"))
-                        Spacer()
-                        Text(store.systemTimeZone.identifier).foregroundStyle(.secondary)
-                    }
-                    Text(L("settings.timezone_note")).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .disabled(collectionStatus?.isPending == true || !collectionDraftInitialized)
-            WorkspacePanel {
-                VStack(alignment: .leading, spacing: 12) {
-                    let clients = store.clients.filter(\.supportsExtraPaths)
-                    Group {
-                        HStack(spacing: 10) {
-                            Text(L("field.tool"))
-                            WorkspaceDropdown(
-                                label: L("field.tool"), selection: $selectedClient, options: clients.map(\.id), width: 156,
-                                title: { id in clients.first(where: { $0.id == id })?.name ?? clientName(id) },
-                                brand: { ($0, .tool) }
-                            ).disabled(clients.isEmpty || !collectionDraftInitialized)
-                        }
-                        pathEditor(text: Binding(
-                            get: { scanPaths[selectedClient] ?? "" },
-                            set: { scanPaths[selectedClient] = $0 }
-                        ))
-                        Text(L("settings.paths_note")).font(.caption).foregroundStyle(.secondary)
-                        if let conflict {
-                            WorkspaceErrorMessage(title: LF("settings.duplicate_path", clientName(conflict))) {}
-                                .transition(.opacity)
-                        }
-                    }
-                    .disabled(collectionStatus?.isPending == true)
-                    collectionSaveControl(pathsValid: pathsValidated && conflict == nil)
-                }
-                .clipped()
-                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: conflict != nil)
-                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: collectionStatus?.phase.stateKey ?? 0)
-            }
-        }
-        .task(id: check) {
-            guard let check else { pathCheckResult = nil; return }
-            let conflict = await check.duplicateClient()
-            if !Task.isCancelled { pathCheckResult = (check, conflict) }
-        }
-    }
-
-    private func collectionSaveControl(pathsValid: Bool) -> some View {
-        Group {
-            if case .failed(let detail)? = collectionStatus?.phase {
-                WorkspaceErrorMessage(title: L("settings.save_failed"), detail: detail) { collectionSaveButton(pathsValid: pathsValid) }
-                    .transition(.opacity)
-            } else {
-                collectionSaveButton(pathsValid: pathsValid).frame(maxWidth: .infinity, alignment: .trailing)
-            }
-        }
-    }
-
-    private func collectionSaveButton(pathsValid: Bool) -> some View {
-        Button(action: saveSettings) {
-            ZStack {
-                // Keep the button width stable while the status changes.
-                ForEach(["settings.save", "settings.saving", "settings.saved", "action.retry"], id: \.self) { key in
-                    Label(L(key), systemImage: "checkmark").hidden()
-                }
-                Group {
-                    if let status = collectionStatus {
-                        switch status.phase {
-                        case .pending:
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.small)
-                                Text(status.message)
-                            }
-                        case .succeeded:
-                            Label(status.message, systemImage: "checkmark")
-                        case .failed:
-                            Text(L("action.retry"))
-                        }
-                    } else {
-                        Text(L("settings.save"))
-                    }
-                }
-                .transition(.opacity)
-            }
-            .animation(DashboardMotion.animation(DashboardMotion.state, reduceMotion: reduceMotion), value: collectionStatus?.phase.stateKey ?? 0)
-        }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.regular)
-        .disabled(busy || collectionStatus?.isSucceeded == true || !hasCollectionEdits
-                  || !defaultPathsLoaded || !pathsValid)
-    }
-    private func pathEditor(text: Binding<String>) -> some View {
-        let defaults = defaultScanPaths[selectedClient] ?? []
-        return VStack(alignment: .leading, spacing: 0) {
-            if defaultPathsFailed {
-                WorkspaceErrorMessage(title: L("settings.default_paths_failed")) {
-                    Button(L("action.retry")) { Task { await loadDefaultScanPaths() } }
-                        .settingsActionForeground()
-                }.padding(8)
-            } else if defaultPathsLoaded {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(defaults, id: \.self) { path in
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Image(systemName: "lock.fill").font(.system(size: 10)).accessibilityHidden(true)
-                                Text(path).font(.system(size: 12, design: .monospaced))
-                                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                            }
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }.padding(8)
-                }.frame(height: min(CGFloat(max(defaults.count, 1)) * 19 + 16, 110))
-                Divider().padding(.horizontal, 8)
-            } else {
-                ProgressView().controlSize(.small).padding(8)
-            }
-            TextEditor(text: text)
-                .disabled(!collectionDraftInitialized)
-                .font(.system(size: 12, design: .monospaced))
-                .scrollContentBackground(.hidden)
-                .padding(8).frame(height: 70)
-                .accessibilityLabel(L("settings.extra_paths"))
-        }
-        .background(WorkspaceStyle.canvas(scheme), in: RoundedRectangle(cornerRadius: WorkspaceStyle.fieldRadius))
-    }
-
-    private func loadCollectionPage() async {
+    func loadCollectionPage() async {
         if defaultPathsLoaded {
             await store.loadSources()
         } else {
@@ -533,7 +172,7 @@ struct SettingsView: View {
         }
     }
 
-    private func loadDefaultScanPaths() async {
+    func loadDefaultScanPaths() async {
         defaultPathsFailed = false
         guard await store.loadManagement(.collection) else {
             if Task.isCancelled { return }
@@ -547,6 +186,7 @@ struct SettingsView: View {
             guard !Task.isCancelled else { return }
             defaultScanPaths = paths
             defaultPathsLoaded = true
+            validatePaths()
         } catch {
             guard !Task.isCancelled else { return }
             defaultPathsLoaded = false
@@ -568,81 +208,29 @@ struct SettingsView: View {
         }.filter { !$0.value.isEmpty }
     }
 
-    private var hasCollectionEdits: Bool {
+    var hasCollectionEdits: Bool {
         guard collectionDraftInitialized, let settings = store.settings else { return false }
         return interval != settings.intervalSeconds || normalizedScanPaths(home: settings.homeDir) != settings.extraScanPaths
     }
 
-    private var pathCheck: CollectionPathCheck? {
+    var pathCheck: CollectionPathCheck? {
         guard let settings = store.settings, defaultPathsLoaded else { return nil }
         let draft = normalizedScanPaths(home: settings.homeDir)
         guard draft != settings.extraScanPaths else { return nil }
         return CollectionPathCheck(draft: draft, saved: settings.extraScanPaths, defaults: defaultScanPaths, home: settings.homeDir)
     }
-    private var dataSettings: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            ImportView(draft: importDraft)
-                .disabled(exportState.inProgress || pricingBusy
-                          || collectionStatus?.isPending == true || ledgerStatus?.isPending == true)
-            WorkspacePanel {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .top, spacing: 20) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(L("data.backups")).font(.callout.weight(.semibold))
-                            Text(L("data.backup_note")).font(.callout).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        Menu(L("data.backup_management")) {
-                            Button(L("data.backup"), action: backup)
-                            Button(L("data.restore"), action: chooseRestore)
-                        }
-                        .settingsActionForeground()
-                        .fixedSize()
-                        .disabled(busy)
-                    }
-                    if let ledgerStatus {
-                        operationFeedback(ledgerStatus)
-                            .transition(.opacity)
-                    }
-                }
-                .clipped()
-                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: ledgerStatus?.phase.stateKey ?? 0)
-            }
-            WorkspacePanel {
-                HStack(alignment: .top, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(L("data.location")).font(.callout.weight(.semibold))
-                        Text(store.dataDirectory.path).font(.callout).foregroundStyle(.secondary)
-                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer()
-                    Button(L("data.finder")) { NSWorkspace.shared.open(store.dataDirectory) }
-                        .settingsActionForeground()
-                }
-            }
-        }
-    }
-    private func operationFeedback(_ status: SettingsOperationStatus) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            switch status.phase {
-            case .pending:
-                ProgressView(status.message)
-                    .controlSize(.small)
-            case .succeeded:
-                Label(status.message, systemImage: "checkmark.circle")
-                    .foregroundStyle(.secondary)
-            case .failed(let detail):
-                WorkspaceErrorMessage(title: status.message, detail: detail) {
-                    Button(L("action.retry")) { retry(status.operation) }
-                        .settingsActionForeground().disabled(busy)
-                }
-            }
-        }
-        .font(.callout)
-    }
 
-    private func retry(_ operation: SettingsOperation) {
+    func validatePaths() {
+        clearSavedCollectionStatus()
+        validation?.cancel()
+        guard let check = pathCheck else { pathCheckResult = nil; return }
+        validation = Task { [weak self] in
+            let conflict = await check.duplicateClient()
+            guard !Task.isCancelled, self?.pathCheck == check else { return }
+            self?.pathCheckResult = (check, conflict)
+        }
+    }
+    func retry(_ operation: SettingsOperation) {
         switch operation {
         case .saveCollection: saveSettings()
         case .backup: backup()
@@ -650,20 +238,23 @@ struct SettingsView: View {
         }
     }
 
-    private func clearSavedCollectionStatus() {
+    func clearSavedCollectionStatus() {
         if collectionStatus?.isSucceeded == true { collectionStatus = nil }
     }
 
-    private func setOperationStatus(_ phase: SettingsOperationStatus.Phase, for operation: SettingsOperation) {
+    func setOperationStatus(_ phase: SettingsOperationStatus.Phase, for operation: SettingsOperation) {
         let status = SettingsOperationStatus(operation: operation, phase: phase)
         if operation == .saveCollection { collectionStatus = status }
         else { ledgerStatus = status }
         if !status.isPending, tab == operation.section, NSApp.isActive {
-            AccessibilityNotification.Announcement(status.message).post()
+            if let window {
+                NSAccessibility.post(element: window, notification: .announcementRequested,
+                                     userInfo: [.announcement: status.message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+            }
         }
     }
 
-    private func runOperation(_ operation: SettingsOperation, action: @escaping @MainActor () async throws -> Void) {
+    func runOperation(_ operation: SettingsOperation, action: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         setOperationStatus(.pending, for: operation)
         Task {
@@ -676,7 +267,7 @@ struct SettingsView: View {
         }
     }
 
-    private func refreshPricesAndPreview() {
+    func refreshPricesAndPreview() {
         guard !busy, priceReview == nil else { return }
         pricingBusy = true
         priceNotice = nil
@@ -707,7 +298,7 @@ struct SettingsView: View {
             } catch { priceFailure = (L("price.refresh_failed"), error.localizedDescription) }
         }
     }
-    private func applyReprice(_ p: RepricePreview) {
+    func applyReprice(_ p: RepricePreview) {
         guard !busy else { return }
         pricingBusy = true
         priceFailure = nil
@@ -725,92 +316,359 @@ struct SettingsView: View {
             }
         }
     }
-    private func saveSettings() {
+    func saveSettings() {
         guard hasCollectionEdits, var settings = store.settings else { return }
         settings.intervalSeconds = interval
         settings.extraScanPaths = normalizedScanPaths(home: settings.homeDir)
-        runOperation(.saveCollection) {
+        runOperation(.saveCollection) { [self] in
             _ = try await store.perform("updateSettings", payload: try .encode(settings))
             await store.loadManagement(.collection)
         }
     }
-    private func backup() {
+    func backup() {
         guard !busy, let file = FilePanels.save(name: "Tokenory-\(UsageStore.day(Date())).sqlite3") else { return }
-        runOperation(.backup) {
+        runOperation(.backup) { [self] in
             _ = try await store.perform("backup", payload: .object(["path": .string(file.path)]))
         }
     }
-    private func chooseRestore() {
+    func chooseRestore() {
         guard !busy else { return }
-        pendingRestore = FilePanels.open(types: [.data])
+        guard let backup = FilePanels.open(types: [.data]) else { return }
+        Pref.confirm(window, title: L("data.restore_confirm_title"), detail: LF("data.restore_confirm_message", backup.lastPathComponent),
+                     actions: [L("data.restore_confirm_action")]) { [weak self] _ in self?.restore(from: backup) }
     }
-    private func restore(from file: URL) {
-        runOperation(.restore) {
+    func restore(from file: URL) {
+        runOperation(.restore) { [self] in
             try await store.restore(from: file)
             importDraft = ImportDraft()
             priceReview = nil
             collectionDraftInitialized = false
             defaultPathsLoaded = false
+            pathCheckResult = nil
+            collectionStatus = nil
         }
     }
 }
 
-private struct AboutSettingsView: View {
-    @ObservedObject private var updates = UpdateChecker.shared
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        let frequencies = UpdateChecker.intervalHours.map { L("update.interval_\($0)") }
-        let pickerWidth = WorkspaceDropdownTrigger.fittingWidth(for: frequencies)
-        return VStack(alignment: .leading, spacing: 14) {
-            WorkspacePanel {
-                HStack(spacing: 14) {
-                    Image(nsImage: NSApp.applicationIconImage)
-                        .resizable().scaledToFit().frame(width: 56, height: 56)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Tokenory").font(.title2.weight(.semibold))
-                        Text(LF("update.current", updates.currentVersion)).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button(L("update.check")) { updates.check() }
-                        .settingsActionForeground().disabled(!updates.canCheckForUpdates)
+/// The window owns the width. Changes to the intrinsic size of a checkbox or
+/// a long model name must never resize the window while the user is working.
+private final class PrefScrollView: NSScrollView {
+    private var documentWidth: NSLayoutConstraint?
+
+    func install(_ document: NSView) {
+        document.translatesAutoresizingMaskIntoConstraints = false
+        documentView = document
+        let width = document.widthAnchor.constraint(equalToConstant: contentView.bounds.width)
+        documentWidth = width
+        NSLayoutConstraint.activate([
+            document.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            document.topAnchor.constraint(equalTo: contentView.topAnchor),
+            width
+        ])
+    }
+
+    override func tile() {
+        super.tile()
+        if let documentWidth, documentWidth.constant != contentView.bounds.width {
+            documentWidth.constant = contentView.bounds.width
+        }
+    }
+}
+
+@MainActor
+final class SettingsView: NSViewController {
+    private let prefs: PrefSession
+    private let scroll = PrefScrollView()
+    private let sidebar = NSView()
+    private var navigation: PrefNavigation?
+    private var entry: Task<Void, Never>?
+    private var updater: AnyCancellable?
+    private var page: NSView?
+    private var language = Localization.identifier
+
+    init(store: UsageStore) {
+        prefs = PrefSession(store: store)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        let root = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 880, height: 610))
+        root.blendingMode = .behindWindow
+        root.material = .windowBackground
+        view = root
+        let opaque = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let left = PrefSurface(WorkspaceStyle.sidebarTint.withAlphaComponent(opaque ? 1 : 0.68))
+        let right = PrefSurface(WorkspaceStyle.detailTint.withAlphaComponent(opaque ? 1 : 0.76))
+        for child in [left, right, sidebar, scroll] as [NSView] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(child)
+        }
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.install(PrefSurface(.clear))
+        NSLayoutConstraint.activate([
+            left.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            left.widthAnchor.constraint(equalToConstant: 212),
+            left.topAnchor.constraint(equalTo: root.topAnchor),
+            left.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            right.leadingAnchor.constraint(equalTo: left.trailingAnchor),
+            right.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            right.topAnchor.constraint(equalTo: root.topAnchor),
+            right.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            sidebar.leadingAnchor.constraint(equalTo: left.leadingAnchor),
+            sidebar.trailingAnchor.constraint(equalTo: left.trailingAnchor),
+            sidebar.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
+            sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: right.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: right.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: sidebar.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+        ])
+        setupNavigation()
+        NotificationCenter.default.addObserver(self, selector: #selector(active), name: NSApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(localize), name: .init("TokenoryLanguageChanged"), object: nil)
+    }
+
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        prefs.window = view.window
+        view.window?.title = L("settings.window")
+        show(prefs.tab, reload: true)
+    }
+
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        entry?.cancel()
+        updater = nil
+        page?.removeFromSuperview()
+        page = nil
+        prefs.window = nil
+    }
+
+    @objc private func active() {
+        if view.window?.isVisible == true, prefs.tab == .general { prefs.login.refresh() }
+    }
+
+    @objc private func localize() {
+        guard language != Localization.identifier else { return }
+        language = Localization.identifier
+        view.window?.title = L("settings.window")
+        setupNavigation()
+        if page != nil { renderPage() }
+    }
+
+    private func setupNavigation() {
+        sidebar.subviews.forEach { $0.removeFromSuperview() }
+        let nav = PrefNavigation(selected: prefs.tab) { [weak self] in self?.show($0) }
+        navigation = nav
+        let error = PrefRegion { [prefs] in prefs.sidebarWarning() }
+        for child in [nav, error] as [NSView] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            sidebar.addSubview(child)
+        }
+        NSLayoutConstraint.activate([
+            nav.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 12),
+            nav.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -12),
+            nav.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 12),
+            nav.heightAnchor.constraint(equalToConstant: CGFloat(SettingsSection.allCases.count * 40 - 4)),
+            error.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 16),
+            error.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -16),
+            error.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -16)
+        ])
+    }
+
+    func show(_ section: SettingsSection, reload: Bool = false) {
+        guard reload || prefs.tab != section || page == nil else { return }
+        entry?.cancel()
+        updater = nil
+        prefs.tab = section
+        navigation?.select(section)
+        if section == .general {
+            prefs.login.refresh()
+            updater = UpdateChecker.shared.objectWillChange.sink { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.page != nil, self.prefs.tab == .general else { return }
+                    self.renderPage()
                 }
-            }
-            WorkspacePanel {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Text(L("update.automatic"))
-                        Spacer()
-                        SettingsSwitch(label: L("update.automatic"), isOn: Binding(
-                            get: { updates.automaticallyChecksForUpdates },
-                            set: { updates.setAutomaticChecks($0) }
-                        ))
-                    }
-                    if updates.automaticallyChecksForUpdates {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Divider()
-                            HStack {
-                                Text(L("update.frequency"))
-                                Spacer()
-                                WorkspaceDropdown(
-                                    label: L("update.frequency"),
-                                    selection: Binding(get: { updates.checkIntervalHours }, set: { updates.setIntervalHours($0) }),
-                                    options: UpdateChecker.intervalHours, width: pickerWidth, title: { L("update.interval_\($0)") }
-                                )
-                            }
-                        }
-                        .transition(DashboardMotion.inlineRevealTransition(reduceMotion: reduceMotion))
-                    }
-                    if let error = updates.startupError {
-                        WorkspaceErrorMessage(title: error) {}
-                            .transition(.opacity)
-                    }
-                }
-                .clipped()
-                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: updates.automaticallyChecksForUpdates)
-                .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: updates.startupError != nil)
             }
         }
+        renderPage()
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        if !reload { Pref.reveal(scroll) }
+        entry = Task { [prefs] in
+            guard !Task.isCancelled else { return }
+            switch section {
+            case .general, .hud: break
+            case .prices: await prefs.store.loadManagement(.prices)
+            case .data: await prefs.store.loadManagement(.data)
+            case .collection:
+                prefs.sourceLoading = true
+                await prefs.loadCollectionPage()
+                if !Task.isCancelled { prefs.sourceLoading = false }
+            }
+        }
+    }
+
+    private func renderPage() {
+        guard let document = scroll.documentView else { return }
+        page?.removeFromSuperview()
+        let cards: [NSView]
+        switch prefs.tab {
+        case .general: cards = prefs.generalCards()
+        case .hud: cards = prefs.hudCards()
+        case .collection: cards = prefs.collectionCards()
+        case .prices: cards = prefs.priceCards()
+        case .data: cards = prefs.dataCards()
+        }
+        let content = Pref.column(cards)
+        content.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 24),
+            content.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -24),
+            content.topAnchor.constraint(equalTo: document.topAnchor, constant: 12),
+            content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -24)
+        ])
+        page = content
+    }
+}
+
+private final class PrefNavigation: NSView {
+    private let pill = PrefSurface(WorkspaceStyle.selection.withAlphaComponent(0.13), radius: 8)
+    private var selected: SettingsSection
+    private var labels: [NSTextField] = []
+    private let change: (SettingsSection) -> Void
+    override var isFlipped: Bool { true }
+
+    init(selected: SettingsSection, change: @escaping (SettingsSection) -> Void) {
+        self.selected = selected
+        self.change = change
+        super.init(frame: .zero)
+        addSubview(pill)
+        for (index, section) in SettingsSection.allCases.enumerated() {
+            let button = PrefButton("") { _ in change(section) }
+            button.identifier = .init("settings-" + section.rawValue)
+            button.hover = true
+            button.isBordered = false
+            button.setAccessibilityLabel(section.title)
+            let label = Pref.text(section.title)
+            labels.append(label)
+            Pref.pin(Pref.row([DesktopSymbol(section.icon, size: 18).sized(18, 18), label], gap: 10), in: button, x: 12)
+            button.frame = NSRect(x: 0, y: index * 40, width: 188, height: 36)
+            addSubview(button)
+        }
+        select(selected)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func select(_ section: SettingsSection) {
+        let animate = selected != section && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        selected = section
+        for (index, tab) in SettingsSection.allCases.enumerated() {
+            let label = labels[index]
+            let weight: NSFont.Weight = tab == section ? .semibold : .regular
+            let full = NSFont.systemFont(ofSize: 13, weight: weight)
+            let width = (tab.title as NSString).size(withAttributes: [.font: full]).width
+            label.font = width > 134 ? .systemFont(ofSize: 12, weight: weight) : full
+            label.textColor = tab == section ? WorkspaceStyle.selection : .labelColor
+            subviews[index + 1].setAccessibilitySelected(tab == section)
+            if tab == section {
+                let target = NSRect(x: 0, y: index * 40, width: 188, height: 36)
+                if animate {
+                    NSAnimationContext.runAnimationGroup {
+                        $0.duration = DashboardMotion.tabDuration
+                        pill.animator().frame = target
+                    }
+                } else { pill.frame = target }
+            }
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard let index = SettingsSection.allCases.firstIndex(of: selected),
+              event.keyCode == 125 || event.keyCode == 126 else { return super.keyDown(with: event) }
+        let next = min(SettingsSection.allCases.count - 1, max(0, index + (event.keyCode == 125 ? 1 : -1)))
+        change(SettingsSection.allCases[next])
+        window?.makeFirstResponder(subviews[next + 1])
+    }
+}
+
+extension PrefSession {
+    func sidebarWarning() -> NSView {
+        guard let error = WorkspaceWarning.global(store) else { return Pref.space() }
+        let button = ActionButton(error.title, action: {})
+        button.invoke = { [weak button] in
+            let details = WorkspaceWarning(title: error.title, detail: error.detail, action: error.action) { [weak button] in
+                button?.popup?.performClose(nil)
+                error.retry()
+            }
+            button?.present(WorkspaceWarningDetails([details]), edge: .maxY)
+        }
+        button.isBordered = false
+        button.image = UI.line(.alert)
+        button.toolTip = error.title
+        button.setAccessibilityIdentifier("workspace-warning")
+        button.alignment = .left
+        button.font = .systemFont(ofSize: 11, weight: .medium)
+        button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        button.imagePosition = .imageLeading
+        button.contentTintColor = WorkspaceStyle.warning
+        button.setAccessibilityLabel(error.title)
+        return button
+    }
+
+    func generalCards() -> [NSView] {
+        let updates = UpdateChecker.shared
+        let icon = NSImageView(image: NSApp.applicationIconImage)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 56).isActive = true
+        let version = Pref.text(LF("update.current", updates.currentVersion), color: .secondaryLabelColor)
+        version.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let about = Pref.row([
+            icon, Pref.column([Pref.text("Tokenory", size: 17, weight: .semibold), version], gap: 4),
+            Pref.space(), Pref.button(L("update.check"), enabled: updates.canCheckForUpdates, updates.check)
+        ], gap: 14)
+        var settings = [Pref.toggleRow("update.automatic", value: updates.automaticallyChecksForUpdates, change: updates.setAutomaticChecks)]
+        if updates.automaticallyChecksForUpdates {
+            let frequency = Pref.dropdown("update.frequency", updates.checkIntervalHours, UpdateChecker.intervalHours,
+                                          title: { L("update.interval_\($0)") }, change: updates.setIntervalHours)
+            settings += [Pref.divider(), Pref.row([Pref.text(L("update.frequency")), Pref.space(), frequency])]
+        }
+        if let error = updates.startupError { settings.append(Pref.warning(error)) }
+        return [PrefRegion { [self] in generalOptions() }, Pref.card([about]), Pref.card(settings)]
+    }
+
+    private func generalOptions() -> NSView {
+        let width = Pref.dropdownWidth(AppLanguage.allCases.map(\.title) + AppAppearance.allCases.map(\.title))
+        let current = AppAppearance(rawValue: UserDefaults.standard.string(forKey: AppAppearance.defaultsKey) ?? "") ?? .system
+        let appearance = Pref.dropdown("appearance.title", current, AppAppearance.allCases, width: width, title: { $0.title }) {
+            UserDefaults.standard.set($0.rawValue, forKey: AppAppearance.defaultsKey)
+            $0.apply()
+        }
+        let language = Pref.dropdown("language.title", Localization.language, AppLanguage.allCases, width: width, title: { $0.title }) {
+            UserDefaults.standard.set($0.rawValue, forKey: "appLanguage")
+            NotificationCenter.default.post(name: .init("TokenoryLanguageChanged"), object: nil)
+        }
+        var rows: [NSView] = [
+            Pref.row([Pref.text(L("appearance.title")), Pref.space(), appearance]), Pref.divider(),
+            Pref.row([Pref.text(L("language.title")), Pref.space(), language]), Pref.divider(),
+            Pref.row([Pref.text(L("currency.title")), Pref.space(), Pref.note(L("currency.usd"), size: 13)]), Pref.divider(),
+            Pref.toggleRow("settings.login", value: login.enabled) { [self] value in
+                do { try login.setEnabled(value) } catch { login.refresh(); store.fail(error) }
+            }
+        ]
+        if login.status == .requiresApproval {
+            rows.append(Pref.row([Pref.note(login.statusText), Pref.space(), Pref.button(L("settings.open_login")) {
+                SMAppService.openSystemSettingsLoginItems()
+            }]))
+        }
+        return Pref.card(rows, gap: 16)
     }
 }

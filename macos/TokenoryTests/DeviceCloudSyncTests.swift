@@ -1,8 +1,7 @@
 // [INPUT]: Isolated device preferences, additive snapshot fields and a CloudKit-shaped atomic storage fake.
-// [OUTPUT]: Device sync lifecycle, per-device reports and catalogs, and dashboard layout and visibility behavior.
+// [OUTPUT]: Device sync lifecycle, per-device reports and catalogs, dashboard layout and query demand during transitions.
 import AppKit
 import Foundation
-import SwiftUI
 import XCTest
 @testable import Tokenory
 
@@ -123,9 +122,10 @@ final class DeviceCloudSyncTests: XCTestCase {
     func testOverviewPlaceholderKeepsSummaryCardHeightAcrossWidthAndDateRanges() {
         let store = UsageStore(directory: FileManager.default.temporaryDirectory)
         let device = snapshot(tokens: 1200)
-        func height<V: View>(_ view: V, width: CGFloat) -> CGFloat {
-            NSHostingView(rootView: view.environment(store).frame(width: width - 44)
-                .fixedSize(horizontal: false, vertical: true)).fittingSize.height
+        func height(_ view: OverviewSummaryCard, width: CGFloat) -> CGFloat {
+            XCTAssertEqual(view.frame.width, width - 44, accuracy: 1)
+            XCTAssertGreaterThan(view.frame.height, 0)
+            return view.fittingSize.height
         }
         for filter in [UsageFilter(from: "2026-11-23", to: "2026-11-23"),
                        UsageFilter(from: "2026-11-17", to: "2026-11-23")] {
@@ -133,8 +133,8 @@ final class DeviceCloudSyncTests: XCTestCase {
             for width: CGFloat in [610, 659, 660, 920] {
                 let live = OverviewSummaryCard(overview: report, localAtSync: report, remoteReports: [:], scope: .local,
                                                timeZone: Localization.reportingCalendar.timeZone, reportFilter: filter,
-                                               range: nil, availableWidth: width, openDatePicker: {})
-                XCTAssertEqual(height(OverviewSummaryCard.placeholder(for: filter, availableWidth: width), width: width),
+                                               range: nil, availableWidth: width, openDatePicker: {}, store: store)
+                XCTAssertEqual(height(OverviewSummaryCard.placeholder(for: filter, availableWidth: width, store: store), width: width),
                                height(live, width: width), accuracy: 1, "Viewport width \(width), filter \(filter)")
             }
         }
@@ -158,16 +158,16 @@ final class DeviceCloudSyncTests: XCTestCase {
         await cloud.select(selection, from: "2026-01-01", to: "2026-11-23")
         XCTAssertEqual(store.combinedOverview?.summary.tokens, 140)
 
-        func stripY(width: CGFloat, scheme: ColorScheme, localOnly: Bool) async throws -> CGFloat {
+        func stripY(width: CGFloat, scheme: NSAppearance.Name, localOnly: Bool) async throws -> CGFloat {
             let size = CGSize(width: width, height: 500)
             let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
                                   styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             defer { window.close() }
-            let view = OverviewView(report: report, scope: localOnly ? .local : .all, isActive: true, openDatePicker: {})
-                .environment(store)
-                .environment(\.colorScheme, scheme)
-            window.contentViewController = NSHostingController(rootView: view)
+            let view = OverviewView(store: store, openDatePicker: {})
+            window.appearance = NSAppearance(named: scheme)
+            window.contentView = view
+            view.update(report: report, scope: localOnly ? .local : .all, isActive: true)
             window.setContentSize(size)
             window.orderBack(nil)
             let content = try XCTUnwrap(window.contentView)
@@ -207,7 +207,7 @@ final class DeviceCloudSyncTests: XCTestCase {
             defaults.removeVolatileDomain(forName: domain)
             defaults.setVolatileDomain(arguments, forName: domain)
             XCTAssertEqual(Localization.language, language)
-            for scheme: ColorScheme in [.light, .dark] {
+            for scheme: NSAppearance.Name in [.aqua, .darkAqua] {
                 for width: CGFloat in [620, 920] {
                     let combinedY = try await stripY(width: width, scheme: scheme, localOnly: false)
                     let localY = try await stripY(width: width, scheme: scheme, localOnly: true)
@@ -418,6 +418,34 @@ final class DeviceCloudSyncTests: XCTestCase {
         XCTAssertEqual(store.resolvedScope(miniScope), .all)
     }
 
+    func testOverviewPausesUntilAReplacementReportIsAvailable() async throws {
+        let suite = "Tokenory.WaitingOverview.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appending(path: suite)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let store = UsageStore(directory: directory)
+        let filter = UsageFilter(from: "2026-11-23", to: "2026-11-23")
+        let report = DeviceUsageSnapshot.overview(devices: ["local": snapshot(tokens: 40)], filter: filter)
+        store.filter = filter
+        store.reportFilter = filter
+        store.report = report
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 820, height: 560),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let dashboard = DashboardView(store: store, defaults: defaults)
+        window.contentView = dashboard
+        let overview = try XCTUnwrap(dashboard.subviews.flatMap(\.subviews).compactMap { $0 as? OverviewView }.first)
+        XCTAssertTrue(overview.isActive)
+        store.report = nil
+        try await waitForStore { overview.isHidden && !overview.isActive }
+        store.report = report
+        try await waitForStore { !overview.isHidden && overview.isActive }
+    }
+
     func testHiddenDashboardDefersRemoteDateSelectionUntilShown() async throws {
         let transport = FakeDeviceCloud(), (local, peer) = devices(transport)
         try await local.enable()
@@ -442,7 +470,7 @@ final class DeviceCloudSyncTests: XCTestCase {
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        window.contentViewController = NSHostingController(rootView: DashboardView().environment(store).defaultAppStorage(defaults))
+        window.contentView = DashboardView(store: store, defaults: defaults)
         window.orderBack(nil)
         try await waitForStore { cloud.remote(for: first)[peer.deviceID] != nil }
 

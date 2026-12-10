@@ -2,7 +2,7 @@
 // [OUTPUT]: 提供 Brand、BrandIcon 和 BrandLabel。
 // [POS]: 每个图标共用一次品牌匹配结果来绘制图像和底色。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-import SwiftUI
+import AppKit
 
 enum BrandKind { case tool, provider, model }
 
@@ -24,7 +24,11 @@ enum Brand {
     static let toolSymbols = ["kilo": "k.square", "reasonix": "r.square", "paseo": "p.square", "orca": "o.square"]
     static let originalSlugs: Set<String> = ["codebuff", "crush", "droid", "fx", "jcode", "mux", "warp", "zed"]
     static let providerOriginalSlugs = Set(ProviderBrand.all.values.filter(\.original).map(\.icon))
-    private static let providerAliases = ["anthropic": "claude", "google": "gemini", "moonshot": "kimi", "zhipu": "zai", "github": "githubcopilot", "xiaomi": "xiaomimimo", "meta": "meta", "amazon": "aws", "microsoft": "microsoft", "apple": "apple", "devin": "devin", "cognition": "devin"]
+    private static let providerAliases = [
+        "anthropic": "claude", "google": "gemini", "moonshot": "kimi", "zhipu": "zai", "github": "githubcopilot",
+        "xiaomi": "xiaomimimo", "meta": "meta", "amazon": "aws", "microsoft": "microsoft", "apple": "apple", "devin": "devin",
+        "cognition": "devin",
+    ]
     private static let modelRules: [([String], String)] = [
         (["composer", "cursor"], "cursor"),
         (["claude", "anthropic", "fable", "mythos", "sonnet", "opus", "haiku"], "claude"),
@@ -63,41 +67,42 @@ enum Brand {
         return modelRules.first { needles, _ in needles.contains { id.contains($0) } }?.1
     }
 
-    static func image(_ name: String, kind: BrandKind, slug: String?) -> Image {
-        if let slug {
-            return Image("Brand-" + slug)
-                .renderingMode(originalSlugs.contains(slug) || providerOriginalSlugs.contains(slug) ? .original : .template)
+    @MainActor static func image(_ name: String, kind: BrandKind, slug: String? = nil) -> NSImage {
+        if let id = slug ?? self.slug(name, kind: kind) {
+            return NativeImage.asset(
+                "Brand-" + id, size: 14, template: !originalSlugs.contains(id) && !providerOriginalSlugs.contains(id))
         }
-        if kind == .tool, let symbol = toolSymbols[name.lowercased()] { return Image(systemName: symbol) }
-        return Image(systemName: kind == .tool ? "app.dashed" : kind == .provider ? "building.2" : "cube")
+        let fallback =
+            kind == .tool ? (toolSymbols[name.lowercased()] ?? "app.dashed") : kind == .provider ? "building.2" : "cube"
+        return NSImage(systemSymbolName: fallback, accessibilityDescription: nil) ?? NSImage()
     }
 }
 
-struct BrandIcon: View {
-    let name: String
-    let kind: BrandKind
-    var size: CGFloat = 14
-    var body: some View {
+@MainActor enum NativeImage {
+    static func asset(_ name: String, size: CGFloat, template: Bool) -> NSImage {
+        guard let icon = NSImage(named: name)?.copy() as? NSImage else { return NSImage() }
+        icon.size = .init(width: size, height: size)
+        icon.isTemplate = template
+        return icon
+    }
+}
+
+final class BrandIcon: NSImageView {
+    private let side: CGFloat
+    override var intrinsicContentSize: NSSize { NSSize(width: side, height: side) }
+    init(name: String, kind: BrandKind, size: CGFloat = 14) {
+        side = size
+        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
         let slug = Brand.slug(name, kind: kind)
-        Brand.image(name, kind: kind, slug: slug).resizable().scaledToFit()
-            .frame(width: size, height: size)
-            .background {
-                if let slug, Brand.providerOriginalSlugs.contains(slug) {
-                    RoundedRectangle(cornerRadius: 2).fill(.white)
-                }
-            }.accessibilityHidden(true)
-    }
-}
-
-struct BrandLabel: View {
-    let name: String
-    let kind: BrandKind
-    var title: String? = nil
-    var size: CGFloat = 14
-    var body: some View {
-        HStack(spacing: 6) {
-            BrandIcon(name: name, kind: kind, size: size)
-            Text(title ?? name)
+        image = Brand.image(name, kind: kind, slug: slug)
+        imageScaling = .scaleProportionallyUpOrDown
+        if let slug, Brand.providerOriginalSlugs.contains(slug) {
+            wantsLayer = true
+            layer?.cornerRadius = 2
+            layer?.backgroundColor = NSColor.white.cgColor
         }
+        setAccessibilityElement(false)
     }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 }

@@ -1,0 +1,124 @@
+// [INPUT]: Synthetic records and a worker that can pause a price snapshot request.
+// [OUTPUT]: Checks same-record refresh, stale snapshot handling and exact totals in narrow windows.
+// [POS]: Native presentation regressions for the Records workspace.
+import AppKit
+import XCTest
+@testable import Tokenory
+
+@MainActor
+final class RecordRefreshAndTotalsTests: XCTestCase {
+    private func record(cost: Double, basis: String, snapshot: String?) -> UsageDetail {
+        UsageDetail(source: "fixture", batchId: "batch", key: "record", client: "codex", provider: "openai",
+                    model: "gpt-5-codex", date: "2026-01-02", timezone: nil, sessionId: nil, timestampMs: nil,
+                    tokens: .init(input: 20, output: 80, cacheRead: 0, cacheWrite: 0, reasoning: 0), requests: 1,
+                    sourceCostUsd: nil, estimatedCostUsd: cost, costBasis: basis, priceSnapshotId: snapshot,
+                    metadata: .null)
+    }
+    private func report(_ record: UsageDetail, revision: Int64, tokens: Int64 = 100) -> UsageReport {
+        let summary = UsageSummary(
+            tokens: tokens, tokenBreakdown: .init(input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),
+            knownEstimatedCostUsd: record.estimatedCostUsd, unpricedTokens: 0, costStatus: "complete",
+            recordCount: 1, activeDays: 1, partialDays: nil, requests: 1)
+        return UsageReport(revision: revision, summary: summary, daily: [], clients: [], providers: [],
+                           models: [], details: [record], hourly: nil)
+    }
+    private func descendants(_ view: NSView) -> [NSView] {
+        [view] + view.subviews.flatMap { descendants($0) }
+    }
+    private func waitFor(_ predicate: () -> Bool) async throws -> Bool {
+        for _ in 0..<100 {
+            if predicate() { return true }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return predicate()
+    }
+
+    func testSameRecordRefreshKeepsInspectorAndIgnoresTheOldSnapshot() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = root.appending(path: "worker.py")
+        try #"""
+        #!/usr/bin/python3
+        import json, pathlib, sys, time
+
+        root = pathlib.Path(sys.argv[2])
+        for line in sys.stdin:
+            request = json.loads(line)
+            snapshot = request["payload"]["id"]
+            with (root / "requests").open("a") as log:
+                print(snapshot, file=log)
+            if snapshot == "old":
+                (root / "waiting").touch()
+                while not (root / "release").exists():
+                    time.sleep(.01)
+            print(json.dumps(dict(version=1, id=request["id"], result={"snapshot": snapshot})), flush=True)
+        """#.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        let engine = EngineClient(helper: helper, directory: root)
+        let store = UsageStore(engine: engine, directory: root)
+        try await engine.start()
+        defer {
+            try? Data().write(to: root.appending(path: "release"))
+            Task { await engine.stop() }
+        }
+        let original = record(cost: 1.68, basis: "Original rate", snapshot: "old")
+        let workspace = RecordWorkspace(store: store, report: report(original, revision: 1), openDatePicker: {})
+        workspace.frame = .init(x: 0, y: 0, width: 1000, height: 520)
+        workspace.select(original)
+        let inspector = try XCTUnwrap(workspace.subviews.last)
+        let actions = descendants(inspector).compactMap { $0 as? ActionButton }
+        try XCTUnwrap(actions.first { $0.title == L("cost.calculation") }).invoke()
+        try XCTUnwrap(actions.first { $0.title == L("price.snapshot") }).invoke()
+        let waiting = try await waitFor {
+            FileManager.default.fileExists(atPath: root.appending(path: "waiting").path)
+        }
+        XCTAssertTrue(waiting)
+
+        let replacement = record(cost: 4.25, basis: "Updated rate", snapshot: "new")
+        workspace.update(report: report(replacement, revision: 2), active: true)
+        XCTAssertTrue(workspace.subviews.last === inspector)
+        let fields = descendants(inspector).compactMap { $0 as? NSTextField }
+        XCTAssertTrue(fields.contains { $0.stringValue == usd(4.25) })
+        XCTAssertFalse(fields.contains { $0.stringValue == usd(1.68) })
+        XCTAssertTrue(fields.contains { $0.stringValue == "Updated rate" && !$0.isHidden })
+
+        let output = try XCTUnwrap(descendants(inspector).compactMap { $0 as? NSTextView }.first)
+        try Data().write(to: root.appending(path: "release"))
+        let loaded = try await waitFor { output.string.contains("\"snapshot\" : \"new\"") }
+        XCTAssertTrue(loaded, output.string)
+
+        workspace.update(report: report(replacement, revision: 3), active: true)
+        XCTAssertTrue(descendants(inspector).contains { $0 === output })
+        XCTAssertTrue(output.string.contains("\"new\""))
+        await engine.stop()
+        let requests = try String(contentsOf: root.appending(path: "requests"), encoding: .utf8)
+        XCTAssertEqual(requests.split(separator: "\n"), ["old", "new"])
+    }
+
+    func testNarrowTableFitsPreciseTokenAndCostTotals() throws {
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let total: Int64 = 2_390_000_000
+        let cost = 1_123_567.89
+        let data = report(record(cost: cost, basis: "", snapshot: nil), revision: 1, tokens: total)
+        let list = RecordsView(store: store, report: data, isActive: false, selectedID: nil, compactColumns: false,
+                               openDetail: { _ in }, openDatePicker: {})
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 516, height: 430),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = list
+        for width: CGFloat in [516, 565, 940] {
+            window.setContentSize(.init(width: width, height: 430))
+            list.layoutSubtreeIfNeeded()
+            let readings = descendants(list).compactMap { $0 as? DashboardRollingValue }
+            let tokens = try XCTUnwrap(readings.first { $0.accessibilityValue() as? String == total.formatted(.number.locale(Localization.locale)) })
+            let price = try XCTUnwrap(readings.first { $0.accessibilityValue() as? String == usd(cost) })
+            XCTAssertGreaterThanOrEqual(tokens.frame.width, tokens.intrinsicContentSize.width)
+            XCTAssertGreaterThanOrEqual(price.frame.width, price.intrinsicContentSize.width)
+            XCTAssertEqual(tokens.font.pointSize, 12)
+            XCTAssertLessThanOrEqual(tokens.frame.maxX, price.frame.minX)
+            XCTAssertLessThanOrEqual(price.convert(price.bounds, to: list).maxX, width - 10)
+        }
+    }
+}

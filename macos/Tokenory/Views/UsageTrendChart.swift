@@ -3,9 +3,6 @@
 // [POS]: Upper overview chart; the placeholder shares its header, units and plot height.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
-import SwiftUI
-import Charts
-
 @MainActor
 struct ChartInspection<Mark: Equatable & Sendable> {
     let hover = HoverDwell<Mark>()
@@ -24,119 +21,46 @@ struct ChartInspection<Mark: Equatable & Sendable> {
     mutating func clear() { pin(nil) }
 }
 
-struct UsageTrendChart: View {
-    let report: UsageReport
-    private let sources: [DeviceBuckets]
-    private let trend: UsageTrend
-    private let readoutWidth: CGFloat
-    private let reservesPendingLine: Bool
-    private let scope: OverviewDeviceScope
-    private let timeZone: TimeZone
-    let filter: UsageFilter
-    let animateRangeChanges: Bool
-    let openDatePicker: () -> Void
-    @State private var inspection = ChartInspection<Date>()
-    @State private var tooltipPointer = TooltipPointer()
-    @State private var transition = DashboardPlotTransition()
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.redactionReasons) private var redaction
-    private static let plotHeight: CGFloat = 210
-    private var range: DashboardDateSpan { DashboardDateSpan(from: filter.from, to: filter.to) }
-    private var canAnimateRange: Bool { animateRangeChanges && !reduceMotion }
-    private var costColor: Color { WorkspaceStyle.costColor(scheme) }
-    private var tokenColor: Color {
-        if case .remote = scope { return WorkspaceStyle.otherDevices(scheme) }
-        return WorkspaceStyle.localUsage
+private extension UsageTrend {
+    func point(containing date: Date) -> UsageTrendPoint? {
+        guard let index = index(containing: date) else { return nil }
+        return points[index]
     }
-    private var calendar: Calendar {
-        var calendar = Localization.reportingCalendar
-        calendar.timeZone = timeZone
-        return calendar
-    }
-    private var axisDateFormat: Date.FormatStyle {
-        Date.FormatStyle(locale: Localization.locale, calendar: calendar, timeZone: timeZone).month(.abbreviated).day()
-    }
-
-    init(report: UsageReport, localReport: UsageReport, remoteReports: [String: UsageReport],
-         scope: OverviewDeviceScope, timeZone: TimeZone, localName: String, deviceName: (String) -> String, filter: UsageFilter,
-         animateRangeChanges: Bool, openDatePicker: @escaping () -> Void) {
-        self.report = report
-        self.filter = filter
-        self.animateRangeChanges = animateRangeChanges
-        self.openDatePicker = openDatePicker
-        self.scope = scope
-        self.timeZone = timeZone
-        trend = UsageTrend(report: report, filter: filter, timeZone: timeZone)
-        sources = Self.deviceBuckets(localReport: localReport, localName: localName, remoteReports: remoteReports,
-                                     deviceName: deviceName, hourly: report.hourly != nil, timeZone: timeZone)
-        reservesPendingLine = trend.points.contains { ($0.summary?.unpricedTokens ?? 0) > 0 }
-        readoutWidth = CursorTooltipLayout.summaryWidth(names: sources.isEmpty ? [] : [L("cloud.overview.total")] + sources.map(\.name),
-            tokens: trend.points.compactMap(\.tokens).max() ?? 0, cost: trend.points.compactMap(\.cost).max(), partial: reservesPendingLine)
-    }
-
-    var body: some View {
-        let hourly = report.hourly != nil
-        let hasHourlyData = report.hourly?.buckets.isEmpty != true
-        let presence = DashboardPlotPresence(range: range, hasData: report.summary.recordCount > 0 && hasHourlyData)
-        let unallocatedTokens = report.hourly?.unallocated.tokens ?? 0
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(L(hourly ? "usage.hourly" : "usage.trend")).font(.headline).foregroundStyle(WorkspaceStyle.text)
-                    .accessibilityAddTraits(.isHeader)
-                if unallocatedTokens > 0 {
-                    Text(LF("usage.hourly_unallocated", compactTokens(unallocatedTokens)))
-                        .font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                if !sources.isEmpty { OverviewDeviceLegend() } else {
-                    HStack(spacing: 6) {
-                        RoundedRectangle(cornerRadius: 2).fill(tokenColor)
-                            .frame(width: OverviewDeviceLegend.swatchWidth, height: 12)
-                        Text("Tokens")
-                    }
-                }
-                HStack(spacing: 6) {
-                    Capsule().fill(costColor).frame(width: OverviewDeviceLegend.swatchWidth, height: 2)
-                    Text(L(report.summary.costStatus == "partial" ? "cost.known" : "cost.estimate"))
-                }.padding(.leading, 10)
-            }.font(.caption)
-            HStack {
-                Text("Tokens").foregroundStyle(WorkspaceStyle.subtext)
-                Spacer()
-                Text("USD").foregroundStyle(WorkspaceStyle.subtext)
-            }.font(.caption2).monospacedDigit()
-            if redaction.contains(.placeholder) {
-                RoundedRectangle(cornerRadius: 5).fill(.quaternary).frame(height: Self.plotHeight)
-            } else if hasHourlyData {
-                let selected = inspection.selection.flatMap { trend.point(containing: $0) }
-                plot(trend, sources: sources, selected: selected, presence: presence).frame(height: Self.plotHeight)
-                if let selected, inspection.pinned == selected.id {
-                    PinnedChartReadout(clear: {
-                        DashboardMotion.withAnimation(DashboardMotion.disclosure, reduceMotion: reduceMotion) {
-                            inspection.clear()
-                        }
-                    }) {
-                        readout(selected, hourly: trend.hourly, sources: sources)
-                    }
-                    .transition(.opacity)
-                }
-            } else {
-                ZStack {
-                    plot(trend, sources: sources, selected: nil, presence: presence).allowsHitTesting(false)
-                    if report.summary.recordCount > 0 {
-                        Text(L("usage.no_hourly")).font(.callout).foregroundStyle(WorkspaceStyle.subtext)
-                    }
-                }
-                .frame(height: Self.plotHeight)
-            }
+    func index(containing date: Date) -> Int? {
+        // Daily data can skip inactive days. Locate the last bucket that has already begun.
+        var low = 0, high = points.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if points[mid].start <= date { low = mid + 1 } else { high = mid }
         }
-        .onChange(of: presence, initial: true) { _, next in transition.commit(next) }
-        .onChange(of: filter) { _, _ in inspection.clear() }
-        .onChange(of: scope) { _, _ in inspection.clear() }
-        .onChange(of: timeZone) { _, _ in inspection.clear() }
+        guard low > 0 else { return nil }
+        let point = points[low - 1]
+        return !point.isFuture && date < point.start.addingTimeInterval(point.duration) ? low - 1 : nil
     }
+}
+
+
+final class UsageTrendChart: OVTrackingView {
+    let trend: UsageTrend
+    private let sources: [DeviceBuckets]
+    private let timeZone: TimeZone
+    private let filter: UsageFilter
+    private let partial: Bool
+    private let readoutWidth: CGFloat
+    private let marks: DashboardChartMarks.PlotView
+    private let plot: CGRect
+    private let tokenColor: NSColor
+    private let active: Bool
+    private var selected: Date?
+    private var pinned: Date?
+    private weak var details: OVBox?
+    var pin: ((Date?) -> Void)?
+    private var calendar: Calendar {
+        var value = Localization.reportingCalendar
+        value.timeZone = timeZone
+        return value
+    }
+    override var acceptsFirstResponder: Bool { true }
 
     private struct DeviceBuckets {
         let id: String
@@ -160,169 +84,6 @@ struct UsageTrendChart: View {
             }
     }
 
-    private func plot(_ trend: UsageTrend, sources: [DeviceBuckets], selected: UsageTrendPoint?, presence: DashboardPlotPresence) -> some View {
-        let ticks = trend.axisPoints
-        return Chart {
-            // Swift Charts owns the scales and axes; the plot layer owns only the marks.
-            RuleMark(y: .value("Tokens", 0.0)).foregroundStyle(.clear).accessibilityHidden(true)
-        }
-        .chartXScale(domain: trend.domain)
-        .chartYScale(domain: 0...1)
-        .chartXAxis {
-            // The automatic date-axis preset leads with the label after each tick.
-            AxisMarks(preset: .aligned, position: .bottom, values: ticks.map(\.center)) { value in
-                AxisValueLabel(centered: false, collisionResolution: .greedy) {
-                    if let point = ticks.first(where: { $0.center == value.as(Date.self) }) {
-                        Text(trend.hourly ? hour(point.start) : point.start.formatted(axisDateFormat))
-                            .font(.system(size: 10)).monospacedDigit()
-                    }
-                }
-            }
-        }
-        .chartYAxis {
-            AxisMarks(position: .leading, values: [0.0, 0.25, 0.5, 0.75, 1]) { value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 4])).foregroundStyle(.secondary.opacity(0.2))
-                AxisValueLabel {
-                    if let fraction = value.as(Double.self) {
-                        Text(compactTokens(Int64((fraction * trend.tokenMaximum).rounded())))
-                            .font(.system(size: 10)).monospacedDigit().foregroundStyle(WorkspaceStyle.subtext)
-                            .frame(minWidth: 44, alignment: .trailing)
-                    }
-                }
-            }
-            AxisMarks(position: .trailing, values: [0.0, 0.25, 0.5, 0.75, 1]) { value in
-                AxisValueLabel {
-                    if let fraction = value.as(Double.self) {
-                        Text(!trend.hasPricedUsage ? "—" : usd(fraction * trend.costMaximum))
-                            .font(.system(size: 10)).monospacedDigit().foregroundStyle(WorkspaceStyle.subtext)
-                            .frame(minWidth: 48, alignment: .trailing)
-                    }
-                }
-            }
-        }
-        .chartOverlay { proxy in
-            GeometryReader { geometry in
-                if let plot = proxy.plotFrame {
-                    let frame = geometry[plot]
-                    ZStack(alignment: .topLeading) {
-                        chartMarks(trend, sources: sources, proxy: proxy, size: frame.size, presence: presence, selectedDate: selected?.id)
-                            .frame(width: frame.width, height: frame.height)
-                            .offset(x: frame.minX, y: frame.minY)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                        let mark = selected.flatMap { point in
-                            proxy.position(forX: point.center).map {
-                                let mid = frame.minX + $0
-                                let left = frame.minX + (proxy.position(forX: point.start.addingTimeInterval(point.duration * 0.16)) ?? $0)
-                                return CGRect(x: left, y: frame.minY, width: max(1, (mid - left) * 2), height: frame.height)
-                            }
-                        }
-                        Rectangle().fill(.clear).contentShape(Rectangle())
-                            .onContinuousHover { phase in
-                                switch phase {
-                                case .active(let location):
-                                    let next = bucket(at: location, frame: frame, proxy: proxy, trend: trend)
-                                    inspection.hover.update(inspection.pinned == nil ? next : nil)
-                                    tooltipPointer.move(to: location, reposition: inspection.hover.readoutTarget != nil)
-                                case .ended: inspection.hover.update(nil)
-                                }
-                            }
-                            .onDisappear { inspection.hover.update(nil) }
-                            .onTapGesture { location in
-                                DashboardMotion.withAnimation(DashboardMotion.disclosure, reduceMotion: reduceMotion) {
-                                    inspection.togglePin(bucket(at: location, frame: frame, proxy: proxy, trend: trend))
-                                }
-                            }
-                            .selectedTooltip(avoiding: inspection.hover.readoutTarget != nil ? mark : nil, pointer: tooltipPointer) {
-                                if let selected {
-                                    readout(selected, hourly: trend.hourly, sources: sources)
-                                }
-                            }
-                        if let selected, let x = proxy.position(forX: selected.center) {
-                            ChartHoverRule(x: frame.minX + x, plot: frame, opacity: inspection.pinned == nil ? 0.5 : 0.95)
-                        }
-                    }
-                }
-            }
-        }
-        .focusable()
-        .onKeyPress(.leftArrow) { moveSelection(-1, trend: trend); return .handled }
-        .onKeyPress(.rightArrow) { moveSelection(1, trend: trend); return .handled }
-        .onKeyPress(.escape) {
-            guard inspection.selection != nil else {
-                inspection.hover.update(nil)
-                return .ignored
-            }
-            DashboardMotion.withAnimation(DashboardMotion.disclosure, reduceMotion: reduceMotion) {
-                inspection.clear()
-            }
-            return .handled
-        }
-        .accessibilityRepresentation {
-            VStack {
-                ForEach(trend.points.filter { !$0.isFuture }) { point in
-                    readout(point, hourly: trend.hourly, sources: sources)
-                        .accessibilityElement(children: .combine)
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(L("usage.combined_chart"))
-        }
-    }
-
-    private func chartMarks(_ trend: UsageTrend, sources: [DeviceBuckets], proxy: ChartProxy, size: CGSize,
-                            presence: DashboardPlotPresence, selectedDate: Date?) -> some View {
-        let baseline = proxy.position(forY: 0.0) ?? size.height
-        var series: [[CGPoint]] = []
-        var dots: [DashboardChartMarks.Dot] = []
-        var lastSegment: Int?
-        var bars: [DashboardChartMarks.Bar] = []
-        for point in trend.points {
-            let left = proxy.position(forX: point.start.addingTimeInterval(point.duration * 0.16)) ?? 0
-            let right = proxy.position(forX: point.start.addingTimeInterval(point.duration * 0.84)) ?? left
-            let top = proxy.position(forY: Double(point.tokens ?? 0) / trend.tokenMaximum) ?? baseline
-            if trend.hasPricedUsage, let cost = point.cost,
-               let x = proxy.position(forX: point.center), let y = proxy.position(forY: cost / trend.costMaximum) {
-                if lastSegment != point.costSegment {
-                    series.append([])
-                    lastSegment = point.costSegment
-                }
-                let center = CGPoint(x: x, y: y)
-                series[series.count - 1].append(center)
-                if trend.hourly || trend.points.count <= 7 || selectedDate == point.id {
-                    dots.append(.init(center: center, diameter: 4.5))
-                }
-            }
-            let highlighted = selectedDate == nil || point.id == selectedDate
-            let width = max(0, right - left)
-            let remote = point.isFuture ? 0 : sources.dropFirst().reduce(Int64(0)) { $0 + ($1.values[point.start]?.tokens ?? 0) }
-            let local = max(0, (point.tokens ?? 0) - remote)
-            let split = proxy.position(forY: Double(local) / trend.tokenMaximum) ?? baseline
-            bars.append(.init(frame: CGRect(x: left, y: split, width: width, height: max(0, baseline - split)), emphasized: highlighted))
-            if !sources.isEmpty {
-                bars.append(.init(frame: CGRect(x: left, y: top, width: width, height: max(0, split - top)), emphasized: highlighted, otherDevice: true))
-            }
-        }
-        return DashboardChartMarks(bars: bars, series: series, dots: dots, frameSize: size,
-                                   range: range, animateRangeChanges: canAnimateRange,
-                                   takeEntrance: { [transition] in transition.takeEntrance(presence) },
-                                   barColor: NSColor(tokenColor), lineColor: NSColor(costColor),
-                                   otherDeviceColor: NSColor(WorkspaceStyle.otherDevices(scheme)))
-    }
-
-    private func bucket(at location: CGPoint, frame: CGRect, proxy: ChartProxy, trend: UsageTrend) -> Date? {
-        guard frame.contains(location), let date: Date = proxy.value(atX: location.x - frame.minX) else { return nil }
-        return trend.point(containing: date)?.id
-    }
-
-    private func moveSelection(_ delta: Int, trend: UsageTrend) {
-        let points = trend.points.filter { !$0.isFuture }
-        guard !points.isEmpty else { return }
-        let current = points.firstIndex { $0.id == inspection.selection } ?? (delta > 0 ? -1 : points.count)
-        DashboardMotion.withAnimation(DashboardMotion.disclosure, reduceMotion: reduceMotion) {
-            inspection.pin(points[min(max(current + delta, 0), points.count - 1)].id)
-        }
-    }
     private func hour(_ date: Date) -> String {
         Date.VerbatimFormatStyle(format: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)",
                                  locale: Locale(identifier: "en_US_POSIX"), timeZone: timeZone, calendar: calendar).format(date)
@@ -332,89 +93,246 @@ struct UsageTrendChart: View {
         return point.start.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: Localization.locale,
                                                       calendar: calendar, timeZone: calendar.timeZone))
     }
-    private func readout(_ point: UsageTrendPoint, hourly: Bool, sources: [DeviceBuckets]) -> some View {
+    init(width: CGFloat, report: UsageReport, local: UsageReport, remote: [String: UsageReport],
+         scope: OverviewDeviceScope, timeZone: TimeZone, filter: UsageFilter, store: UsageStore,
+         marks: DashboardChartMarks.PlotView, transition: DashboardPlotTransition, pinned: Date?, animate: Bool) {
+        self.marks = marks
+        self.filter = filter
+        self.timeZone = timeZone
+        trend = UsageTrend(report: report, filter: filter, timeZone: timeZone)
+        sources = Self.deviceBuckets(localReport: local, localName: store.localDeviceName, remoteReports: remote,
+                                     deviceName: store.deviceName, hourly: trend.hourly, timeZone: timeZone)
+        partial = trend.points.contains { ($0.summary?.unpricedTokens ?? 0) > 0 }
+        readoutWidth = CursorTooltipLayout.summaryWidth(names: sources.isEmpty ? [] : [L("cloud.overview.total")] + sources.map(\.name),
+            tokens: trend.points.compactMap(\.tokens).max() ?? 0, cost: trend.points.compactMap(\.cost).max(), partial: partial)
+        if case .remote = scope { tokenColor = WorkspaceStyle.otherDevices }
+        else { tokenColor = WorkspaceStyle.localUsage }
+        let left = max(48, OVText.width(compactTokens(Int64(trend.tokenMaximum)), 10) + 7)
+        let right = max(52, OVText.width(usd(trend.costMaximum), 10) + 7)
+        plot = CGRect(x: left, y: 55, width: max(width - left - right, 1), height: 193)
+        active = report.hourly?.buckets.isEmpty != true
+        self.pinned = pinned
+        self.selected = pinned
+        super.init(frame: CGRect(x: 0, y: 0, width: width, height: 265))
+        let title = L(trend.hourly ? "usage.hourly" : "usage.trend")
+        let headingWidth = OVText.width(title, 13, weight: .semibold)
+        label(title, 0, 0, headingWidth, 18, size: 13, weight: .semibold, color: WorkspaceStyle.text)
+        if trend.unallocatedTokens > 0 {
+            label(LF("usage.hourly_unallocated", compactTokens(trend.unallocatedTokens)),
+                  headingWidth + 10, 0, width - headingWidth - (sources.isEmpty ? 174 : 250), 18)
+        }
+        var keys: [(String, NSColor, CGFloat)] = sources.isEmpty ? [("Tokens", tokenColor, 12)] :
+            [(L("cloud.overview.local"), WorkspaceStyle.localUsage, 8), (L("cloud.overview.others"), WorkspaceStyle.otherDevices, 8)]
+        keys.append((L(report.summary.costStatus == "partial" ? "cost.known" : "cost.estimate"), WorkspaceStyle.costColor, 2))
+        legend(keys, trailing: width, y: 1)
+        label("Tokens", 0, 30, 70, size: 10)
+        label("USD", width - 70, 30, 70, size: 10, align: .right)
+        let range = DashboardDateSpan(from: filter.from, to: filter.to)
+        let presence = DashboardPlotPresence(range: range, hasData: report.summary.recordCount > 0 && active)
+        transition.commit(presence)
+        place(marks, plot.minX, plot.minY, plot.width, plot.height)
+        plotData(range: range, entrance: { transition.takeEntrance(presence) }, animate: animate && !reduceMotion)
+        if !active, report.summary.recordCount > 0 {
+            label(L("usage.no_hourly"), 0, plot.midY - 10, width, 20, size: 12, align: .center)
+        }
+        if let pinned { showPinned(pinned) }
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(L("usage.combined_chart"))
+    }
+    required init?(coder: NSCoder) { nil }
+
+    private func x(_ date: Date) -> CGFloat {
+        let span = max(1, trend.domain.upperBound.timeIntervalSince(trend.domain.lowerBound))
+        return date.timeIntervalSince(trend.domain.lowerBound) * plot.width / span
+    }
+    private func plotData(range: DashboardDateSpan, entrance: @escaping () -> Bool, animate: Bool) {
+        var bars: [DashboardChartMarks.Bar] = []
+        var lines: [[CGPoint]] = []
+        var dots: [DashboardChartMarks.Dot] = []
+        var lastSegment: Int?
+        for point in trend.points {
+            let mid = x(point.center)
+            let left = x(point.start.addingTimeInterval(point.duration * 0.16))
+            let barWidth = (mid - left) * 2
+            let highlighted = selected == nil || point.id == selected
+            let remote = point.isFuture ? 0 : sources.dropFirst().reduce(Int64(0)) { $0 + ($1.values[point.start]?.tokens ?? 0) }
+            let local = max(0, (point.tokens ?? 0) - remote)
+            let split = plot.height * (1 - Double(local) / trend.tokenMaximum)
+            bars.append(.init(frame: CGRect(x: left, y: split, width: barWidth, height: max(0, plot.height - split)), emphasized: highlighted))
+            if !sources.isEmpty {
+                let top = plot.height * (1 - Double(point.tokens ?? 0) / trend.tokenMaximum)
+                bars.append(.init(frame: CGRect(x: left, y: top, width: barWidth, height: max(0, split - top)), emphasized: highlighted, otherDevice: true))
+            }
+            guard trend.hasPricedUsage, let cost = point.cost else { continue }
+            if lastSegment != point.costSegment {
+                lines.append([])
+                lastSegment = point.costSegment
+            }
+            let center = CGPoint(x: mid, y: plot.height * (1 - cost / trend.costMaximum))
+            lines[lines.count - 1].append(center)
+            if trend.hourly || trend.points.count <= 7 { dots.append(.init(center: center, diameter: 4.5)) }
+        }
+        marks.update(DashboardChartMarks(bars: bars, series: lines, dots: dots, frameSize: plot.size,
+                                         range: range, animateRangeChanges: animate, takeEntrance: entrance,
+                                         barColor: tokenColor, lineColor: WorkspaceStyle.costColor,
+                                         otherDeviceColor: WorkspaceStyle.otherDevices))
+        updateFocus()
+    }
+
+    private let bitmap = OVChartBitmap()
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        bitmap.draw(in: self) { drawMarks() }
+    }
+    private func drawMarks() {
+        for tick in 0...4 {
+            let fraction = Double(tick) * 0.25
+            let y = plot.maxY - fraction * plot.height
+            OVText.line(from: CGPoint(x: plot.minX, y: y), to: CGPoint(x: plot.maxX, y: y),
+                        color: NSColor.secondaryLabelColor.withAlphaComponent(0.2), dashed: true)
+            OVText.draw(compactTokens(Int64((fraction * trend.tokenMaximum).rounded())),
+                        rect: CGRect(x: 0, y: y - 6, width: plot.minX - 5, height: 15), align: .right)
+            OVText.draw(trend.hasPricedUsage ? usd(fraction * trend.costMaximum) : "—",
+                        rect: CGRect(x: plot.maxX + 5, y: y - 6, width: bounds.width - plot.maxX - 5, height: 15), align: .right)
+        }
+        let format = Date.FormatStyle(locale: Localization.locale, calendar: calendar, timeZone: timeZone).month(.abbreviated).day()
+        var previous: CGFloat = -1
+        for point in trend.axisPoints {
+            let text = trend.hourly ? hour(point.start) : point.start.formatted(format)
+            let width = OVText.width(text, 10) + 3
+            let left = plot.minX + x(point.center) - width / 2
+            if left > previous {
+                OVText.draw(text, rect: CGRect(x: left, y: plot.maxY + 4, width: width, height: 16), align: .center)
+                previous = left + width + 3
+            }
+        }
+    }
+    override func accessibilityChildren() -> [Any]? {
+        let frame = convert(plot, to: nil)
+        return trend.points.filter { !$0.isFuture }.map { point in
+            let desc = label(point, hourly: trend.hourly) + ", " + (point.tokens ?? 0).formatted() + " Tokens, " + usd(point.cost)
+            let location = CGRect(x: frame.minX + x(point.start), y: frame.minY,
+                                  width: max(1, 2 * (x(point.center) - x(point.start))), height: plot.height)
+            return overviewAccessibilityText(frame: window?.convertToScreen(location) ?? .zero, label: desc, parent: self)
+        }
+    }
+    private func readout(_ point: UsageTrendPoint) -> NSView {
         let rows = sources.isEmpty ? [] : [OverviewDeviceRow(id: "total", name: L("cloud.overview.total"), summary: point.summary)]
             + sources.map { OverviewDeviceRow(id: $0.id, name: $0.name, summary: $0.values[point.start]) }
-        return UsageBucketReadout(title: label(point, hourly: hourly), summary: point.summary, tokens: point.tokens ?? 0, cost: point.cost,
-                                  rows: rows, width: readoutWidth, reservesPendingLine: reservesPendingLine)
+        return UsageBucketReadout(title: label(point, hourly: trend.hourly), summary: point.summary, tokens: point.tokens ?? 0,
+                                  cost: point.cost, rows: rows, width: readoutWidth, reservesPendingLine: partial)
     }
-}
 
-private extension UsageTrend {
-    func point(containing date: Date) -> UsageTrendPoint? {
-        // Daily data can skip inactive days. Locate the last bucket that has already begun.
-        var low = 0, high = points.count
-        while low < high {
-            let mid = low + (high - low) / 2
-            if points[mid].start <= date { low = mid + 1 } else { high = mid }
+    private func at(_ location: CGPoint) -> UsageTrendPoint? {
+        guard active, plot.contains(location) else { return nil }
+        let date = trend.domain.lowerBound.addingTimeInterval(
+            (location.x - plot.minX) / plot.width * trend.domain.upperBound.timeIntervalSince(trend.domain.lowerBound))
+        return trend.point(containing: date)
+    }
+    private func updateFocus() {
+        let index = selected.flatMap { trend.index(containing: $0) }
+        let item = index.map { trend.points[$0] }
+        let dot = item.flatMap { point -> CGPoint? in
+            guard let cost = point.cost, trend.hasPricedUsage else { return nil }
+            return CGPoint(x: x(point.center), y: plot.height * (1 - cost / trend.costMaximum))
         }
-        guard low > 0 else { return nil }
-        let point = points[low - 1]
-        return !point.isFuture && date < point.start.addingTimeInterval(point.duration) ? point : nil
+        marks.focus(index: index, columns: sources.isEmpty ? 1 : 2, x: item.map { x($0.center) }, dot: dot, pinned: pinned != nil)
     }
-}
-
-struct PinnedChartReadout<Content: View>: View {
-    let clear: () -> Void
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Divider()
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "pin.fill").foregroundStyle(WorkspaceStyle.selection).accessibilityHidden(true)
-                content
-                Spacer(minLength: 0)
-                Button(action: clear) {
-                    Image(systemName: "xmark").frame(width: 22, height: 22)
-                }
-                .buttonStyle(WorkspaceHoverStyle())
-                .accessibilityLabel(L("overview.clear_chart_selection"))
-            }.font(.caption)
+    override func track(_ point: CGPoint) {
+        guard pinned == nil, let item = at(point) else { leave(); return }
+        if item.id != selected { selected = item.id; updateFocus() }
+        let left = x(item.start.addingTimeInterval(item.duration * 0.16))
+        let mark = CGRect(x: plot.minX + left, y: plot.minY, width: (x(item.center) - left) * 2, height: plot.height)
+        showTip(key: String(item.id.timeIntervalSinceReferenceDate), point: point, mark: mark) { [weak self] in self?.readout(item) }
+    }
+    override func leave() {
+        super.leave()
+        if selected != pinned { selected = pinned; updateFocus() }
+    }
+    private func showPinned(_ id: Date?) {
+        clearTip()
+        details?.removeFromSuperview()
+        let point = id.flatMap { trend.point(containing: $0) }
+        pinned = point?.id
+        selected = pinned
+        updateFocus()
+        if let point {
+            let container = OVBox(frame: CGRect(x: 0, y: 274, width: bounds.width, height: 0))
+            container.pinnedReading(readout(point), y: 0) { [weak self] in self?.showPinned(nil) }
+            details = container
+            frame.size.height = container.frame.maxY
+            addSubview(container)
+            if window != nil { UI.fade(container, duration: DashboardMotion.disclosureDuration) }
+        } else {
+            frame.size.height = 265
+        }
+        pin?(pinned)
+    }
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        guard plot.contains(p) else { return }
+        window?.makeFirstResponder(self)
+        let id = at(p)?.id
+        showPinned(id == pinned ? nil : id)
+    }
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 53 where selected != nil: showPinned(nil)
+        case 123, 124:
+            let points = trend.points.filter { !$0.isFuture }
+            guard !points.isEmpty else { return }
+            let delta = event.keyCode == 123 ? -1 : 1
+            let current = points.firstIndex { $0.id == selected } ?? (delta == 1 ? -1 : points.count)
+            showPinned(points[max(0, min(points.count - 1, current + delta))].id)
+        default: super.keyDown(with: event)
         }
     }
 }
 
-/// Daily, hourly and calendar readouts keep the same columns and pending-price slot for the whole range.
-struct UsageBucketReadout: View {
-    let title: String
-    let summary: UsageSummary?
-    let tokens: Int64
-    let cost: Double?
-    let rows: [OverviewDeviceRow]
-    let width: CGFloat
-    let reservesPendingLine: Bool
+extension OVBox {
+    func pinnedReading(_ view: NSView, y: CGFloat, clear: @escaping () -> Void) {
+        separator(at: y, inset: 0)
+        let pin = NSImageView(image: NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil) ?? NSImage())
+        pin.contentTintColor = WorkspaceStyle.selection
+        place(pin, 0, y + 10, 16, 16)
+        place(view, 24, y + 10, min(view.frame.width, bounds.width - 56), view.frame.height)
+        let close = OVButton("×", action: clear)
+        close.setAccessibilityLabel(L("overview.clear_chart_selection"))
+        close.font = .systemFont(ofSize: 16)
+        place(close, bounds.width - 22, y + 8, 22, 22)
+        frame.size.height = y + 10 + view.frame.height
+    }
+}
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).fontWeight(.medium)
-            if rows.isEmpty {
-                HStack { Text("Tokens").foregroundStyle(.secondary); Spacer(); Text(tokens.formatted(.number.locale(Localization.locale))).monospacedDigit() }
-                HStack { Text(L(summary?.costStatus == "partial" ? "cost.known" : "cost.estimate")).foregroundStyle(.secondary); Spacer(); Text(usd(cost)).monospacedDigit() }
-            } else {
-                OverviewDeviceReadout(rows: rows)
+final class UsageBucketReadout: OVBox {
+    init(title: String, summary: UsageSummary?, tokens: Int64, cost: Double?, rows: [OverviewDeviceRow], width: CGFloat, reservesPendingLine: Bool) {
+        let count = rows.isEmpty ? 2 : rows.count + 1
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: CGFloat(1 + count + (reservesPendingLine ? 1 : 0)) * 18 - 2))
+        label(title, 0, 0, width, weight: .semibold, color: WorkspaceStyle.text)
+        if rows.isEmpty {
+            for (index, row) in [("Tokens", tokens.formatted(.number.locale(Localization.locale))),
+                                  (L(summary?.costStatus == "partial" ? "cost.known" : "cost.estimate"), usd(cost))].enumerated() {
+                let y = CGFloat(index + 1) * 18
+                label(row.0, 0, y, OVText.width(row.0, 11))
+                label(row.1, 0, y, width, color: WorkspaceStyle.text, align: .right)
             }
-            if reservesPendingLine {
-                let pending = summary?.unpricedTokens ?? 0
-                Text(LF("usage.unpriced", compactTokens(pending))).foregroundStyle(.secondary)
-                    .opacity(pending > 0 ? 1 : 0).accessibilityHidden(pending == 0)
+        } else {
+            let sorted = OverviewDeviceReadout(rows: rows).rows
+            let tokenWidth = max(42, sorted.map { CursorTooltipLayout.textWidth($0.tokens) }.max() ?? 0)
+            let costWidth = max(32, sorted.map { CursorTooltipLayout.textWidth($0.cost) }.max() ?? 0)
+            for i in 0...sorted.count {
+                let row = i == 0 ? nil : sorted[i - 1]
+                let y = CGFloat(i + 1) * 18
+                let weight: NSFont.Weight = i == 1 ? .semibold : .regular
+                label(row?.name ?? "", 0, y, width - tokenWidth - costWidth - 18, weight: weight)
+                label(row?.tokens ?? "Tokens", width - tokenWidth - costWidth - 9, y, tokenWidth, weight: weight, align: .right)
+                label(row?.cost ?? "USD", width - costWidth, y, costWidth, weight: weight, align: .right)
             }
-        }.font(.caption).lineLimit(1).frame(width: width, alignment: .leading)
-    }
-}
-
-struct ChartHoverRule: View {
-    let x: CGFloat
-    let plot: CGRect
-    let opacity: Double
-
-    var body: some View {
-        Path { path in
-            path.move(to: CGPoint(x: x, y: plot.minY))
-            path.addLine(to: CGPoint(x: x, y: plot.maxY))
         }
-        .stroke(.secondary.opacity(opacity), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        if reservesPendingLine, let pending = summary?.unpricedTokens, pending > 0 {
+            label(LF("usage.unpriced", compactTokens(pending)), 0, frame.height - 16, width)
+        }
     }
+    required init?(coder: NSCoder) { nil }
 }

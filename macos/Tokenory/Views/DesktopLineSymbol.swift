@@ -2,7 +2,7 @@
 // [OUTPUT]: A monochrome Kubai Line image tinted by the surrounding foreground style.
 // [POS]: Shared menu-bar and workspace controls; brand imagery remains in BrandIcon.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md.
-import SwiftUI
+import AppKit
 
 enum DesktopLineGlyph: String, CaseIterable {
     case filter
@@ -21,21 +21,13 @@ enum DesktopLineGlyph: String, CaseIterable {
     var assetName: String { "Line-" + rawValue }
 }
 
-struct DesktopLineSymbol: View {
-    let glyph: DesktopLineGlyph
-    let size: CGFloat
-
+final class DesktopLineSymbol: NSImageView {
     init(_ glyph: DesktopLineGlyph, size: CGFloat = 16) {
-        self.glyph = glyph
-        self.size = size
+        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        image = NativeImage.asset(glyph.assetName, size: size, template: true)
+        imageScaling = .scaleProportionallyUpOrDown
+        setAccessibilityElement(false)
     }
 
-    var body: some View {
-        Image(glyph.assetName)
-            .renderingMode(.template)
-            .resizable()
-            .scaledToFit()
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
-    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 }

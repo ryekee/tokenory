@@ -1,270 +1,326 @@
-// [INPUT]: Combined annual activity, per-device calendars and day navigation callback.
-// [OUTPUT]: Titled width-fitting YlGnBu calendar with shared hover and click targets, delayed readouts and inline day details. Weeks draw in batches; individual dates retain keyboard and accessibility actions.
-// [POS]: Native overview history section; no palette customization.
+// [INPUT]: Aligned annual use for the current scope and per-device calendars.
+// [OUTPUT]: Native activity calendar, per-day inspection, keyboard and VoiceOver navigation.
+// [POS]: Overview annual panel. Only the weeks around changing dates are invalidated.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
-import SwiftUI
 
-struct UsageActivityView: View {
-    private static let backtab = KeyEquivalent("\u{19}") // AppKit sends Shift-Tab as a separate character.
-    let report: ActivityReport
-    let activity: UsageActivity
-    var showsDeviceBreakdown = true
-    let selectDay: (String) -> Void
-    @Environment(UsageStore.self) private var store
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var inspectedDay: String?
-    @State private var keyboardPosition: Int?
-    @FocusState private var calendarFocused: Bool
-    @State private var hover = HoverDwell<Int>(delay: HoverDwell<Int>.calendarDelay)
-    @State private var tooltipPointer = TooltipPointer()
-    private var palette: [Color] {
-        (scheme == .dark ? [0x5965ae, 0x2c7fb8, 0x41b6c4, 0xa1dab4] : [0xa1dab4, 0x41b6c4, 0x2c7fb8, 0x253494]).map {
-            Color(red: Double(($0 >> 16) & 255) / 255, green: Double(($0 >> 8) & 255) / 255, blue: Double($0 & 255) / 255)
-        }
-    }
-    var body: some View {
-        WorkspacePanel(headerSpacing: OverviewSpacing.titleToCard, header: {
-            HStack {
-                OverviewCardTitle(title: L("activity.title"), symbol: .activityCalendar)
-                Text(L("activity.year")).font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Text(LF("activity.days", activity.activeDays)).font(.caption).foregroundStyle(.secondary)
-            }
-        }) {
-            VStack(alignment: .leading, spacing: 18) {
-                calendar(activity).zIndex(1)
-                HStack(spacing: 4) {
-                    Text(Localization.dateRange(report.from, report.to))
-                    Spacer()
-                    Text(L("activity.low"))
-                    ForEach(0..<4) { i in RoundedRectangle(cornerRadius: 2).fill(palette[i]).frame(width: 9, height: 9) }
-                    Text(L("activity.high"))
-                }.font(.caption2).foregroundStyle(.secondary)
-                if let inspectedDay, let day = activity.days.first(where: { $0.key == inspectedDay }) {
-                    VStack(alignment: .leading, spacing: 18) {
-                        Divider()
-                        dayDetail(day)
-                    }
-                    .transition(.opacity)
-                }
-            }
-            .clipped()
-        }
-    }
-    private func calendar(_ activity: UsageActivity) -> some View {
-        let weeks = (activity.leadingDays + activity.days.count + 6) / 7
-        let dayPositions = activity.leadingDays..<(activity.leadingDays + activity.days.count)
-        let maxTokens = activity.days.map(\.tokens).max() ?? 0
-        let labelStyle = ActivityDay.labelStyle
-        let palette = palette
-        let partial = activity.days.contains { ($0.summary?.unpricedTokens ?? 0) > 0 }
-        let names = showsDeviceBreakdown ? [L("cloud.overview.total"), store.localDeviceName] + store.remoteActivityCalendars.keys.map(store.deviceName) : []
-        let width = CursorTooltipLayout.summaryWidth(names: names, tokens: maxTokens, cost: activity.days.compactMap(\.cost).max(), partial: partial)
-        return GeometryReader { geometry in
-            let layout = ActivityCalendarLayout(width: geometry.size.width, weeks: weeks, dayPositions: dayPositions)
-            let months = ActivityMonthLabelLayout.months(activity: activity, weeks: weeks, cell: layout.cellWidth,
-                                                        columnGap: layout.columnGap)
-            HStack(alignment: .bottom, spacing: ActivityCalendarLayout.weekdayGap) {
-                VStack(spacing: ActivityCalendarLayout.rowGap) {
-                    ForEach(0..<7) { weekday in
-                        Text(weekday % 2 == 0 ? weekdayName(weekday, short: true) : "")
-                            .font(.system(size: 9)).foregroundStyle(.secondary)
-                            .frame(width: ActivityCalendarLayout.weekdayWidth, height: ActivityCalendarLayout.cellHeight)
-                    }
-                }
-                .padding(.bottom, ActivityCalendarLayout.verticalExpansion)
-                HStack(alignment: .bottom, spacing: layout.columnGap) {
-                    ForEach(0..<weeks, id: \.self) { week in
-                        VStack(spacing: 0) {
-                            Color.clear.frame(width: layout.cellWidth, height: ActivityCalendarLayout.monthHeight)
-                                .overlay(alignment: .leading) {
-                                    if let month = months[week] {
-                                        Text(month.title).font(.system(size: 9)).foregroundStyle(.secondary)
-                                            .fixedSize().offset(x: month.offset)
-                                    }
-                                }
-                            ActivityWeekStrip(week: week, activity: activity, layout: layout, palette: palette,
-                                              maximum: maxTokens, inspectedDay: inspectedDay,
-                                              keyboardPosition: calendarFocused ? keyboardPosition : nil, hover: hover)
-                                .frame(width: layout.cellWidth + 2 * layout.horizontalExpansion,
-                                       height: ActivityCalendarLayout.height - ActivityCalendarLayout.monthHeight)
-                                .padding(.horizontal, -layout.horizontalExpansion)
-                        }
-                    }
-                }
-                .padding(.horizontal, layout.horizontalExpansion)
-                .overlay {
-                    // Pointer input follows the painted geometry, including the space between cells.
-                    Rectangle().fill(.clear)
-                        .contentShape(Rectangle())
-                        .onContinuousHover { phase in
-                            switch phase {
-                            case .active(let point):
-                                hover.update(layout.position(at: point, retaining: hover.target))
-                                tooltipPointer.move(to: point, reposition: hover.readoutTarget != nil)
-                            case .ended: hover.update(nil)
-                            }
-                        }
-                        .onTapGesture(count: 1, coordinateSpace: .local) { point in
-                            guard let position = layout.position(at: point, retaining: hover.target) else { return }
-                            toggleDay(activity.days[position - activity.leadingDays].key)
-                        }
-                        .accessibilityHidden(true)
-                }
-                .focusable(interactions: .activate)
-                .focused($calendarFocused)
-                .focusEffectDisabled()
-                .onChange(of: calendarFocused) { _, focused in
-                    keyboardPosition = focused ? (NSEvent.modifierFlags.contains(.shift) ? dayPositions.last : dayPositions.first) : nil
-                }
-                .onKeyPress(keys: [.tab, Self.backtab, .leftArrow, .rightArrow, .upArrow, .downArrow, .space, .return],
-                            phases: [.down, .repeat]) { press in
-                    handleCalendarKey(press, positions: dayPositions)
-                }
-                .accessibilityRepresentation {
-                    ZStack(alignment: .topLeading) {
-                        ForEach(activity.days.indices, id: \.self) { index in
-                            let day = activity.days[index]
-                            let frame = layout.cellFrame(at: index + activity.leadingDays)
-                            Button { toggleDay(day.key) } label: {
-                                Color.clear.frame(width: frame.width, height: frame.height)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(Text(verbatim: day.date.formatted(labelStyle)))
-                            .accessibilityValue(day.tokens.formatted() + " tokens")
-                            .accessibilityAddTraits(day.key == inspectedDay ? .isSelected : [])
-                            .position(x: frame.midX, y: frame.midY)
-                        }
-                    }
-                    .frame(width: layout.plot.width, height: ActivityCalendarLayout.height)
-                    .accessibilityElement(children: .contain)
-                }
-                .onChange(of: report.from) { _, _ in
-                    hover.update(nil)
-                    if calendarFocused { keyboardPosition = dayPositions.first }
-                }
-                .onDisappear { hover.update(nil) }
-                .overlay {
-                    ActivityHoverReadout(hover: hover, pointer: tooltipPointer, activity: activity, layout: layout,
-                                         inspectedDay: inspectedDay, showsDeviceBreakdown: showsDeviceBreakdown,
-                                         width: width, reservesPendingLine: partial)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
-        }.frame(height: ActivityCalendarLayout.height)
-    }
+final class UsageActivityView: OVSection {
+    private let report: ActivityReport
+    private let activity: UsageActivity
+    private let grid: OVCalendarGrid
+    private let panel = OVBox()
+    private let details = OVBox()
+    var selectDay: ((String) -> Void)?
+    var changed: ((String?) -> Void)?
 
-    private func toggleDay(_ key: String) {
-        DashboardMotion.withAnimation(DashboardMotion.disclosure, reduceMotion: reduceMotion) {
-            inspectedDay = key == inspectedDay ? nil : key
+    init(width: CGFloat, report: ActivityReport, activity: UsageActivity, store: UsageStore,
+         showsDeviceBreakdown: Bool, selected: String?) {
+        self.report = report
+        self.activity = activity
+        grid = OVCalendarGrid(width: width - 36, activity: activity, store: store, devices: showsDeviceBreakdown)
+        super.init(frame: CGRect(x: 0, y: 0, width: width, height: 1))
+        title("activity.title", glyph: .activityCalendar, note: L("activity.year"))
+        label(LF("activity.days", activity.activeDays), width / 2, 0, width / 2, 20, align: .right)
+        panel.surface = WorkspaceStyle.surface
+        panel.canDrawSubviewsIntoLayer = true
+        panel.bordered = true
+        place(panel, 0, 36, width, 1)
+        panel.place(grid, 18, 18, width - 36, ActivityCalendarLayout.height)
+        grid.toggle = { [weak self] key in
+            guard let self else { return }
+            inspect(grid.inspected == key ? nil : key)
+            changed?(grid.inspected)
         }
+        let y = grid.frame.maxY + 18
+        panel.label(Localization.dateRange(report.from, report.to), 18, y, width - 180, 14, size: 10)
+        let right = width - 18 - OVText.width(L("activity.high"), 10)
+        panel.label(L("activity.high"), right, y, width - 18 - right, 14, size: 10)
+        for index in 0..<4 {
+            panel.swatch(OVCalendarGrid.palette[index], right - CGFloat(4 - index) * 13, y + 2, 9, 9)
+        }
+        panel.label(L("activity.low"), right - 136, y, 80, 14, size: 10, align: .right)
+        panel.place(details, 18, y + 32, width - 36, 0)
+        inspect(selected)
     }
+    required init?(coder: NSCoder) { nil }
 
-    private func handleCalendarKey(_ press: KeyPress, positions: Range<Int>) -> KeyPress.Result {
-        guard press.modifiers.intersection([.command, .control, .option]).isEmpty,
-              let first = positions.first, let last = positions.last else { return .ignored }
-        let current = min(last, max(first, keyboardPosition ?? first))
-        let delta: Int
-        switch press.key {
-        case Self.backtab: delta = -1
-        case .tab: delta = press.modifiers.contains(.shift) ? -1 : 1
-        case .upArrow: delta = -1
-        case .downArrow: delta = 1
-        case .leftArrow: delta = -7
-        case .rightArrow: delta = 7
-        case .space, .return:
-            if press.phase == .down { toggleDay(activity.days[current - first].key) }
-            return .handled
-        default: return .ignored
+    private func inspect(_ key: String?) {
+        details.subviews = []
+        details.frame.size.height = 0
+        grid.inspected = key
+        defer {
+            panel.frame.size.height = details.frame.maxY
+            frame.size.height = panel.frame.maxY
         }
-        let next = current + delta
-        if (press.key == .tab || press.key == Self.backtab) && !positions.contains(next) { return .ignored }
-        keyboardPosition = min(last, max(first, next))
-        return .handled
-    }
-
-    private func dayDetail(_ day: ActivityDay) -> some View {
-        let toolTokens = report.modelDays.lazy.filter { $0.date == day.key }.reduce(into: [String: Int64]()) {
-            $0[$1.client, default: 0] += $1.summary.tokens
+        guard let day = activity.days.first(where: { $0.key == key }) else { return }
+        let width = details.bounds.width
+        details.separator(at: 0, inset: 0)
+        details.label(day.label, 0, 18, width - 160, 22, size: 13, weight: .semibold, color: WorkspaceStyle.text)
+            .setAccessibilityRole(.init(rawValue: "AXHeading"))
+        let close = OVButton("") { [weak self] in self?.inspect(nil); self?.changed?(nil) }
+        close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: L("activity.close_day"))
+        close.setAccessibilityLabel(L("activity.close_day"))
+        details.place(close, width - 22, 18, 22, 22)
+        guard let summary = day.summary else {
+            details.label(L("activity.no_day_usage"), 0, 50, width)
+            details.frame.size.height = 84
+            return
         }
-        let topTools = toolTokens.filter { $0.value > 0 }.sorted {
-            $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value
-        }.prefix(3)
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(day.label).font(.headline).foregroundStyle(WorkspaceStyle.text)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                if day.summary != nil {
-                    Button(L("activity.open_day")) { selectDay(day.key) }
-                }
-                Button {
-                    DashboardMotion.withAnimation(DashboardMotion.disclosure, reduceMotion: reduceMotion) {
-                        inspectedDay = nil
-                    }
-                } label: {
-                    Image(systemName: "xmark").frame(width: 22, height: 22)
-                }
-                .buttonStyle(WorkspaceHoverStyle())
-                .accessibilityLabel(L("activity.close_day"))
-            }
-            if let summary = day.summary {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 22) { dayMetrics(day, summary: summary) }.fixedSize(horizontal: true, vertical: false)
-                    VStack(alignment: .leading, spacing: 4) { dayMetrics(day, summary: summary) }
-                }
-                if !topTools.isEmpty {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 18) { toolMetrics(Array(topTools)) }.fixedSize(horizontal: true, vertical: false)
-                        VStack(alignment: .leading, spacing: 4) { toolMetrics(Array(topTools)) }
-                    }
-                }
-            } else {
-                Text(L("activity.no_day_usage")).font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-            }
-        }
-    }
-
-    @ViewBuilder private func dayMetrics(_ day: ActivityDay, summary: UsageSummary) -> some View {
-        dayMetric("usage.tokens", compactTokens(day.tokens))
-        dayMetric(summary.costStatus == "partial" ? "cost.known" : "cost.estimate", usd(day.cost))
-        if let requests = summary.requests {
-            dayMetric("overview.requests", requests.formatted(.number.locale(Localization.locale)))
-        }
+        let open = OVButton(L("activity.open_day")) { [weak self] in self?.selectDay?(day.key) }
+        open.sizeToFit()
+        let openWidth = open.frame.width + 12
+        details.place(open, width - openWidth - 28, 18, openWidth, 22)
+        var metrics = [(L("usage.tokens"), compactTokens(day.tokens)),
+                       (L(summary.costStatus == "partial" ? "cost.known" : "cost.estimate"), usd(day.cost))]
+        if let requests = summary.requests { metrics.append((L("overview.requests"), requests.formatted(.number.locale(Localization.locale)))) }
         if let average = activity.averageActiveDayTokens {
             let multiple = (Double(day.tokens) / average).formatted(.number.precision(.fractionLength(0...2)).locale(Localization.locale))
-            Text(LF("activity.vs_average", multiple)).font(.caption).foregroundStyle(WorkspaceStyle.subtext)
+            metrics.append((LF("activity.vs_average", multiple), ""))
         }
+        var x: CGFloat = 0, y: CGFloat = 50
+        for (name, value) in metrics {
+            let w = OVText.width(name, 11), amount = OVText.width(value, 11)
+            if x > 0 && x + w + amount + 4 > width { x = 0; y += 20 }
+            details.label(name, x, y, w)
+            details.label(value, x + w + 4, y, amount, color: WorkspaceStyle.text)
+            x += w + amount + 26
+        }
+        let tools = report.modelDays.lazy.filter { $0.date == day.key }.reduce(into: [String: Int64]()) {
+            $0[$1.client, default: 0] += $1.summary.tokens
+        }.filter { $0.value > 0 }.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
+        x = 0
+        if !tools.isEmpty { y += 26 }
+        for tool in tools.prefix(3) {
+            let text = clientName(tool.key) + " " + compactTokens(tool.value)
+            let w = OVText.width(text, 11) + 18
+            if x > 0 && x + w > width { x = 0; y += 20 }
+            details.place(BrandIcon(name: tool.key, kind: .tool, size: 14), x, y, 14, 14)
+            details.label(text, x + 18, y, w - 18)
+            x += w + 18
+        }
+        details.frame.size.height = y + 34
     }
+}
 
-    @ViewBuilder private func toolMetrics(_ tools: [(key: String, value: Int64)]) -> some View {
-        ForEach(tools, id: \.key) { tool in
-            HStack(spacing: 4) {
-                BrandIcon(name: tool.key, kind: .tool, size: 14).accessibilityHidden(true)
-                Text(clientName(tool.key))
-                Text(compactTokens(tool.value)).monospacedDigit()
+private final class OVCalendarButton: NSAccessibilityElement {
+    var press: (() -> Void)?
+    override func accessibilityPerformPress() -> Bool { press?(); return true }
+}
+
+private final class OVCalendarGrid: OVTrackingView {
+    static let palette: [NSColor] = zip([0xa1dab4, 0x41b6c4, 0x2c7fb8, 0x253494] as [UInt32],
+                                       [0x5965ae, 0x2c7fb8, 0x41b6c4, 0xa1dab4] as [UInt32]).map { light, dark in
+        NSColor(name: nil) { appearance in NSColor(rgb: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light) }
+    }
+    private let activity: UsageActivity
+    private let store: UsageStore
+    private let devices: Bool
+    private let geometry: ActivityCalendarLayout
+    private let positions: Range<Int>
+    private let months: [Int: ActivityMonthLabelLayout.Label]
+    private let maximum: Int64
+    private let readoutWidth: CGFloat
+    private let partial: Bool
+    private let offset = ActivityCalendarLayout.weekdayWidth + ActivityCalendarLayout.weekdayGap
+    private var hover: Int?
+    private var keyboard: Int? { didSet { invalidate(oldValue); invalidate(keyboard) } }
+    private var elements: [OVCalendarButton]?
+    private var link: CADisplayLink?
+    private var start: CFTimeInterval = 0
+    private var from: [Int: CGFloat] = [:]
+    private var weights: [Int: CGFloat] = [:]
+    var toggle: ((String) -> Void)?
+    var inspected: String? {
+        didSet {
+            for key in [oldValue, inspected].compactMap({ $0 }) {
+                if let index = activity.days.firstIndex(where: { $0.key == key }) {
+                    invalidate(index + positions.lowerBound)
+                    elements?[index].setAccessibilitySelected(key == inspected)
+                }
             }
-            .font(.caption).foregroundStyle(WorkspaceStyle.subtext)
-            .accessibilityElement(children: .combine)
         }
     }
+    init(width: CGFloat, activity: UsageActivity, store: UsageStore, devices: Bool) {
+        self.activity = activity
+        self.store = store
+        self.devices = devices
+        let weeks = (activity.leadingDays + activity.days.count + 6) / 7
+        positions = activity.leadingDays..<(activity.leadingDays + activity.days.count)
+        geometry = ActivityCalendarLayout(width: width, weeks: weeks, dayPositions: positions)
+        months = ActivityMonthLabelLayout.months(activity: activity, weeks: weeks, cell: geometry.cellWidth, columnGap: geometry.columnGap)
+        maximum = activity.days.lazy.map(\.tokens).max() ?? 0
+        partial = activity.days.contains { ($0.summary?.unpricedTokens ?? 0) > 0 }
+        let names = devices ? [L("cloud.overview.total"), store.localDeviceName] + store.remoteActivityCalendars.keys.map(store.deviceName) : []
+        readoutWidth = CursorTooltipLayout.summaryWidth(names: names, tokens: maximum, cost: activity.days.compactMap(\.cost).max(), partial: partial)
+        super.init(frame: CGRect(x: 0, y: 0, width: width, height: ActivityCalendarLayout.height))
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(L("activity.title"))
+    }
+    required init?(coder: NSCoder) { nil }
 
-    private func dayMetric(_ title: String, _ value: String) -> some View {
-        HStack(spacing: 4) {
-            Text(L(title)).foregroundStyle(WorkspaceStyle.subtext)
-            Text(value).foregroundStyle(WorkspaceStyle.text).monospacedDigit()
+    override func accessibilityChildren() -> [Any]? {
+        if elements == nil {
+            let style = ActivityDay.labelStyle
+            elements = activity.days.enumerated().map { index, day in
+                let element = OVCalendarButton()
+                element.setAccessibilityParent(self)
+                element.setAccessibilityRole(.button)
+                element.setAccessibilityLabel(day.date.formatted(style))
+                element.setAccessibilityValue(day.tokens.formatted() + " tokens")
+                element.setAccessibilitySelected(day.key == inspected)
+                element.press = { [weak self] in self?.toggle?(day.key) }
+                let frame = geometry.cellFrame(at: index + positions.lowerBound).offsetBy(dx: offset, dy: 0)
+                element.setAccessibilityFrameInParentSpace(frame)
+                return element
+            }
         }
-        .font(.caption)
-        .accessibilityElement(children: .combine)
+        return elements
     }
 
-    private func weekdayName(_ day: Int, short: Bool) -> String {
-        let calendar = Localization.reportingCalendar
-        return (short ? calendar.veryShortWeekdaySymbols : calendar.weekdaySymbols)[(day + 1) % 7]
+    private func invalidate(_ p: Int?) {
+        guard let p else { return }
+        let cell = geometry.cellFrame(at: p).offsetBy(dx: offset, dy: 0)
+        setNeedsDisplay(cell.insetBy(dx: -(geometry.cellWidth * 1.5 + geometry.columnGap), dy: -23))
     }
+    private func focus(_ p: Int?) {
+        guard hover != p else { return }
+        invalidate(hover)
+        hover = p
+        invalidate(p)
+        if reduceMotion || window == nil {
+            link?.invalidate(); link = nil
+            weights = p.map { [$0: 1] } ?? [:]
+            return
+        }
+        start = CACurrentMediaTime()
+        from = weights
+        if link == nil {
+            let next = displayLink(target: self, selector: #selector(tick))
+            next.add(to: .main, forMode: .common)
+            link = next
+        }
+    }
+    @objc private func tick() {
+        let t = min(1, (CACurrentMediaTime() - start) / 0.23)
+        let fraction = t >= 1 ? 1 : 1 - (1 + 7 * t) * exp(-7 * t)
+        weights = from.mapValues { $0 * (1 - fraction) }.filter { $0.value > 0.001 }
+        if let hover { weights[hover, default: 0] += fraction }
+        for key in from.keys { invalidate(key) }
+        invalidate(hover)
+        if t >= 1 || window == nil { link?.invalidate(); link = nil; from = [:] }
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        let symbols = Localization.reportingCalendar.veryShortWeekdaySymbols
+        if dirtyRect.minX < offset {
+            for row in stride(from: 0, to: 7, by: 2) {
+                let rect = geometry.cellFrame(at: row)
+                OVText.draw(symbols[(row + 1) % 7], rect: CGRect(x: 0, y: rect.midY - 6, width: 18, height: 12), size: 9, align: .center)
+            }
+        }
+        if dirtyRect.minY < ActivityCalendarLayout.monthHeight {
+            for (week, label) in months {
+                let x = geometry.cellFrame(at: week * 7).minX + offset + label.offset
+                OVText.draw(label.title, rect: CGRect(x: x, y: 2, width: 65, height: 14), size: 9)
+            }
+        }
+        let stride = max(1, geometry.cellWidth + geometry.columnGap)
+        let startWeek = max(0, Int((dirtyRect.minX - offset) / stride) - 1)
+        let endWeek = min(geometry.weeks, Int((dirtyRect.maxX - offset) / stride) + 2)
+        guard startWeek < endWeek else { return }
+        for p in positions.clamped(to: (startWeek * 7)..<(endWeek * 7)) {
+            let cell = geometry.cellFrame(at: p).offsetBy(dx: offset, dy: 0)
+            guard cell.insetBy(dx: -geometry.horizontalExpansion, dy: -5).intersects(dirtyRect) else { continue }
+            let day = activity.days[p - positions.lowerBound]
+            var edges = ActivityCalendarCellInsets.zero
+            for (target, weight) in weights {
+                let delta = geometry.insets(at: p, selected: target)
+                edges.top += delta.top * weight
+                edges.bottom += delta.bottom * weight
+                edges.leading += delta.leading * weight
+                edges.trailing += delta.trailing * weight
+            }
+            let rect = edges.frame(in: cell)
+            let shape = NSBezierPath(roundedRect: rect, xRadius: 2, yRadius: 2)
+            let level = min(3, Int(Double(day.tokens) / Double(max(1, maximum)) * 4))
+            (day.tokens > 0 ? Self.palette[level] : NSColor.labelColor.withAlphaComponent(0.045)).setFill()
+            shape.fill()
+            let focus = weights[p] ?? 0
+            if focus > 0 {
+                let color = day.tokens > 0 ? WorkspaceStyle.chartHighlight : WorkspaceStyle.selection.withAlphaComponent(0.22)
+                color.withAlphaComponent(color.alphaComponent * focus).setFill()
+                shape.fill()
+            }
+            let selected = inspected == day.key || p == keyboard
+            if selected || focus > 0 {
+                let width: CGFloat = selected ? 2 : 1
+                let path = NSBezierPath(roundedRect: rect.insetBy(dx: width / 2, dy: width / 2), xRadius: 2, yRadius: 2)
+                path.lineWidth = width
+                (p == keyboard ? NSColor.keyboardFocusIndicatorColor : WorkspaceStyle.selection).withAlphaComponent(selected ? 1 : focus).setStroke()
+                path.stroke()
+            }
+        }
+    }
+    private func target(at point: CGPoint) -> Int? {
+        geometry.position(at: CGPoint(x: point.x - offset, y: point.y), retaining: hover)
+    }
+    override func track(_ point: CGPoint) {
+        guard let p = target(at: point) else { leave(); return }
+        focus(p)
+        let index = p - positions.lowerBound, day = activity.days[index]
+        let mark = geometry.focusFrame(at: p).offsetBy(dx: offset, dy: 0)
+        showTip(key: day.key, point: point, mark: inspected == day.key ? nil : mark, delay: HoverDwell<Int>.calendarDelay) { [weak self] in
+            guard let self else { return nil }
+            return UsageBucketReadout(title: day.label, summary: day.summary, tokens: day.tokens, cost: day.cost,
+                                      rows: devices ? rows(for: day, at: index) : [], width: readoutWidth, reservesPendingLine: partial)
+        }
+    }
+    override func leave() { focus(nil); super.leave() }
+    override func mouseDown(with event: NSEvent) {
+        guard let p = target(at: convert(event.locationInWindow, from: nil)) else { return }
+        toggle?(activity.days[p - positions.lowerBound].key)
+    }
+    override var acceptsFirstResponder: Bool { true }
+    override func becomeFirstResponder() -> Bool {
+        keyboard = NSEvent.modifierFlags.contains(.shift) ? positions.last : positions.first
+        return true
+    }
+    override func resignFirstResponder() -> Bool { keyboard = nil; return true }
+    override func keyDown(with event: NSEvent) {
+        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+              let current = keyboard, let first = positions.first, let last = positions.last else { super.keyDown(with: event); return }
+        let delta: Int
+        switch event.keyCode {
+        case 48: delta = event.modifierFlags.contains(.shift) ? -1 : 1
+        case 126: delta = -1
+        case 125: delta = 1
+        case 123: delta = -7
+        case 124: delta = 7
+        case 49, 36, 76:
+            if !event.isARepeat { toggle?(activity.days[current - first].key) }
+            return
+        default: super.keyDown(with: event); return
+        }
+        if event.keyCode == 48 && !positions.contains(current + delta) {
+            if delta < 0 { window?.selectPreviousKeyView(self) } else { window?.selectNextKeyView(self) }
+            return
+        }
+        keyboard = min(last, max(first, current + delta))
+    }
+    private func rows(for day: ActivityDay, at index: Int) -> [OverviewDeviceRow] {
+        // Device calendars use the same annual window, including empty days.
+        func summary(_ calendar: UsageActivity?) -> UsageSummary? {
+            guard let calendar, calendar.days.indices.contains(index), calendar.days[index].key == day.key else { return nil }
+            return calendar.days[index].summary
+        }
+        let local = summary(store.cloudLocalActivityCalendar ?? store.activityCalendar)
+        return [OverviewDeviceRow(id: "total", name: L("cloud.overview.total"), summary: day.summary),
+                OverviewDeviceRow(id: "local", name: store.localDeviceName, summary: local)]
+            + store.remoteActivityCalendars.map { id, calendar in
+                OverviewDeviceRow(id: "remote:" + id, name: store.deviceName(id), summary: summary(calendar))
+            }
+    }
+
 }
 
 struct ActivityCalendarLayout {
@@ -351,102 +407,6 @@ struct ActivityCalendarCellInsets: Equatable {
     }
 }
 
-// Spring interpolation between two hover targets affects only their neighboring weeks.
-// Each lane holds one date's influence on this week's seven rectangles.
-private struct ActivityWeekFocus: VectorArithmetic {
-    var weights = SIMD32<Double>.zero
-
-    init() {}
-    init(week: Int, position: Int?) {
-        guard let position else { return }
-        let relativeWeek = position / 7 - week
-        if (-1...1).contains(relativeWeek) { weights[(relativeWeek + 1) * 7 + position % 7] = 1 }
-    }
-    static let zero = Self()
-    static func + (lhs: Self, rhs: Self) -> Self { var result = lhs; result.weights += rhs.weights; return result }
-    static func - (lhs: Self, rhs: Self) -> Self { var result = lhs; result.weights -= rhs.weights; return result }
-    mutating func scale(by rhs: Double) { weights *= rhs }
-    var magnitudeSquared: Double { (weights * weights).sum() }
-}
-
-private struct ActivityWeekStrip: View {
-    let week: Int
-    let activity: UsageActivity
-    let layout: ActivityCalendarLayout
-    let palette: [Color]
-    let maximum: Int64
-    let inspectedDay: String?
-    let keyboardPosition: Int?
-    let hover: HoverDwell<Int>
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let focus = ActivityWeekFocus(week: week, position: hover.target)
-        ActivityWeekDrawing(week: week, activity: activity, layout: layout, palette: palette, maximum: maximum,
-                            inspectedDay: inspectedDay, keyboardPosition: keyboardPosition, animatableData: focus)
-            .animation(DashboardMotion.animation(DashboardMotion.calendarCell, reduceMotion: reduceMotion), value: focus)
-    }
-}
-
-private struct ActivityWeekDrawing: View, Animatable {
-    let week: Int
-    let activity: UsageActivity
-    let layout: ActivityCalendarLayout
-    let palette: [Color]
-    let maximum: Int64
-    let inspectedDay: String?
-    let keyboardPosition: Int?
-    var animatableData: ActivityWeekFocus
-
-    var body: some View {
-        Canvas { context, _ in
-            let influences = (0..<21).compactMap { lane -> (position: Int, weight: Double)? in
-                let weight = animatableData.weights[lane]
-                return weight == 0 ? nil : ((week - 1) * 7 + lane, weight)
-            }
-            let columnOffset = CGFloat(week) * (layout.cellWidth + layout.columnGap)
-            for row in 0..<7 {
-                let position = week * 7 + row
-                let index = position - activity.leadingDays
-                guard activity.days.indices.contains(index) else { continue }
-                let day = activity.days[index]
-                var edges = ActivityCalendarCellInsets.zero
-                for target in influences {
-                    let delta = layout.insets(at: position, selected: target.position)
-                    edges.top += delta.top * target.weight
-                    edges.leading += delta.leading * target.weight
-                    edges.bottom += delta.bottom * target.weight
-                    edges.trailing += delta.trailing * target.weight
-                }
-                let rect = edges.frame(in: layout.cellFrame(at: position))
-                    .offsetBy(dx: -columnOffset, dy: -ActivityCalendarLayout.monthHeight)
-                let shape = RoundedRectangle(cornerRadius: 2, style: .continuous)
-                let path = shape.path(in: rect)
-                let fill: Color
-                if day.tokens > 0 {
-                    let level = min(3, Int(Double(day.tokens) / Double(max(1, maximum)) * 4))
-                    fill = palette[level]
-                } else {
-                    fill = Color.primary.opacity(0.045)
-                }
-                context.fill(path, with: .color(fill))
-                let focus = min(1, max(0, animatableData.weights[7 + row]))
-                if focus > 0 {
-                    let highlight = day.tokens > 0 ? WorkspaceStyle.chartHighlight : WorkspaceStyle.selection.opacity(0.22)
-                    context.fill(path, with: .color(highlight.opacity(focus)))
-                }
-                let inspected = day.key == inspectedDay
-                let keyboard = keyboardPosition == position
-                if focus > 0 || inspected || keyboard {
-                    let width: CGFloat = inspected || keyboard ? 2 : 1
-                    let color = keyboard ? Color(nsColor: .keyboardFocusIndicatorColor) : WorkspaceStyle.selection
-                    context.stroke(shape.inset(by: width / 2).path(in: rect), with: .color(color.opacity(inspected || keyboard ? 1 : focus)), lineWidth: width)
-                }
-            }
-        }
-    }
-}
-
 enum ActivityMonthLabelLayout {
     struct Candidate {
         let week: Int
@@ -499,45 +459,4 @@ enum ActivityMonthLabelLayout {
             ($0.candidate.week, Label(title: $0.candidate.title, offset: $0.x - CGFloat($0.candidate.week) * stride))
         })
     }
-}
-
-private struct ActivityHoverReadout: View {
-    let hover: HoverDwell<Int>
-    let pointer: TooltipPointer
-    let activity: UsageActivity
-    let layout: ActivityCalendarLayout
-    let inspectedDay: String?
-    let showsDeviceBreakdown: Bool
-    let width: CGFloat
-    let reservesPendingLine: Bool
-    @Environment(UsageStore.self) private var store
-
-    var body: some View {
-        if let position = hover.readoutTarget {
-            let index = position - activity.leadingDays
-            if activity.days.indices.contains(index) {
-                let day = activity.days[index]
-                let mark = layout.focusFrame(at: position)
-                Color.clear
-                    .selectedTooltip(avoiding: day.key == inspectedDay ? nil : mark, pointer: pointer) {
-                        UsageBucketReadout(title: day.label, summary: day.summary, tokens: day.tokens, cost: day.cost,
-                                           rows: showsDeviceBreakdown ? rows(for: day, at: index) : [], width: width, reservesPendingLine: reservesPendingLine)
-                    }
-            }
-        }
-    }
-    private func rows(for day: ActivityDay, at index: Int) -> [OverviewDeviceRow] {
-        // Device calendars use the same annual window, including empty days.
-        func summary(_ calendar: UsageActivity?) -> UsageSummary? {
-            guard let calendar, calendar.days.indices.contains(index), calendar.days[index].key == day.key else { return nil }
-            return calendar.days[index].summary
-        }
-        let local = summary(store.cloudLocalActivityCalendar ?? store.activityCalendar)
-        return [OverviewDeviceRow(id: "total", name: L("cloud.overview.total"), summary: day.summary),
-                OverviewDeviceRow(id: "local", name: store.localDeviceName, summary: local)]
-            + store.remoteActivityCalendars.map { id, calendar in
-                OverviewDeviceRow(id: "remote:" + id, name: store.deviceName(id), summary: summary(calendar))
-            }
-    }
-
 }

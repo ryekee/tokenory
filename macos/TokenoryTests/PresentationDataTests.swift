@@ -1,6 +1,5 @@
 import AppKit
 import CoreText
-import SwiftUI
 import XCTest
 @testable import Tokenory
 
@@ -13,9 +12,10 @@ final class PresentationDataTests: XCTestCase {
         func report(_ count: Int) -> LiveUsage {
             LiveUsage(revision: 1, summary: summary, clients: (0..<count).map { UsageGroup(key: "tool-\($0)", summary: summary) })
         }
-        let host = NSHostingView(rootView: MenuBarView().environment(store))
+        let host = MenuBarView(store: store)
+        host.beginPresentation()
         func size() -> NSSize {
-            host.rootView = MenuBarView().environment(store)
+            host.refresh()
             host.layoutSubtreeIfNeeded()
             return host.fittingSize
         }
@@ -34,18 +34,9 @@ final class PresentationDataTests: XCTestCase {
 
     @MainActor func testWarningPopoverFitsShortErrorsAndScrollsLongOrConcurrentErrors() {
         func size(_ messages: [String]) -> NSSize {
-            let view = WorkspaceWarningDetails {
-                VStack(spacing: 8) {
-                    ForEach(messages.indices, id: \.self) { index in
-                        WorkspacePanel(surface: WorkspaceStyle.warningSurface) {
-                            WorkspaceErrorMessage(title: "Couldn’t refresh", detail: messages[index]) {
-                                Button("Retry") {}
-                            }
-                        }
-                    }
-                }
-            }
-            return NSHostingView(rootView: view).fittingSize
+            WorkspaceWarningDetails(messages.map {
+                WorkspaceWarning(title: "Couldn’t refresh", detail: $0, action: "Retry", retry: {})
+            }).fittingSize
         }
         let short = size(["Service stopped"])
         let long = size([String(repeating: "Collection timed out. ", count: 80), "Report could not be refreshed"])
@@ -85,7 +76,7 @@ final class PresentationDataTests: XCTestCase {
     @MainActor func testDisplayNumberFontLoadsBundledFaceAndChineseUnits() throws {
         let resource = try XCTUnwrap(Bundle.main.url(forResource: "MapleMono-NF-CN-SemiBold", withExtension: "ttf"))
         XCTAssertNotNil(Bundle.main.url(forResource: "MapleMono-NF-CN-OFL", withExtension: "txt"))
-        let font = DashboardRollingValue.Style.displayNumber(32).drumFont
+        let font = DisplayNumberFont.native(size: 32)
         XCTAssertEqual(font.fontName, "MapleMono-NF-CN-SemiBold")
         let fontURL = CTFontCopyAttribute(font as CTFont, kCTFontURLAttribute) as? URL
         XCTAssertEqual(fontURL?.standardizedFileURL, resource.standardizedFileURL)
@@ -100,30 +91,30 @@ final class PresentationDataTests: XCTestCase {
     }
 
     @MainActor func testWorkspacePaletteMatchesApprovedLightAndDarkRoles() {
-        let roles: [(ColorScheme, [UInt32])] = [
-            (.light, [0xF6F8FA, 0xFFFFFF, 0x231B32, 0x60566E, 0x008CE0, 0x00A677,
+        let roles: [(NSAppearance.Name, [UInt32])] = [
+            (.aqua, [0xF6F8FA, 0xFFFFFF, 0x231B32, 0x60566E, 0x008CE0, 0x00A677,
                       0xE10067, 0xBF8A00, 0x5260BD, 0xC31978, 0x716B80, 0x2E579E, 0x9D5200, 0xFCE7CC]),
-            (.dark, [0x100E18, 0x20182C, 0xFFFFFF, 0xC5C3C8, 0x00B0FF, 0x69F0AE,
+            (.darkAqua, [0x100E18, 0x20182C, 0xFFFFFF, 0xC5C3C8, 0x00B0FF, 0x69F0AE,
                      0xFF4081, 0xFFEA00, 0x5C6BC0, 0xF50057, 0xA19EA6, 0xFF4081, 0xFFAE58, 0x402A19])
         ]
-        let filterLabel = WorkspaceStyle.lightFilterLabel.resolve(in: EnvironmentValues())
-        XCTAssertEqual(filterLabel.red, 89 / 255, accuracy: 0.001)
-        XCTAssertEqual(filterLabel.green, 99 / 255, accuracy: 0.001)
-        XCTAssertEqual(filterLabel.blue, 110 / 255, accuracy: 0.001)
+        let filterLabel = WorkspaceStyle.lightFilterLabel.usingColorSpace(.sRGB)!
+        XCTAssertEqual(filterLabel.redComponent, 89 / 255, accuracy: 0.001)
+        XCTAssertEqual(filterLabel.greenComponent, 99 / 255, accuracy: 0.001)
+        XCTAssertEqual(filterLabel.blueComponent, 110 / 255, accuracy: 0.001)
         for (scheme, expected) in roles {
-            var environment = EnvironmentValues()
-            environment.colorScheme = scheme
-            let colors = [WorkspaceStyle.canvas(scheme), WorkspaceStyle.surface(scheme),
+            NSAppearance(named: scheme)!.performAsCurrentDrawingAppearance {
+            let colors = [WorkspaceStyle.canvas, WorkspaceStyle.surface,
                           WorkspaceStyle.text, WorkspaceStyle.subtext, WorkspaceStyle.localUsage,
-                          WorkspaceStyle.otherDevices(scheme), WorkspaceStyle.costColor(scheme),
-                          WorkspaceStyle.fastUsage(scheme), WorkspaceStyle.cacheRead,
+                          WorkspaceStyle.otherDevices, WorkspaceStyle.costColor,
+                          WorkspaceStyle.fastUsage, WorkspaceStyle.cacheRead,
                           WorkspaceStyle.cacheWrite, WorkspaceStyle.reasoningTokens, WorkspaceStyle.selection,
                           WorkspaceStyle.warning, WorkspaceStyle.warningSurface]
             for (color, rgb) in zip(colors, expected) {
-                let resolved = color.resolve(in: environment)
-                let actual = UInt32((resolved.red * 255).rounded()) << 16
-                    | UInt32((resolved.green * 255).rounded()) << 8 | UInt32((resolved.blue * 255).rounded())
+                let resolved = color.usingColorSpace(.sRGB)!
+                let actual = UInt32((resolved.redComponent * 255).rounded()) << 16
+                    | UInt32((resolved.greenComponent * 255).rounded()) << 8 | UInt32((resolved.blueComponent * 255).rounded())
                 XCTAssertEqual(actual, rgb, "Color in \(scheme)")
+            }
             }
         }
     }
@@ -143,19 +134,22 @@ final class PresentationDataTests: XCTestCase {
     }
 
     @MainActor func testInactivePanelDropdownUsesTheNativeButtonBackground() throws {
-        let dropdown = WorkspaceDropdownTrigger(label: "Tool", value: "All tools", width: 126) {}
-        let view = HStack(spacing: 0) {
-            WorkspacePanel { dropdown }.frame(width: 200)
-            dropdown.padding(18).frame(width: 200, alignment: .leading).background(Color.white)
+        let view = NSView(frame: CGRect(x: 0, y: 0, width: 400, height: 64))
+        view.wantsLayer = true
+        view.layer?.backgroundColor = NSColor.white.cgColor
+        let panelView = NativeCard(frame: NSRect(x: 0, y: 0, width: 200, height: 64))
+        view.addSubview(panelView)
+        for (parent, x) in [(panelView as NSView, 18), (view, 218)] {
+            let dropdown = WorkspaceDropdown(value: "All tools", options: ["All tools"], width: 126, title: { $0 }) { _ in }
+            dropdown.frame = NSRect(x: x, y: 19, width: 126, height: 26)
+            parent.addSubview(dropdown)
         }
-        .environment(\.colorScheme, .light)
-        .environment(\.controlActiveState, .inactive)
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 64),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.appearance = NSAppearance(named: .aqua)
-        window.contentViewController = NSHostingController(rootView: view)
+        window.contentView = view
         window.setContentSize(NSSize(width: 400, height: 64))
         window.orderBack(nil)
         let content = try XCTUnwrap(window.contentView)
@@ -179,18 +173,20 @@ final class PresentationDataTests: XCTestCase {
     }
 
     @MainActor func testModelHistoryFocusBrightensTheDateAndQuietsOtherMarksInBothAppearances() throws {
-        let mark = Color(red: 0.20, green: 0.60, blue: 0.70)
+        let mark = NSColor(srgbRed: 0.20, green: 0.60, blue: 0.70, alpha: 1)
         let plot = CGRect(x: 0, y: 10, width: 120, height: 20)
         let focus = CGRect(x: 40, y: 10, width: 40, height: 20)
 
-        func bitmap(in scheme: ColorScheme, showsFocus: Bool) throws -> NSBitmapImageRep {
-            let view = Rectangle().fill(mark)
-                .overlay {
-                    if showsFocus { ChartFocusShade(plot: plot, focus: focus) }
-                }
-                .frame(width: 120, height: 40)
-                .environment(\.colorScheme, scheme)
-            return NSBitmapImageRep(cgImage: try XCTUnwrap(ImageRenderer(content: view).cgImage))
+        func bitmap(in scheme: NSAppearance.Name, showsFocus: Bool) throws -> NSBitmapImageRep {
+            let view = OVBox(frame: NSRect(x: 0, y: 0, width: 120, height: 40))
+            view.surface = mark
+            view.corner = 0
+            if showsFocus {
+                let shade = ChartFocusShade(plot: plot, focus: focus)
+                shade.frame = view.bounds
+                view.addSubview(shade)
+            }
+            return try render(view, appearance: scheme, scale: 1)
         }
 
         func color(_ bitmap: NSBitmapImageRep, _ x: Int, _ y: Int) throws -> NSColor {
@@ -201,10 +197,10 @@ final class PresentationDataTests: XCTestCase {
             abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent)
         }
 
-        for scheme: ColorScheme in [.light, .dark] {
+        for scheme: NSAppearance.Name in [.aqua, .darkAqua] {
             let normal = try bitmap(in: scheme, showsFocus: false)
             let history = try bitmap(in: scheme, showsFocus: true)
-            let surface = try XCTUnwrap(NSColor(WorkspaceStyle.surface(scheme)).usingColorSpace(.sRGB))
+            let surface = NSColor(rgb: scheme == .aqua ? 0xFFFFFF : 0x20182C)
             let rest = try color(normal, 60, 20)
             XCTAssertGreaterThan(try color(history, 60, 20).redComponent, rest.redComponent + 0.05)
             XCTAssertLessThan(distance(try color(history, 20, 20), surface), distance(rest, surface) * 0.75)
@@ -218,15 +214,14 @@ final class PresentationDataTests: XCTestCase {
         defer { hover.update(nil) }
         let view = HabitsDistribution(title: "Period", values: [70, 100], labels: ["A", "B"],
                                       fullLabels: ["A", "B"], hover: hover)
-            .frame(width: 160, height: 110)
-            .background(WorkspaceStyle.surface(.dark))
-            .environment(\.colorScheme, .dark)
+        view.frame = NSRect(x: 0, y: 0, width: 160, height: 110)
+        view.surface = WorkspaceStyle.surface
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 160, height: 110),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.appearance = NSAppearance(named: .darkAqua)
-        window.contentViewController = NSHostingController(rootView: view)
+        window.contentView = view
         window.setContentSize(NSSize(width: 160, height: 110))
         window.orderBack(nil)
         let content = try XCTUnwrap(window.contentView)
@@ -255,16 +250,32 @@ final class PresentationDataTests: XCTestCase {
         XCTAssertLessThan(emphasized.first.blueComponent, rest.first.blueComponent - 0.04)
     }
 
+    @MainActor private func render(_ view: NSView, appearance: NSAppearance.Name, scale: Int) throws -> NSBitmapImageRep {
+        let size = view.frame.size
+        let window = NSWindow(contentRect: view.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.appearance = NSAppearance(named: appearance)
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width) * scale,
+            pixelsHigh: Int(size.height) * scale, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+            isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        rep.size = size
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep
+    }
+
     @MainActor func testRankingBarPaintsBothFastPortionsAtFullHeight() throws {
         let bar = OverviewShareBar(total: 200, amount: 120, other: 50, fast: 30, otherFast: 20, height: 5)
-            .frame(width: 200).environment(\.colorScheme, .light)
-        let view = HStack(spacing: 0) {
-            bar
-            Rectangle().fill(WorkspaceStyle.fastUsage(.light)).frame(width: 20, height: 5)
-        }
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 2
-        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+        let view = OVBox(frame: NSRect(x: 0, y: 0, width: 220, height: 5))
+        bar.frame = NSRect(x: 0, y: 0, width: 200, height: 5)
+        view.addSubview(bar)
+        let sample = OVBox(frame: NSRect(x: 200, y: 0, width: 20, height: 5))
+        sample.surface = WorkspaceStyle.fastUsage
+        sample.corner = 0
+        view.addSubview(sample)
+        let bitmap = try render(view, appearance: .aqua, scale: 2)
         XCTAssertEqual(bitmap.pixelsWide, 440)
         XCTAssertEqual(bitmap.pixelsHigh, 10)
         let fast = try XCTUnwrap(bitmap.colorAt(x: 420, y: 5)?.usingColorSpace(.sRGB))
@@ -584,15 +595,16 @@ final class PresentationDataTests: XCTestCase {
                 XCTAssertTrue(items.contains(.page(page)))
             }
         }
-        XCTAssertNil(DashboardMotion.animation(DashboardMotion.tab, reduceMotion: true))
-        XCTAssertNotNil(DashboardMotion.animation(DashboardMotion.tab, reduceMotion: false))
+        XCTAssertNil(DashboardMotion.duration(DashboardMotion.tabDuration, reduceMotion: true))
+        XCTAssertNotNil(DashboardMotion.duration(DashboardMotion.tabDuration, reduceMotion: false))
     }
 
     @MainActor func testFilterButtonSizeIsIndependentOfCountAndScanIndicator() {
         let store = UsageStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         func size(isSpeed: Bool) -> CGSize {
-            let button = DashboardFilterButton(sectionKey: "test", isSpeed: isSpeed, deviceScope: nil)
-            return NSHostingView(rootView: button.environment(store)).fittingSize
+            let button = DashboardFilterButton(store: store, scopeChange: { _ in })
+            button.refresh(speed: isSpeed, scope: nil)
+            return button.intrinsicContentSize
         }
         let initial = size(isSpeed: false)
         store.filter.client = "codex"
@@ -620,10 +632,9 @@ final class PresentationDataTests: XCTestCase {
                                  details: [detail], hourly: nil)
         func height(width: CGFloat, page: Int) -> CGFloat {
             store.reportFilter = .init(offset: page * 50, limit: 50)
-            let view = RecordsView(report: report, isActive: false, selectedID: nil, compactColumns: false,
+            let view = RecordsView(store: store, report: report, isActive: false, selectedID: nil, compactColumns: false,
                                    openDetail: { _ in }, openDatePicker: {})
-            return NSHostingView(rootView: view.environment(store).frame(width: width)
-                .fixedSize(horizontal: false, vertical: true)).fittingSize.height
+            return view.footerHeight(width: width)
         }
         XCTAssertGreaterThan(height(width: 500, page: 0), height(width: 1000, page: 0))
         for width: CGFloat in [500, 620, 700, 760, 1000] {
@@ -632,5 +643,85 @@ final class PresentationDataTests: XCTestCase {
                 XCTAssertEqual(height(width: width, page: page), initial, accuracy: 0.5)
             }
         }
+    }
+
+    @MainActor func testRecordColumnsAndTemplateIconsFitNarrowDarkWindows() throws {
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let record = UsageDetail(source: "fixture", batchId: "one", key: "first", client: "codex", provider: "openai",
+                                 model: "gpt-5-codex", date: "2026-01-02", timezone: "Asia/Shanghai", sessionId: nil,
+                                 timestampMs: nil, tokens: .init(input: 300, output: 740, cacheRead: 0, cacheWrite: 0, reasoning: 0),
+                                 requests: 1, sourceCostUsd: nil, estimatedCostUsd: 1.68, costBasis: nil, priceSnapshotId: nil,
+                                 metadata: .null)
+        let report = UsageReport(revision: 1, summary: summary(1040, cost: 1.68), daily: [], clients: [], providers: [],
+                                 models: [], details: [record], hourly: nil)
+        let list = RecordsView(store: store, report: report, isActive: true, selectedID: nil,
+                               compactColumns: false, openDetail: { _ in }, openDatePicker: {})
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 566, height: 480),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = list
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.orderBack(nil)
+        func descendants(_ view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap { descendants($0) }
+        }
+        for width: CGFloat in [566, 940, 516] {
+            window.setContentSize(.init(width: width, height: 480))
+            list.layoutSubtreeIfNeeded()
+            list.displayIfNeeded()
+            let views = descendants(list)
+            let table = try XCTUnwrap(views.compactMap { $0 as? NSTableView }.first)
+            let cell = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+            let row = cell.convert(cell.bounds, to: list)
+            XCTAssertLessThanOrEqual(row.maxX, width + 1)
+            let readings = views.compactMap { $0 as? DashboardRollingValue }
+            XCTAssertEqual(readings.count, 3)
+            let cost = try XCTUnwrap(readings.last)
+            XCTAssertLessThanOrEqual(cost.convert(cost.bounds, to: list).maxX, width - 10)
+            XCTAssertGreaterThanOrEqual(cost.bounds.width, cost.intrinsicContentSize.width)
+            let icons = cell.subviews.compactMap { $0 as? NSImageView }.filter { !$0.isHidden }
+            XCTAssertEqual(icons.count, 2)
+            XCTAssertTrue(icons.allSatisfy { $0.image?.isTemplate == true && $0.contentTintColor == NSColor.labelColor })
+            XCTAssertTrue(icons.allSatisfy { $0.bounds.size == NSSize(width: 14, height: 14) })
+        }
+    }
+
+    @MainActor func testLongRecordModelKeepsFastVisibleAndItsFullTitleSelectable() throws {
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let name = "shared-provider-model-family-long-production-name-2026-12-10-xhigh"
+        let record = UsageDetail(source: "fixture", batchId: "one", key: "first", client: "codex", provider: "openai",
+                                 model: name, date: "2026-01-02", timezone: nil, sessionId: nil,
+                                 timestampMs: nil, tokens: .init(input: 300, output: 740, cacheRead: 0, cacheWrite: 0, reasoning: 0),
+                                 requests: 1, sourceCostUsd: nil, estimatedCostUsd: 1.68, costBasis: nil, priceSnapshotId: nil,
+                                 metadata: .object(["inferenceSpeed": .object(["speed": .string("fast"), "source": .string("reported")])]))
+        let report = UsageReport(revision: 1, summary: summary(1040, cost: 1.68), daily: [], clients: [], providers: [],
+                                 models: [], details: [record], hourly: nil)
+        let workspace = RecordWorkspace(store: store, report: report, openDatePicker: {})
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 516, height: 480),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = workspace
+        window.orderBack(nil)
+        workspace.layoutSubtreeIfNeeded()
+
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap { descendants($0) } }
+        let table = try XCTUnwrap(descendants(workspace).compactMap { $0 as? NSTableView }.first)
+        let cell = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        let badge = try XCTUnwrap(cell.subviews.first { $0.identifier?.rawValue == "Tokenory.record.fast" })
+        XCTAssertFalse(badge.isHidden)
+        XCTAssertTrue(cell.bounds.contains(badge.frame))
+        XCTAssertTrue(cell.accessibilityLabel()?.contains(name) == true)
+
+        window.setContentSize(.init(width: 1000, height: 480))
+        workspace.layoutSubtreeIfNeeded()
+        workspace.select(record)
+        workspace.layoutSubtreeIfNeeded()
+        let title = try XCTUnwrap(descendants(workspace).compactMap { $0 as? NSTextField }.first { $0.stringValue == name })
+        XCTAssertTrue(title.isSelectable)
+        XCTAssertEqual(title.lineBreakMode, .byTruncatingMiddle)
+        XCTAssertLessThan(title.frame.width, title.intrinsicContentSize.width)
+        XCTAssertEqual(title.toolTip, name)
     }
 }

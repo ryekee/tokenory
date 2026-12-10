@@ -1,138 +1,9 @@
-// [INPUT]: Shared usage filters, named device catalogs and the Records conversation selection.
-// [OUTPUT]: Grouped filters with stable toolbar geometry across busy and counted states, and conversation selection.
-// [POS]: Filter toolbar; the conversation lookup runs only while its popover is open.
-// [PROTOCOL]: Update this header on change, then check AGENTS.md
-import SwiftUI
+// [INPUT]: Scope, available dimensions, agent capabilities and conversation lookup results.
+// [OUTPUT]: Fixed-width filter trigger, searchable native popovers and conversation selection.
+// [POS]: No report work runs during typing except a cancellable debounced conversation lookup.
+import AppKit
 
-struct DashboardFilterButton: View {
-    @Environment(UsageStore.self) private var store
-    @State private var showing = false
-    let sectionKey: String
-    let isSpeed: Bool
-    let deviceScope: Binding<OverviewDeviceScope>?
-
-    private var filterCount: Int {
-        if isSpeed { return [store.turnClient, store.turnModel].compactMap { $0 }.count }
-        return [store.filter.client, store.filter.provider, store.filter.model].compactMap { $0 }.count
-            + ((deviceScope?.wrappedValue ?? .all) == .all ? 0 : 1)
-    }
-
-    var body: some View {
-        Button { showing.toggle() } label: {
-            HStack(spacing: 4) {
-                ZStack {
-                    if isSpeed && store.turnsLoading && store.turnAnalytics != nil {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        DesktopLineSymbol(.filter, size: 16)
-                    }
-                }
-                .frame(width: 16, height: 16)
-                Text(L("filter.title"))
-                Text(verbatim: String(filterCount)).monospacedDigit()
-                    .opacity(filterCount == 0 ? 0 : 1).accessibilityHidden(true)
-            }
-        }
-        .accessibilityIdentifier("dashboard-filters")
-        .accessibilityLabel(L("filter.title"))
-        .accessibilityValue(String(filterCount))
-        .onChange(of: sectionKey) { _, _ in showing = false }
-        .popover(isPresented: $showing, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 12) {
-                if isSpeed {
-                    speedFilters
-                } else {
-                    UsageFiltersView(scope: deviceScope?.wrappedValue ?? .local)
-                    if let deviceScope {
-                        LabeledContent(L("filter.device_source")) {
-                            WorkspaceDropdown(
-                                label: L("filter.device_source"), selection: deviceScope,
-                                options: store.cloud.deviceScopes, width: 180,
-                                title: store.cloud.scopeTitle
-                            )
-                        }
-                    }
-                }
-            }
-            .labeledContentStyle(FilterRowStyle())
-            .padding(16)
-            .frame(width: 328)
-        }
-    }
-
-    @ViewBuilder
-    private var speedFilters: some View {
-        LabeledContent {
-            WorkspaceDropdown(
-                label: L("field.tool"),
-                selection: Binding(
-                    get: { store.turnClient ?? "" },
-                    set: { store.turnClient = $0.isEmpty ? nil : $0; store.turnModel = nil }
-                ),
-                options: [""] + (store.turnAnalytics?.capabilities.filter(\.supported).map(\.client) ?? ["codex"]),
-                width: 180,
-                title: { $0.isEmpty ? L("filter.tools") : clientName($0) },
-                brand: { $0.isEmpty ? nil : ($0, .tool) }
-            )
-        } label: {
-            HStack(spacing: 4) {
-                Text(L("field.tool"))
-                if let capabilities = store.turnAnalytics?.capabilities, !capabilities.isEmpty {
-                    WorkspaceInfoPopover(title: L("turns.support")) {
-                        AgentCoveragePopover(capabilities: capabilities)
-                    }
-                }
-            }
-        }
-        LabeledContent(L("field.model")) {
-            WorkspaceModelDropdown(
-                selection: Binding(
-                    get: { store.turnModel ?? "" },
-                    set: { store.turnModel = $0.isEmpty ? nil : $0 }
-                ),
-                models: Array(Set((store.turnAnalytics?.models ?? []) + [store.turnModel].compactMap { $0 }))
-            )
-        }
-    }
-}
-
-private struct FilterRowStyle: LabeledContentStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack {
-            configuration.label
-            Spacer(minLength: 8)
-            configuration.content
-        }
-    }
-}
-
-struct UsageFiltersView: View {
-    @Environment(UsageStore.self) private var store
-    let scope: OverviewDeviceScope
-
-    var body: some View {
-        let catalogs = store.cloud.filterCatalogs(for: scope, local: store.catalog)
-        LabeledContent(L("field.tool")) {
-            WorkspaceDropdown(
-                label: L("field.tool"), selection: dimension(\.client),
-                options: [""] + Self.rankedFilterKeys(catalogs.flatMap(\.clients)),
-                width: 180, title: { $0.isEmpty ? L("filter.tools") : clientName($0) },
-                brand: { $0.isEmpty ? nil : ($0, .tool) }
-            )
-        }
-        LabeledContent(L("field.provider")) {
-            WorkspaceDropdown(
-                label: L("field.provider"), selection: dimension(\.provider),
-                options: [""] + Self.rankedFilterKeys(catalogs.flatMap(\.providers)),
-                width: 180, title: { $0.isEmpty ? L("filter.providers") : $0 },
-                brand: { $0.isEmpty ? nil : ($0, .provider) }
-            )
-        }
-        LabeledContent(L("field.model")) {
-            WorkspaceModelDropdown(selection: dimension(\.model), models: Array(Set(catalogs.flatMap(\.models).map(\.key))))
-        }
-    }
-
+enum UsageFiltersView {
     static func rankedFilterKeys(_ groups: [UsageGroup]) -> [String] {
         var tokensByKey: [String: Int64] = [:]
         for group in groups {
@@ -143,150 +14,237 @@ struct UsageFiltersView: View {
             return left.key < right.key
         }.map(\.key)
     }
-
-    private func dimension(_ keyPath: WritableKeyPath<UsageFilter, String?>) -> Binding<String> {
-        Binding(
-            get: { store.filter[keyPath: keyPath] ?? "" },
-            set: { value in
-                var filter = store.filter
-                filter[keyPath: keyPath] = value.isEmpty ? nil : value
-                filter.offset = 0
-                store.filter = filter
-            }
-        )
-    }
 }
 
-struct WorkspaceModelDropdown: View {
-    @Binding var selection: String
-    let models: [String]
-    var width: CGFloat = 180
-    var flexibleWidth = false
-
-    var body: some View {
-        let alphabeticalModels = models.sorted { left, right in
-            let order = left.localizedStandardCompare(right)
-            return order == .orderedSame ? left < right : order == .orderedAscending
-        }
-        WorkspaceDropdown(
-            label: L("field.model"), selection: $selection, options: alphabeticalModels, width: width, popoverWidth: 330,
-            search: .init(prompt: L("filter.search_models"), noResults: L("filter.no_models"), clearValue: ""),
-            flexibleWidth: flexibleWidth,
-            title: { $0.isEmpty ? L("filter.models") : $0 },
-            brand: { $0.isEmpty ? nil : ($0, .model) }
-        )
+final class DashboardFilterButton: ActionButton {
+    private let store: UsageStore
+    private let scopeChange: (OverviewDeviceScope) -> Void
+    private var scope: OverviewDeviceScope?
+    private var speed = false
+    private let spinner = UI.spinner()
+    override var intrinsicContentSize: NSSize {
+        .init(
+            width: ceil((L("filter.title") as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width)
+                + 60, height: 28)
     }
-}
-
-struct ConversationPicker: View {
-    @Environment(UsageStore.self) private var store
-    @State private var showing = false
-    @State private var search = ""
-    @State private var completedLookup: ConversationLookup?
-    @State private var loading = false
-    @State private var options: [UsageConversation] = []
-    @State private var failed = false
-    @FocusState private var searchFocused: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var lookup: ConversationLookup {
-        var filter = store.filter
-        filter.offset = 0
-        return ConversationLookup(filter: filter, search: search.trimmingCharacters(in: .whitespacesAndNewlines))
+    init(store: UsageStore, scopeChange: @escaping (OverviewDeviceScope) -> Void) {
+        self.store = store
+        self.scopeChange = scopeChange
+        super.init("", action: {})
+        identifier = .init("dashboard-filters")
+        setAccessibilityIdentifier("dashboard-filters")
+        setAccessibilityLabel(L("filter.title"))
+        invoke = { [weak self] in self?.showChoices() }
+        imagePosition = .imageLeading
+        addSubview(spinner)
+        refresh(speed: false, scope: nil)
     }
-
-    var body: some View {
-        let selected = store.recordConversation
-        let title = selected.map(conversationName) ?? L("record.conversations_all")
-        Button {
-            search = ""
-            completedLookup = nil
-            loading = false
-            showing = true
-        } label: {
-            Label {
-                Text(selected == nil ? L("record.conversation") : title)
-                    .lineLimit(1).truncationMode(.tail).frame(maxWidth: 112)
-                    .fixedSize(horizontal: true, vertical: false)
-            } icon: {
-                DesktopLineSymbol(.conversation, size: 16)
-            }
-            .labelStyle(.titleAndIcon)
+    override func layout() {
+        super.layout()
+        spinner.frame = NSRect(x: 8, y: (bounds.height - 16) / 2, width: 16, height: 16)
+    }
+    func refresh(speed: Bool, scope: OverviewDeviceScope?) {
+        self.speed = speed
+        self.scope = scope
+        let count =
+            speed
+            ? [store.turnClient, store.turnModel].compactMap { $0 }.count
+            : [store.filter.client, store.filter.provider, store.filter.model].compactMap { $0 }.count
+                + ((scope ?? .all) == .all ? 0 : 1)
+        let busy = speed && store.turnsLoading && store.turnAnalytics != nil
+        image = busy ? NSImage(size: NSSize(width: 16, height: 16)) : UI.line(.filter)
+        if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        title = L("filter.title") + " " + (count > 0 ? String(count) : "\u{2007}")
+        setAccessibilityValue(String(count))
+    }
+    private func showChoices() {
+        let root = UI.column([], gap: 12, inset: 16).sized(328)
+        populate(root)
+        present(root)
+    }
+    private func populate(_ root: NSStackView) {
+        root.clearRows()
+        let store = store
+        let catalogs = store.cloud.filterCatalogs(for: scope ?? .local, local: store.catalog)
+        func add(_ label: String, _ dropdown: NSView, extra: NSView? = nil) {
+            dropdown.setAccessibilityLabel(L(label))
+            var controls: [NSView] = [UI.label(L(label))]
+            if let extra { controls.append(extra) }
+            root.addWide(UI.row(controls + [UI.gap(), dropdown], gap: 5))
         }
-        .accessibilityIdentifier("dashboard-conversation")
-        .accessibilityLabel(L("record.conversation"))
-        .accessibilityValue(title)
-        .popover(isPresented: $showing, arrowEdge: .bottom) {
-            let request = lookup
-            let refreshing = completedLookup != nil && (loading || completedLookup != request)
-            VStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    WorkspaceDropdownSearchField(prompt: L("record.conversation_search"), text: $search, focus: $searchFocused) {
-                        if completedLookup == request, let first = options.first { select(first) }
-                    }
-                    if refreshing {
-                        ProgressView().controlSize(.small)
-                            .padding(.trailing, 14)
-                            .accessibilityLabel(L("usage.loading"))
-                    }
+        func choices(
+            _ values: [String], _ key: WritableKeyPath<UsageFilter, String?>,
+            _ selected: String?, _ kind: BrandKind, _ all: String
+        ) -> WorkspaceDropdown<String> {
+            let dropdown = WorkspaceDropdown(
+                value: selected ?? "", options: [""] + values, width: 180,
+                title: {
+                    $0.isEmpty ? L(all) : kind == .tool ? clientName($0) : $0
                 }
-                Divider()
-                option(nil).padding(6)
-                Divider()
-                if completedLookup == nil {
-                    ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(16)
-                        .accessibilityLabel(L("usage.loading"))
-                } else if failed {
-                    HStack {
-                        Text(L("record.conversations_failed")).foregroundStyle(.secondary)
-                        Button(L("action.retry")) { Task { await load(request) } }
-                    }.padding(16)
-                } else if options.isEmpty {
-                    Text(L("record.conversations_empty")).foregroundStyle(.secondary).padding(16)
-                } else if options.count <= 4 {
-                    conversationRows
-                        .opacity(refreshing ? 0.65 : 1)
-                        .animation(DashboardMotion.animation(DashboardMotion.state, reduceMotion: reduceMotion), value: refreshing)
+            ) { [weak self, weak root] value in
+                guard let self else { return }
+                let option = value.isEmpty ? nil : value
+                if self.speed {
+                    if kind == .tool {
+                        store.turnClient = option
+                        store.turnModel = nil
+                    } else {
+                        store.turnModel = option
+                    }
                 } else {
-                    ScrollView { conversationRows }
-                        .frame(height: 300)
-                        .opacity(refreshing ? 0.65 : 1)
-                        .animation(DashboardMotion.animation(DashboardMotion.state, reduceMotion: reduceMotion), value: refreshing)
+                    var f = store.filter
+                    f[keyPath: key] = option
+                    f.offset = 0
+                    store.filter = f
                 }
+                if let root, self.speed && kind == .tool { self.populate(root) }
             }
-            .frame(width: 385)
-            .onAppear { searchFocused = true }
-            .task(id: request) { await load(request) }
+            dropdown.icon = { $0.isEmpty ? nil : Brand.image($0, kind: kind) }
+            if kind == .model { dropdown.searchPrompt = L("filter.search_models") }
+            return dropdown
+        }
+        let tools =
+            speed
+            ? store.turnAnalytics?.capabilities.filter(\.supported).map(\.client) ?? ["codex"]
+            : UsageFiltersView.rankedFilterKeys(catalogs.flatMap(\.clients))
+        let help = UI.icon("info.circle", L("turns.support"), {})
+        let capabilities = store.turnAnalytics?.capabilities ?? []
+        help.invoke = { [weak help] in help?.present(AgentCoveragePopover(capabilities: capabilities)) }
+        add(
+            "field.tool", choices(tools, \.client, speed ? store.turnClient : store.filter.client, .tool, "filter.tools"),
+            extra: speed && !capabilities.isEmpty ? help : nil)
+        if !speed {
+            add(
+                "field.provider",
+                choices(
+                    UsageFiltersView.rankedFilterKeys(catalogs.flatMap(\.providers)),
+                    \.provider, store.filter.provider, .provider, "filter.providers"))
+        }
+        let models =
+            speed
+            ? (store.turnAnalytics?.models ?? []) + [store.turnModel].compactMap { $0 }
+            : catalogs.flatMap(\.models).map(\.key)
+        add(
+            "field.model",
+            choices(
+                Set(models).sorted { $0.localizedStandardCompare($1) == .orderedAscending },
+                \.model, speed ? store.turnModel : store.filter.model, .model, "filter.models"))
+        if let scope {
+            add(
+                "filter.device_source",
+                WorkspaceDropdown(
+                    value: scope, options: store.cloud.deviceScopes, width: 180,
+                    title: store.cloud.scopeTitle
+                ) { [weak self, weak root] selected in
+                    self?.scopeChange(selected)
+                    self?.scope = selected
+                    if let root { self?.populate(root) }
+                })
         }
     }
+}
 
-    private var conversationRows: some View {
-        LazyVStack(spacing: 2) {
-            ForEach(options) { option($0) }
-        }.padding(6)
+final class ConversationPicker: ActionButton {
+    private let store: UsageStore
+    private var request: Task<Void, Never>?
+    private var lastListHeight: CGFloat = 320
+    init(store: UsageStore) {
+        self.store = store
+        super.init("", action: {})
+        image = UI.line(.conversation)
+        imagePosition = .imageLeading
+        setAccessibilityIdentifier("dashboard-conversation")
+        setAccessibilityLabel(L("record.conversation"))
+        lineBreakMode = .byTruncatingTail
+        invoke = { [weak self] in self?.open() }
+        refresh()
     }
-
-    private func option(_ conversation: UsageConversation?) -> some View {
-        let selected = store.recordConversation?.id == conversation?.id
-        return WorkspaceDropdownRow(selected: selected, action: { select(conversation) }) {
-            if let conversation {
-                BrandIcon(name: conversation.id.client, kind: .tool)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(conversationName(conversation)).lineLimit(2).multilineTextAlignment(.leading)
-                    Text(conversationContext(conversation))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+    func refresh() {
+        title = store.recordConversation.map(conversationName) ?? L("record.conversation")
+        setAccessibilityValue(title)
+    }
+    private func open() {
+        let root = UI.column([], gap: 0).sized(376)
+        let search = SearchBox(L("record.conversation_search"))
+        let rows = UI.column([], gap: 2, inset: 6)
+        let progress = UI.spinner()
+        root.addWide(UI.column([UI.row([search, progress])], inset: 12))
+        root.addWide(UI.rule())
+        let allRow = ChoiceRow(L("record.conversations_all"), selected: store.recordConversation == nil) { [weak self] in
+            self?.select(nil)
+        }
+        let allWrap = UI.column([], inset: 6)
+        allWrap.addWide(allRow)
+        root.addWide(allWrap)
+        root.addWide(UI.rule())
+        let list = UI.scroll(rows)
+        let height = list.heightAnchor.constraint(equalToConstant: lastListHeight)
+        height.isActive = true
+        root.addWide(list)
+        let popover = present(root, edge: .maxY)
+        search.didChange = { [weak self, weak popover, weak rows, weak root, weak progress] term in
+            guard let self else { return }
+            self.request?.cancel()
+            progress?.startAnimation(nil)
+            rows?.alphaValue = 0.65
+            var filter = self.store.filter
+            filter.offset = 0
+            let lookup = ConversationLookup(filter: filter, search: term.trimmingCharacters(in: .whitespacesAndNewlines))
+            let store = self.store
+            self.request = Task { [weak self, weak rows, weak root, weak progress, weak popover] in
+                do {
+                    if !lookup.search.isEmpty { try await Task.sleep(for: .milliseconds(180)) }
+                    let results = try await store.findConversations(lookup)
+                    guard let self, let rows, !Task.isCancelled, popover?.isShown == true else { return }
+                    rows.clearRows()
+                    if results.isEmpty {
+                        let empty = UI.label(L("record.conversations_empty"), 12, .regular, .secondaryLabelColor)
+                        rows.addWide(UI.column([empty], inset: 10))
+                    }
+                    for item in results {
+                        rows.addWide(
+                            ChoiceRow(
+                                self.conversationName(item), selected: store.recordConversation?.id == item.id,
+                                icon: Brand.image(item.id.client, kind: .tool), subtitle: self.conversationContext(item)
+                            ) { [weak self] in
+                                self?.select(item)
+                            })
+                    }
+                    if lookup.search.isEmpty {
+                        let targetHeight = min(320, max(54, CGFloat(results.count) * 46 + 12))
+                        self.lastListHeight = targetHeight
+                        if abs(height.constant - targetHeight) > 0.5 {
+                            height.constant = targetHeight
+                            if let root { popover?.contentSize = root.fittingSize }
+                        }
+                    }
+                } catch {
+                    guard !Task.isCancelled, let rows else { return }
+                    rows.clearRows()
+                    rows.addWide(
+                        UI.row([
+                            UI.label(L("record.conversations_failed")),
+                            ActionButton(L("action.retry")) { [weak self] in
+                                self?.popup?.close()
+                                self?.open()
+                            },
+                        ]))
                 }
-            } else {
-                Text(L("record.conversations_all"))
+                progress?.stopAnimation(nil)
+                rows?.alphaValue = 1
             }
         }
+        search.submit = { [weak rows] in
+            if rows?.alphaValue == 1 { (rows?.arrangedSubviews.first as? NSButton)?.performClick(nil) }
+        }
+        search.didChange("")
     }
-
     private func select(_ conversation: UsageConversation?) {
+        request?.cancel()
+        popup?.close()
         store.selectConversation(conversation)
-        showing = false
+        refresh()
     }
-
     private func conversationName(_ conversation: UsageConversation) -> String {
         conversation.title ?? "\(clientName(conversation.id.client)) · \(lastActivity(conversation))"
     }
@@ -310,21 +268,4 @@ struct ConversationPicker: View {
         return Localization.day(conversation.lastDate)
     }
 
-    private func load(_ request: ConversationLookup) async {
-        guard !Task.isCancelled, showing, lookup == request else { return }
-        loading = true
-        do {
-            if !request.search.isEmpty { try await Task.sleep(for: .milliseconds(180)) }
-            let matches = try await store.findConversations(request)
-            guard !Task.isCancelled, showing, lookup == request else { return }
-            options = matches
-            failed = false
-        } catch {
-            guard !Task.isCancelled, showing, lookup == request else { return }
-            options = []
-            failed = true
-        }
-        completedLookup = request
-        loading = false
-    }
 }

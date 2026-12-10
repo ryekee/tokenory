@@ -1,183 +1,219 @@
-// [INPUT]: 当前用量筛选范围与日历交互。
-// [OUTPUT]: 单色工具栏图标和日期浮层，支持点选单日、范围及移动所选日期。
-// [POS]: 统计窗口的日期工具栏控件与原生弹窗。
-// [PROTOCOL]: Update this header on change, then check AGENTS.md
-import SwiftUI
+// [INPUT]: A localized reporting calendar and a copy of the selected date range.
+// [OUTPUT]: Two-month editing, immediate presets and explicit commit or cancellation.
+// [POS]: Native toolbar presentation. Only applying writes a custom range to the store.
+import AppKit
 
-struct UsageDatePicker: View {
-    @Environment(UsageStore.self) private var store
-    @Binding var presentation: DateRangeDraft?
-    @Environment(\.layoutDirection) private var layoutDirection
-
-    private var title: String {
-        if store.dateRange == .custom, let from = store.filter.from, let to = store.filter.to { return Localization.dateRange(from, to) }
-        return store.dateRange.title
+final class UsageDatePicker: ActionButton {
+    private let store: UsageStore
+    init(store: UsageStore) {
+        self.store = store
+        super.init("", action: {})
+        invoke = { [weak self] in self?.showCalendar() }
+        image = UI.line(.calendar)
+        imagePosition = .imageLeading
+        setAccessibilityLabel(L("field.date"))
+        refresh()
     }
-
-    var body: some View {
-        ControlGroup {
-            calendarButton
-            stepButton(.earlier, icon: .chevronLeft, title: L("calendar.previous_range"))
-            stepButton(.later, icon: .chevronRight, title: L("calendar.next_range"))
+    func refresh() {
+        if store.dateRange == .custom, let from = store.filter.from, let to = store.filter.to {
+            title = Localization.dateRange(from, to)
+        } else {
+            title = store.dateRange.title
         }
+        setAccessibilityValue(title)
     }
-
-    private var calendarButton: some View {
-        let title = title
-        return Button {
-            guard presentation == nil else { return }
-            presentation = DateRangeDraft(filter: store.filter, selectedRange: store.dateRange)
-        } label: {
-            Label {
-                Text(title).lineLimit(1)
-            } icon: {
-                DesktopLineSymbol(.calendar, size: 16)
-            }
-        }
-        .labelStyle(.titleAndIcon)
-        .accessibilityLabel(L("field.date")).accessibilityValue(title)
-        .popover(item: $presentation, arrowEdge: .bottom) { draft in
-            DateRangePopover(
-                draft: draft,
-                selectPreset: { range in
-                    presentation = nil
-                    store.selectDateRange(range)
-                },
-                cancel: { presentation = nil },
-                apply: { start, end in
-                    presentation = nil
-                    store.selectCustomDateRange(start...end)
-                }
-            )
-        }
-    }
-
-    private func stepButton(_ step: UsageStore.DateStep, icon: DesktopLineGlyph, title: String) -> some View {
-        Button {
-            presentation = nil
-            store.stepDateRange(step)
-        } label: {
-            DesktopLineSymbol(icon, size: 16)
-                .scaleEffect(x: layoutDirection == .rightToLeft ? -1 : 1, y: 1)
-        }
-        .accessibilityLabel(title)
-        .disabled(store.steppedDateRange(step) == nil)
+    private func showCalendar() {
+        let calendar = DateRangePopover(store: store) { [weak self] in self?.popup?.close() }
+        present(calendar, size: calendar.frame.size)
     }
 }
 
-private struct DateRangePopover: View {
-    // Editing the draft locally keeps the presentation item stable until dismissal.
-    @State var draft: DateRangeDraft
-    let selectPreset: (UsageDateRange) -> Void
-    let cancel: () -> Void
-    let apply: (Date, Date) -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hoveredDay: Date?
+private final class CalendarDayButton: ActionButton {
+    enum RangeBand { case none, full, trailingHalf, leadingHalf }
+    var highlight: CGFloat = 0
+    var rangeBand: RangeBand = .none
+    var endpoint = false
+    var today = false
+    var hovered = false
+    var hover: (Bool) -> Void = { _ in }
+    private var area: NSTrackingArea?
 
-    private static let presets = UsageDateRange.allCases.filter { $0 != .custom }
-    private static let columns = Array(repeating: GridItem(.flexible(), spacing: 0), count: 7)
-
-    var body: some View {
-        let today = draft.calendar.startOfDay(for: .now)
-        VStack(spacing: 16) {
-            HStack(alignment: .top, spacing: 16) {
-                VStack(spacing: 3) {
-                    ForEach(Self.presets, id: \.self) { range in
-                        let selected = draft.selectedRange == range
-                        Button { selectPreset(range) } label: {
-                            HStack {
-                                Text(range.title)
-                                Spacer(minLength: 3)
-                                if selected { Image(systemName: "checkmark").font(.caption) }
-                            }
-                            .padding(.horizontal, 10).frame(height: 32).contentShape(Rectangle())
-                            .background(selected ? WorkspaceStyle.selection.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
-                        }.buttonStyle(WorkspaceHoverStyle())
-                    }
-                }.frame(width: 115).padding(.top, 35)
-                Divider()
-                VStack(spacing: 8) {
-                    HStack {
-                        Button { draft.moveMonth(-1) } label: { Image(systemName: "chevron.left").frame(width: 24, height: 24).contentShape(Rectangle()) }
-                            .buttonStyle(WorkspaceHoverStyle())
-                            .accessibilityLabel(L("calendar.previous_month"))
-                        Spacer()
-                        Text(L("range.custom")).font(.headline)
-                        Spacer()
-                        Button { draft.moveMonth(1) } label: { Image(systemName: "chevron.right").frame(width: 24, height: 24).contentShape(Rectangle()) }
-                            .buttonStyle(WorkspaceHoverStyle())
-                            .accessibilityLabel(L("calendar.next_month"))
-                    }
-                    HStack(alignment: .top, spacing: 18) {
-                        monthGrid(draft.firstMonth, today: today)
-                        monthGrid(draft.secondMonth, today: today)
-                    }
-                }
-            }.fixedSize(horizontal: false, vertical: true)
-            Divider()
-            HStack(spacing: 10) {
-                Text(draft.rangeLabel)
-                    .font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                Button(L("action.cancel"), action: cancel).keyboardShortcut(.cancelAction)
-                Button(L("action.apply")) {
-                    apply(draft.start, draft.end)
-                }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-            }
-        }.padding(18).frame(width: 660)
+    override init(_ label: String, action: @escaping () -> Void) {
+        super.init(label, action: action)
+        hoverBackground = false
     }
 
-    private func monthGrid(_ month: CalendarMonth, today: Date) -> some View {
-        VStack(spacing: 8) {
-            Text(month.label)
-                .font(.callout.weight(.medium)).frame(height: 24)
-            HStack(spacing: 0) {
-                ForEach(draft.weekdays.indices, id: \.self) { offset in
-                    Text(draft.weekdays[offset])
-                        .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
-                }
-            }
-            LazyVGrid(columns: Self.columns, spacing: 3) {
-                ForEach(month.cells.indices, id: \.self) { cell in
-                    if let day = month.cells[cell] {
-                        dayButton(day, today: today)
-                    } else { Color.clear.frame(height: 30).accessibilityHidden(true) }
-                }
-            }
-        }.frame(maxWidth: .infinity)
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard area == nil else { return }
+        let next = NSTrackingArea(rect: .zero, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect], owner: self)
+        addTrackingArea(next)
+        area = next
     }
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        hover(true)
+    }
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        hover(false)
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        if highlight > 0 {
+            WorkspaceStyle.selection.withAlphaComponent(highlight).setFill()
+            switch rangeBand {
+            case .none: break
+            case .full:
+                bounds.fill()
+            case .trailingHalf:
+                NSRect(x: bounds.midX, y: bounds.minY, width: bounds.width / 2, height: bounds.height).fill()
+            case .leadingHalf:
+                NSRect(x: bounds.minX, y: bounds.minY, width: bounds.width / 2, height: bounds.height).fill()
+            }
+        }
+        let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: (bounds.width - 30) / 2, dy: 0.5), xRadius: 6, yRadius: 6)
+        if endpoint || hovered {
+            (endpoint ? WorkspaceStyle.selection : NSColor.labelColor.withAlphaComponent(0.08)).setFill()
+            pill.fill()
+        }
+        if today && !endpoint {
+            WorkspaceStyle.selection.setStroke()
+            pill.stroke()
+        }
+        super.draw(dirtyRect)
+    }
+}
 
-    private func dayButton(_ day: CalendarMonth.Day, today: Date) -> some View {
-        let endpoint = day.date == draft.start || day.date == draft.end
-        let included = day.date >= draft.start && day.date <= draft.end
-        let hovered = hoveredDay == day.date
-        let previewIncluded: Bool = {
-            guard draft.isChoosingSecondDay, let hoveredDay else { return false }
-            let low = min(draft.start, hoveredDay), high = max(draft.start, hoveredDay)
-            return day.date >= low && day.date <= high
-        }()
-        let isToday = day.date == today
-        return Button { draft.selectDay(day.date) } label: {
-            Text("\(day.number)").font(.system(size: 12, weight: isToday ? .bold : .regular)).monospacedDigit()
-                .foregroundStyle(endpoint ? WorkspaceStyle.onSelection : Color.primary)
-                .frame(width: 30, height: 30)
-                .background(
-                    endpoint ? WorkspaceStyle.selection : (hovered ? Color.primary.opacity(0.08) : .clear),
-                    in: RoundedRectangle(cornerRadius: 6)
-                )
-                .overlay { if isToday && !endpoint { RoundedRectangle(cornerRadius: 6).strokeBorder(WorkspaceStyle.selection, lineWidth: 1) } }
-                .frame(maxWidth: .infinity).contentShape(Rectangle())
-                .background(included ? WorkspaceStyle.selection.opacity(0.12) : previewIncluded ? WorkspaceStyle.selection.opacity(0.07) : .clear)
-                .animation(DashboardMotion.animation(DashboardMotion.hover, reduceMotion: reduceMotion), value: hovered)
-                .animation(DashboardMotion.animation(DashboardMotion.hover, reduceMotion: reduceMotion), value: previewIncluded)
+private final class DateRangePopover: TopView {
+    private var draft: DateRangeDraft
+    private let store: UsageStore
+    private let close: () -> Void
+    private let range = UI.label("", 12, .regular, .secondaryLabelColor)
+    private var days = [Date: CalendarDayButton]()
+    private var hovering: Date?
+    private var presets = [UsageDateRange: ChoiceRow]()
+    private let months = TopView()
+
+    init(store: UsageStore, close: @escaping () -> Void) {
+        self.store = store
+        self.close = close
+        draft = DateRangeDraft(filter: store.filter, selectedRange: store.dateRange)
+        super.init(frame: NSRect(x: 0, y: 0, width: 660, height: 370))
+        for (index, preset) in UsageDateRange.allCases.filter({ $0 != .custom }).enumerated() {
+            let button = ChoiceRow(preset.title, selected: draft.selectedRange == preset) { [weak self] in
+                self?.close()
+                store.selectDateRange(preset)
+            }
+            button.frame = NSRect(x: 18, y: 54 + index * 35, width: 115, height: 32)
+            presets[preset] = button
+            addSubview(button)
         }
-        .buttonStyle(.plain)
-        .onHover { active in
-            if active { hoveredDay = day.date }
-            else if hoveredDay == day.date { hoveredDay = nil }
+        let divider = UI.rule()
+        divider.frame = NSRect(x: 148, y: 18, width: 1, height: 275)
+        addSubview(divider)
+        let previous = UI.icon("chevron.left", L("calendar.previous_month")) { [weak self] in self?.shift(-1) }
+        let next = UI.icon("chevron.right", L("calendar.next_month")) { [weak self] in self?.shift(1) }
+        let heading = UI.label(L("range.custom"), 13, .semibold)
+        heading.alignment = .center
+        for (v, x, w) in [(previous as NSView, 166, 26), (heading, 198, 408), (next, 616, 26)] {
+            v.frame = NSRect(x: x, y: 16, width: w, height: 26)
+            addSubview(v)
         }
-        .accessibilityLabel(day.label)
-        .accessibilityAddTraits(endpoint || included ? [.isSelected] : [])
+        months.frame = NSRect(x: 166, y: 48, width: 476, height: 250)
+        addSubview(months)
+        let line = UI.rule()
+        line.frame = NSRect(x: 18, y: 313, width: 624, height: 1)
+        addSubview(line)
+        let cancel = ActionButton(L("action.cancel"), action: close)
+        cancel.keyEquivalent = "\u{1b}"
+        let apply = ActionButton(L("action.apply")) { [weak self] in
+            guard let self else { return }
+            self.close()
+            store.selectCustomDateRange(self.draft.start...self.draft.end)
+        }
+        apply.keyEquivalent = "\r"
+        let footer = UI.row([range, UI.gap(), cancel, apply], gap: 10)
+        footer.frame = NSRect(x: 18, y: 326, width: 624, height: 28)
+        addSubview(footer)
+        shift(0)
+    }
+    private func shift(_ step: Int) {
+        if step != 0 { draft.moveMonth(step) }
+        days.removeAll()
+        months.subviews = []
+        hovering = nil
+        for (offset, month) in [draft.firstMonth, draft.secondMonth].enumerated() {
+            let x = CGFloat(offset) * 247
+            let title = UI.label(month.label, 12, .medium)
+            title.alignment = .center
+            title.frame = NSRect(x: x, y: 0, width: 229, height: 24)
+            months.addSubview(title)
+            for (i, label) in draft.weekdays.enumerated() {
+                let day = UI.label(label, 11, .regular, .secondaryLabelColor)
+                day.alignment = .center
+                day.frame = NSRect(x: x + CGFloat(i) * 32.7, y: 29, width: 32.7, height: 18)
+                months.addSubview(day)
+            }
+            for (index, cell) in month.cells.enumerated() {
+                guard let cell else { continue }
+                let button = CalendarDayButton(String(cell.number)) { [weak self] in
+                    self?.draft.selectDay(cell.date)
+                    self?.refresh()
+                }
+                button.today = draft.calendar.isDateInToday(cell.date)
+                button.isBordered = false
+                button.font = .monospacedDigitSystemFont(ofSize: 12, weight: button.today ? .bold : .regular)
+                button.frame = NSRect(
+                    x: x + CGFloat(index % 7) * 32.7, y: 53 + CGFloat(index / 7) * 33, width: 32.7, height: 30)
+                button.setAccessibilityLabel(cell.label)
+                button.hover = { [weak self] active in
+                    self?.hovering = active ? cell.date : nil
+                    self?.refresh()
+                }
+                months.addSubview(button)
+                days[cell.date] = button
+            }
+        }
+        refresh()
+    }
+    private func refresh() {
+        range.stringValue = draft.rangeLabel
+        for (key, preset) in presets {
+            preset.subviews.compactMap { $0 as? DesktopLineSymbol }.forEach { $0.isHidden = key != draft.selectedRange }
+        }
+        for (date, view) in days {
+            let previewRange: ClosedRange<Date>? =
+                draft.isChoosingSecondDay ? hovering.map { min(draft.start, $0)...max(draft.start, $0) } : nil
+            let included = (draft.start...draft.end).contains(date)
+            let preview = previewRange?.contains(date) == true
+            view.highlight = included ? 0.12 : preview ? 0.07 : 0
+            let activeRange = included ? (draft.start...draft.end) : previewRange
+            if let activeRange, activeRange.lowerBound < activeRange.upperBound, activeRange.contains(date) {
+                if date == activeRange.lowerBound {
+                    view.rangeBand = .trailingHalf
+                } else if date == activeRange.upperBound {
+                    view.rangeBand = .leadingHalf
+                } else {
+                    view.rangeBand = .full
+                }
+            } else {
+                view.rangeBand = .none
+            }
+            view.endpoint = date == draft.start || date == draft.end
+            let style = NSMutableParagraphStyle()
+            style.alignment = .center
+            let weight: NSFont.Weight = (view.today || view.endpoint) ? .semibold : .regular
+            let color: NSColor = view.endpoint ? WorkspaceStyle.onSelection : .labelColor
+            view.attributedTitle = NSAttributedString(
+                string: view.title,
+                attributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: weight),
+                    .foregroundColor: color,
+                    .paragraphStyle: style,
+                ])
+            view.setAccessibilityValue(included ? 1 : 0)
+            view.needsDisplay = true
+        }
     }
 }
 
@@ -226,9 +262,11 @@ struct DateRangeDraft: Identifiable {
         rangeFormatter.timeStyle = .none
 
         let first = calendar.dateInterval(of: .month, for: start)!.start
-        firstMonth = CalendarMonth(first: first, calendar: calendar, monthFormatter: monthFormatter, dayFormatter: dayFormatter)
+        firstMonth = CalendarMonth(
+            first: first, calendar: calendar, monthFormatter: monthFormatter, dayFormatter: dayFormatter)
         let next = calendar.date(byAdding: .month, value: 1, to: first)!
-        secondMonth = CalendarMonth(first: next, calendar: calendar, monthFormatter: monthFormatter, dayFormatter: dayFormatter)
+        secondMonth = CalendarMonth(
+            first: next, calendar: calendar, monthFormatter: monthFormatter, dayFormatter: dayFormatter)
     }
 
     var rangeLabel: String { rangeFormatter.string(from: start, to: end) }
@@ -237,11 +275,13 @@ struct DateRangeDraft: Identifiable {
         if delta < 0 {
             let date = calendar.date(byAdding: .month, value: -1, to: firstMonth.first)!
             secondMonth = firstMonth
-            firstMonth = CalendarMonth(first: date, calendar: calendar, monthFormatter: monthFormatter, dayFormatter: dayFormatter)
+            firstMonth = CalendarMonth(
+                first: date, calendar: calendar, monthFormatter: monthFormatter, dayFormatter: dayFormatter)
         } else {
             let date = calendar.date(byAdding: .month, value: 1, to: secondMonth.first)!
             firstMonth = secondMonth
-            secondMonth = CalendarMonth(first: date, calendar: calendar, monthFormatter: monthFormatter, dayFormatter: dayFormatter)
+            secondMonth = CalendarMonth(
+                first: date, calendar: calendar, monthFormatter: monthFormatter, dayFormatter: dayFormatter)
         }
     }
 
@@ -258,7 +298,7 @@ struct DateRangeDraft: Identifiable {
     }
 }
 
-fileprivate struct CalendarMonth {
+private struct CalendarMonth {
     struct Day {
         let date: Date
         let number: Int

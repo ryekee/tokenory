@@ -1,12 +1,64 @@
 // [INPUT]: Typed turn fixtures and IPC-shaped JSON.
-// [OUTPUT]: Verifies summary definitions, search, chronological pagination, speed distributions and alignment of labels, sparse turns, outliers and selections.
+// [OUTPUT]: Verifies summary definitions, search, pagination, speed-chart alignment and compact turn detail layout.
 // [POS]: Native turn analytics contract; no synthetic observations in gaps.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-import SwiftUI
+import AppKit
 import XCTest
 @testable import Tokenory
 
 final class TurnAnalyticsTests: XCTestCase {
+    @MainActor
+    func testSpeedPageKeepsTheTrendCardForASuccessfulEmptyResult() throws {
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let query = TurnQuery(from: store.filter.from, to: store.filter.to, model: nil, client: nil)
+        let page = TurnsView(store: store, openDatePicker: {})
+        page.frame = CGRect(x: 0, y: 0, width: 560, height: 700)
+        func chart(in view: NSView) -> TurnSpeedChart? {
+            if let chart = view as? TurnSpeedChart { return chart }
+            return view.subviews.lazy.compactMap { chart(in: $0) }.first
+        }
+        var heights = [CGFloat]()
+        let populated = [turn("test", start: 1_797_000_000_000, duration: 2_000, tokens: 200)]
+        for turns: [AgentTurn] in [populated, []] {
+            store.turnAnalytics = TurnPresentation(report: .init(revision: 1, models: [], turns: turns), query: query)
+            store.turnsQuery = query
+            page.update()
+            page.layoutSubtreeIfNeeded()
+            heights.append(try XCTUnwrap(chart(in: page)).frame.height)
+        }
+        XCTAssertEqual(heights, [190, 190])
+    }
+
+    @MainActor
+    func testTurnDetailAlignsMetricsAndFitsOptionalBreakdowns() throws {
+        let start: Int64 = 1_797_000_000_000
+        func detail(wait: Int64?, reasoning: Int64?, width: CGFloat) -> TurnDetailCard {
+            let turn = AgentTurn(id: "qa", sessionId: "qa", turnId: "qa", project: "", model: "gpt-6.2-sol",
+                                 effort: "xhigh", startMs: start, endMs: start + 279_000, durationMs: 279_000,
+                                 ttftMs: wait == nil ? nil : 34_200, generatedTokens: 9_998,
+                                 reasoningTokens: reasoning, requests: 13, toolCalls: 12, toolWaitMs: wait)
+            return TurnDetailCard(turn: turn, width: width)
+        }
+        for width: CGFloat in [340, 416, 660] {
+            let full = detail(wait: 29_000, reasoning: 6_244, width: width)
+            let compact = detail(wait: nil, reasoning: nil, width: width)
+            XCTAssertGreaterThan(full.frame.height - compact.frame.height, 44)
+            let fields = full.subviews.compactMap { $0 as? NSTextField }
+            let speed = try XCTUnwrap(fields.first { $0.stringValue.hasSuffix(" tokens/s") })
+            let reasoning = try XCTUnwrap(fields.first { $0.stringValue == Int64(6_244).formatted(.number.locale(Localization.locale)) })
+            let ttft = try XCTUnwrap(fields.first { $0.stringValue.hasSuffix(" " + L("turns.seconds_unit")) })
+            XCTAssertEqual(speed.frame.minY, reasoning.frame.minY)
+            XCTAssertEqual(speed.frame.minY, ttft.frame.minY)
+            let heading = try XCTUnwrap(fields.first { $0.stringValue == L("turns.speed") })
+            XCTAssertEqual(speed.frame.minY - heading.frame.maxY, 8)
+            XCTAssertEqual(speed.frame.minX, heading.frame.minX)
+            XCTAssertGreaterThan(full.frame.height, fields.map { $0.frame.maxY }.max() ?? 0)
+            for value in [speed, reasoning, ttft] {
+                XCTAssertLessThanOrEqual(value.attributedStringValue.size().width, value.frame.width)
+            }
+        }
+    }
+
     private func turn(_ id: String, start: Int64, duration: Int64, tokens: Int64,
                       reasoning: Int64? = 20, ttft: Int64? = 1_000) -> AgentTurn {
         AgentTurn(id: id, sessionId: "session", turnId: id, project: "project", model: "model",
@@ -51,7 +103,8 @@ final class TurnAnalyticsTests: XCTestCase {
             let chart = TurnSpeedChart(data: data, range: .init(from: nil, to: nil), animateRangeChanges: false,
                                        selected: nil, selectedBucketStart: nil, hasChartSelection: false,
                                        onSelect: { _, _ in }, onClearSelection: {})
-            return NSHostingView(rootView: chart.frame(width: 540)).fittingSize.height
+            chart.frame.size.width = 540
+            return chart.intrinsicContentSize.height
         }
         let loaded = height([turn("timed", start: 1000, duration: 3000, tokens: 60)])
         XCTAssertGreaterThan(loaded, 0)

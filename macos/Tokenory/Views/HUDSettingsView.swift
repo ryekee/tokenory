@@ -1,170 +1,148 @@
-// [INPUT]: Shared, persisted HUD preferences and local audio service.
-// [OUTPUT]: Visibility, idle-hide switch, triple-click action, placement and audio controls that reveal volume when sound is on.
-// [POS]: Settings cards and their sound controls, with room for bilingual placement labels.
+// [INPUT]: Shared HUD preferences, placement, audio service and system motion settings.
+// [OUTPUT]: Native switches, a sliding preset indicator and a stepped volume control with live preview.
+// [POS]: The HUD pane operates without any ledger requests.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-import SwiftUI
+import AppKit
+import Observation
 
-struct HUDSettingsView: View {
-    @State private var preferences = HUDPreferences.shared
-    @Namespace private var placementIndicator
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            WorkspacePanel {
-                VStack(spacing: 16) {
-                    HStack {
-                        Text(L("hud.show")); Spacer()
-                        SettingsSwitch(label: L("hud.show"), isOn: $preferences.enabled)
-                    }
-                    HStack {
-                        Text(L("hud.auto_hide")); Spacer()
-                        SettingsSwitch(label: L("hud.auto_hide"), isOn: $preferences.autoHideWhenIdle)
-                    }
-                    HStack {
-                        Text(L("hud.follow_pointer")); Spacer()
-                        SettingsSwitch(label: L("hud.follow_pointer"), isOn: $preferences.followPointer)
-                    }
-                    HStack {
-                        Text(L("hud.dismiss.title")); Spacer()
-                        WorkspaceDropdown(
-                            label: L("hud.dismiss.title"), selection: $preferences.dismissal,
-                            options: HUDDismissal.allCases,
-                            width: WorkspaceDropdownTrigger.fittingWidth(for: HUDDismissal.allCases.map(\.label)),
-                            title: { $0.label }
-                        )
-                    }
-                    Divider()
-                    HStack(alignment: .top) {
-                        Text(L("hud.position")); Spacer()
-                        Grid(horizontalSpacing: 6, verticalSpacing: 6) {
-                            ForEach(0..<2) { row in
-                                GridRow {
-                                    ForEach(0..<3) { column in
-                                        let placement = HUDPlacement.allCases[row * 3 + column]
-                                        HUDPlacementButton(
-                                            label: placement.label,
-                                            selected: preferences.matchedPlacement == placement,
-                                            namespace: placementIndicator
-                                        ) {
-                                            preferences.placement = placement
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        .animation(DashboardMotion.animation(DashboardMotion.tab, reduceMotion: reduceMotion), value: preferences.matchedPlacement)
-                    }
-                }
-            }
-            WorkspacePanel { HUDAudioControls().environment(preferences) }
+extension PrefSession {
+    func hudCards() -> [NSView] {
+        let prefs = HUDPreferences.shared
+        let state = PrefRegion {
+            let dismissal = Pref.dropdown("hud.dismiss.title", prefs.dismissal, HUDDismissal.allCases,
+                                          title: { $0.label }, change: { prefs.dismissal = $0 })
+            return Pref.column([
+                Pref.toggleRow("hud.show", value: prefs.enabled) { prefs.enabled = $0 },
+                Pref.toggleRow("hud.auto_hide", value: prefs.autoHideWhenIdle) { prefs.autoHideWhenIdle = $0 },
+                Pref.toggleRow("hud.follow_pointer", value: prefs.followPointer) { prefs.followPointer = $0 },
+                Pref.row([Pref.text(L("hud.dismiss.title")), Pref.space(), dismissal])
+            ], gap: 16)
         }
+        let placement = Pref.row([Pref.text(L("hud.position")), Pref.space(), PrefPositions(prefs)], top: true)
+        return [
+            Pref.card([state, Pref.divider(), placement], gap: 16),
+            PrefRegion {
+                let sound = HUDSound.shared
+                var controls = [Pref.toggleRow("hud.sound", value: prefs.soundEnabled) { enabled in
+                    prefs.soundEnabled = enabled
+                    sound.preview(preferences: prefs)
+                }]
+                if prefs.soundEnabled {
+                    let volume = PrefVolume(prefs)
+                    controls.append(Pref.row([Pref.text(L("hud.volume")), Pref.space(), volume]))
+                    if let message = sound.error { controls.append(Pref.warning(message)) }
+                }
+                return Pref.card(controls, gap: 16)
+            }
+        ]
     }
 }
 
-private struct HUDPlacementButton: View {
-    let label: String
-    let selected: Bool
-    let namespace: Namespace.ID
-    let action: () -> Void
+private final class PrefPositions: NSView {
+    private let prefs: HUDPreferences
+    private var buttons: [PrefButton] = []
+    private let indicator = PrefSurface(WorkspaceStyle.selection.withAlphaComponent(0.25), radius: 6)
+    override var isFlipped: Bool { true }
 
-    var body: some View {
-        Button(action: action) {
-            Text(label).frame(width: 96, height: 28)
+    init(_ prefs: HUDPreferences) {
+        self.prefs = prefs
+        super.init(frame: .zero)
+        widthAnchor.constraint(equalToConstant: 300).isActive = true
+        heightAnchor.constraint(equalToConstant: 62).isActive = true
+        indicator.wantsLayer = true
+        indicator.layer?.cornerRadius = 6
+        indicator.layer?.borderWidth = 1.5
+        effectiveAppearance.performAsCurrentDrawingAppearance { indicator.layer?.borderColor = WorkspaceStyle.selection.cgColor }
+        addSubview(indicator)
+        for (index, placement) in HUDPlacement.allCases.enumerated() {
+            let button = PrefButton(placement.label) { _ in prefs.placement = placement }
+            button.isBordered = false
+            button.hover = true
+            button.font = .systemFont(ofSize: 13)
+            button.frame = NSRect(x: (index % 3) * 102, y: (index / 3) * 34, width: 96, height: 28)
+            button.setAccessibilityLabel(placement.label)
+            buttons.append(button)
+            addSubview(button)
         }
-        .buttonStyle(HUDPlacementButtonStyle(selected: selected, namespace: namespace))
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        updateSelection()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        effectiveAppearance.performAsCurrentDrawingAppearance { indicator.layer?.borderColor = WorkspaceStyle.selection.cgColor }
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.labelColor.withAlphaComponent(0.06).setFill()
+        for button in buttons where button.frame != indicator.frame {
+            NSBezierPath(roundedRect: button.frame, xRadius: 6, yRadius: 6).fill()
+        }
+    }
+
+    private func updateSelection() {
+        let selected = withObservationTracking { prefs.matchedPlacement } onChange: { [weak self] in
+            Task { @MainActor in self?.updateSelection() }
+        }
+        let animate = !indicator.frame.isEmpty && !indicator.isHidden && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        indicator.isHidden = selected == nil
+        for (index, preset) in HUDPlacement.allCases.enumerated() {
+            buttons[index].setAccessibilitySelected(preset == selected)
+            guard preset == selected else { continue }
+            let frame = buttons[index].frame
+            if animate {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.18
+                    indicator.animator().frame = frame
+                }
+            } else { indicator.frame = frame }
+        }
+        needsDisplay = true
     }
 }
 
-private struct HUDPlacementButtonStyle: ButtonStyle {
-    let selected: Bool
-    let namespace: Namespace.ID
+private final class PrefVolume: NSView {
+    private let prefs: HUDPreferences
+    private let slider = NSSlider()
+    private let percentage = Pref.text("", color: .secondaryLabelColor)
 
-    func makeBody(configuration: Configuration) -> some View {
-        StyledButton(configuration: configuration, selected: selected, namespace: namespace)
+    init(_ prefs: HUDPreferences) {
+        self.prefs = prefs
+        super.init(frame: .zero)
+        slider.target = self
+        slider.action = #selector(changeVolume)
+        slider.minValue = 0
+        slider.maxValue = 1
+        slider.isContinuous = true
+        slider.setAccessibilityLabel(L("hud.volume"))
+        percentage.alignment = .right
+        percentage.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        percentage.widthAnchor.constraint(equalToConstant: 38).isActive = true
+        widthAnchor.constraint(equalToConstant: 300).isActive = true
+        let row = Pref.row([Pref.symbol("speaker.fill"), slider, Pref.symbol("speaker.wave.3.fill"), percentage])
+        Pref.pin(row, in: self)
+        // Begin observing after the sound card is built so dragging does not replace the slider.
+        Task { @MainActor [weak self] in self?.refresh() }
     }
 
-    private struct StyledButton: View {
-        let configuration: Configuration
-        let selected: Bool
-        let namespace: Namespace.ID
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-        @State private var hovered = false
+    required init?(coder: NSCoder) { fatalError() }
 
-        private var fill: Color {
-            if selected {
-                return WorkspaceStyle.selection.opacity(configuration.isPressed ? 0.32 : hovered ? 0.28 : 0.25)
-            }
-            return Color.primary.opacity(configuration.isPressed ? 0.14 : hovered ? 0.10 : 0.06)
+    private func refresh() {
+        let value = withObservationTracking { prefs.volume } onChange: { [weak self] in
+            Task { @MainActor in self?.refresh() }
         }
-
-        var body: some View {
-            configuration.label
-                .background {
-                    if !selected {
-                        RoundedRectangle(cornerRadius: 6).fill(fill)
-                    } else {
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(fill)
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 6)
-                                    .strokeBorder(WorkspaceStyle.selection, lineWidth: 1.5)
-                            }
-                            .matchedGeometryEffect(id: "hud-placement", in: namespace)
-                    }
-                }
-                .contentShape(RoundedRectangle(cornerRadius: 6))
-                .animation(DashboardMotion.animation(DashboardMotion.hover, reduceMotion: reduceMotion), value: hovered)
-                .animation(DashboardMotion.animation(DashboardMotion.press, reduceMotion: reduceMotion), value: configuration.isPressed)
-                .onHover { hovered = $0 }
-        }
+        slider.doubleValue = value
+        percentage.stringValue = value.formatted(.percent.precision(.fractionLength(0)))
+        slider.setAccessibilityValue(percentage.stringValue)
     }
-}
 
-struct HUDAudioControls: View {
-    @Environment(HUDPreferences.self) private var preferences
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var sound = HUDSound.shared
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text(L("hud.sound")); Spacer()
-                SettingsSwitch(label: L("hud.sound"), isOn: Binding(get: { preferences.soundEnabled }, set: { enabled in
-                    DashboardMotion.withAnimation(DashboardMotion.panel, reduceMotion: reduceMotion) {
-                        preferences.soundEnabled = enabled
-                    }
-                    sound.preview(preferences: preferences)
-                }))
-            }
-            if preferences.soundEnabled {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        Text(L("hud.volume"))
-                        Spacer(minLength: 12)
-                        HStack(spacing: 8) {
-                            Image(systemName: "speaker.fill").foregroundStyle(.secondary).accessibilityHidden(true)
-                            Slider(value: Binding(get: { preferences.volume }, set: { volume in
-                                guard volume != preferences.volume else { return }
-                                preferences.volume = volume
-                                sound.preview(preferences: preferences)
-                            }), in: 0...1, step: 0.05) { Text(L("hud.volume")) }
-                                .labelsHidden()
-                            Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary).accessibilityHidden(true)
-                            Text(preferences.volume.formatted(.percent.precision(.fractionLength(0))))
-                                .monospacedDigit().foregroundStyle(.secondary).frame(width: 38, alignment: .trailing)
-                        }
-                        .frame(maxWidth: 300)
-                    }
-                    if let error = sound.error {
-                        WorkspaceErrorMessage(title: error) {}
-                            .transition(.opacity)
-                    }
-                }
-                .transition(DashboardMotion.inlineRevealTransition(reduceMotion: reduceMotion))
-            }
-        }
-        .clipped()
-        .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: preferences.soundEnabled)
-        .animation(DashboardMotion.animation(DashboardMotion.panel, reduceMotion: reduceMotion), value: sound.error != nil)
+    @objc private func changeVolume() {
+        let value = (slider.doubleValue * 20).rounded() / 20
+        slider.doubleValue = value
+        guard value != prefs.volume else { return }
+        prefs.volume = value
+        HUDSound.shared.preview(preferences: prefs)
     }
 }

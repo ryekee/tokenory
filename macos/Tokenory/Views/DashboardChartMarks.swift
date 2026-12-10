@@ -4,26 +4,33 @@
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import QuartzCore
-import SwiftUI
 
-struct ChartFocusShade: View {
+final class ChartFocusShade: NSView {
     let plot: CGRect
     let focus: CGRect
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        Canvas { context, _ in
-            var shade = Path(plot)
-            shade.addRect(focus)
-            context.fill(shade, with: .color(WorkspaceStyle.surface(scheme).opacity(0.52)), style: FillStyle(eoFill: true))
-            context.fill(Path(focus), with: .color(WorkspaceStyle.chartHighlight))
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+    override var isFlipped: Bool { true }
+    init(plot: CGRect, focus: CGRect) {
+        self.plot = plot
+        self.focus = focus
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        Self.paint(plot: plot, focus: focus)
+    }
+    static func paint(plot: CGRect, focus: CGRect) {
+        let path = NSBezierPath(rect: plot)
+        path.append(NSBezierPath(rect: focus))
+        path.windingRule = .evenOdd
+        WorkspaceStyle.surface.withAlphaComponent(0.52).setFill()
+        path.fill()
+        WorkspaceStyle.chartHighlight.setFill()
+        focus.fill()
     }
 }
 
-struct DashboardChartMarks: NSViewRepresentable {
+struct DashboardChartMarks {
     struct Bar {
         let frame: CGRect
         let emphasized: Bool
@@ -45,10 +52,6 @@ struct DashboardChartMarks: NSViewRepresentable {
     let barColor: NSColor
     let lineColor: NSColor
     var otherDeviceColor: NSColor? = nil
-
-    func makeNSView(context: Context) -> PlotView { PlotView() }
-
-    func updateNSView(_ view: PlotView, context: Context) { view.update(self) }
 
     final class PlotView: NSView {
         private let barContainer = CALayer()
@@ -161,7 +164,51 @@ struct DashboardChartMarks: NSViewRepresentable {
             }
 
             rendered = marks
+            focusedIndex = nil
             CATransaction.commit()
+        }
+
+        // Hover affects layer opacity and the cursor only. Keep the cost path and bar geometry.
+        private let rule = CAShapeLayer()
+        private let focusedDot = CALayer()
+        private var focusedIndex: Int?
+        func focus(index: Int?, columns: Int, x: CGFloat?, dot: CGPoint?, pinned: Bool) {
+            guard let rendered else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            if let last = focusedIndex, let index {
+                if last != index {
+                    for column in 0..<columns {
+                        let old = last * columns + column
+                        let next = index * columns + column
+                        if barLayers.indices.contains(old) { barLayers[old].opacity = 0.35 }
+                        if barLayers.indices.contains(next) { barLayers[next].opacity = 1 }
+                    }
+                }
+            } else {
+                for (i, bar) in barLayers.enumerated() {
+                    bar.opacity = index == nil || index == i / columns ? 1 : 0.35
+                }
+            }
+            focusedIndex = index
+            rule.isHidden = x == nil
+            focusedDot.isHidden = dot == nil
+            guard let x else { return }
+            if rule.superlayer == nil { layer?.addSublayer(rule); layer?.addSublayer(focusedDot) }
+            let height = rendered.frameSize.height
+            let path = CGMutablePath()
+            path.move(to: .init(x: x, y: 0))
+            path.addLine(to: .init(x: x, y: height))
+            rule.path = path
+            rule.lineWidth = 1
+            rule.lineDashPattern = [3, 3]
+            rule.strokeColor = NSColor.secondaryLabelColor.withAlphaComponent(pinned ? 0.95 : 0.5).cgColor
+            if let dot {
+                focusedDot.frame = CGRect(x: dot.x - 2.25, y: height - dot.y - 2.25, width: 4.5, height: 4.5)
+                focusedDot.cornerRadius = 2.25
+                focusedDot.backgroundColor = rendered.lineColor.cgColor
+            }
         }
 
         private func updateBars(

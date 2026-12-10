@@ -2,7 +2,7 @@
 > L2 | Parent: ../AGENTS.md
 
 project.yml: XcodeGen 源配置；代理文档不进入应用资源。
-Tokenory/: SwiftUI 应用、状态、服务与资源。App/AppAppearance.swift 统一管理应用外观，所有窗口跟随同一偏好。
+Tokenory/: AppKit 应用、状态、服务与资源。App/TokenoryApp.swift 管理 NSApplication、主菜单和独立窗口。App/AppAppearance.swift 统一管理应用外观，所有窗口跟随同一偏好。
 Tokenory/App/TokenoryApp.swift: 接收跨日、时区变更和唤醒通知，在主线程触发用量刷新。统计窗口默认 1034 × 907 pt，使用隐藏标题的原生工具栏。关闭统计时保留窗口和视图状态；打开时恢复已有窗口。
 Tokenory/Support/Localization.swift: 复用语言资源包和系统日期格式，跟随所选语言及当前时区。
 TokenoryTests/: XCTest 原生测试。

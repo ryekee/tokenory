@@ -3,7 +3,7 @@
 // [POS]: 统计窗口短时、静音的日期过渡。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
-import SwiftUI
+import QuartzCore
 
 struct DashboardDateSpan: Equatable {
     let from: String?
@@ -24,37 +24,14 @@ enum DashboardMotion {
     static let hudShowDuration: TimeInterval = 0.16
     static let hudHideDuration: TimeInterval = 0.14
 
-    static let tab = Animation.snappy(duration: tabDuration, extraBounce: 0.04)
-    static let disclosure = Animation.easeOut(duration: disclosureDuration)
-    static let pagination = Animation.easeOut(duration: paginationDuration)
-    static let panel = Animation.easeOut(duration: panelDuration)
-    static let hover = Animation.easeOut(duration: hoverDuration)
-    static let calendarCell = Animation.spring(response: 0.36, dampingFraction: 0.82)
-    static let press = Animation.easeOut(duration: pressDuration)
-    static let state = Animation.easeOut(duration: stateDuration)
-    static let load = Animation.easeOut(duration: loadDuration)
-    static let grow = Animation.timingCurve(0.22, 0.72, 0.22, 1, duration: growDuration)
-    static let lineReveal = Animation.easeInOut(duration: lineRevealDuration)
+    static func duration(_ value: TimeInterval, reduceMotion: Bool) -> TimeInterval? {
+        reduceMotion ? nil : value
+    }
+
     static var rangeTimingFunction: CAMediaTimingFunction {
         CAMediaTimingFunction(controlPoints: 0.22, 0.72, 0.22, 1)
     }
 
-    static func animation(_ animation: Animation, reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : animation
-    }
-
-    static func inlineRevealTransition(reduceMotion: Bool) -> AnyTransition {
-        reduceMotion ? .opacity : .asymmetric(insertion: .opacity.combined(with: .move(edge: .top)), removal: .opacity)
-    }
-
-    @discardableResult
-    static func withAnimation<Result>(
-        _ animation: Animation,
-        reduceMotion: Bool,
-        _ body: () throws -> Result
-    ) rethrows -> Result {
-        try SwiftUI.withAnimation(self.animation(animation, reduceMotion: reduceMotion), body)
-    }
 }
 
 struct DashboardPlotPresence: Equatable {
@@ -142,12 +119,13 @@ struct DashboardOdometer {
 
         init?(_ text: String) {
             guard let first = text.firstIndex(where: Self.isDigit),
-                  let last = text.lastIndex(where: Self.isDigit) else { return nil }
+                let last = text.lastIndex(where: Self.isDigit)
+            else { return nil }
             let parts = text[first...last].split(separator: ".", omittingEmptySubsequences: false)
             guard parts.count <= 2, let integer = parts.first else { return nil }
             let groups = integer.split(separator: ",", omittingEmptySubsequences: false)
             guard groups.allSatisfy({ !$0.isEmpty && $0.allSatisfy(Self.isDigit) }),
-                  groups.count == 1 || (groups[0].count <= 3 && groups.dropFirst().allSatisfy { $0.count == 3 })
+                groups.count == 1 || (groups[0].count <= 3 && groups.dropFirst().allSatisfy { $0.count == 3 })
             else { return nil }
             let fraction = parts.count == 2 ? parts[1] : ""
             guard fraction.allSatisfy(Self.isDigit) else { return nil }
@@ -180,13 +158,15 @@ struct DashboardOdometer {
 
     init?(from: String, to: String) {
         guard let previous = Reading(from), let next = Reading(to),
-              previous.prefix == next.prefix, previous.suffix == next.suffix,
-              !previous.prefix.contains("-"), !previous.prefix.contains("−") else { return nil }
+            previous.prefix == next.prefix, previous.suffix == next.suffix,
+            !previous.prefix.contains("-"), !previous.prefix.contains("−")
+        else { return nil }
         let precision = max(previous.fraction.count, next.fraction.count)
         let wholeDigits = max(previous.whole.count, next.whole.count)
         let digitCount = wholeDigits + precision
         guard digitCount <= 19, let start = previous.scaled(to: precision),
-              let target = next.scaled(to: precision), start != target else { return nil }
+            let target = next.scaled(to: precision), start != target
+        else { return nil }
 
         // Keep long range changes short by rolling only the last eight teeth.
         let rollStart = abs(target - start) <= Self.maximumDirectTicks ? start : target + (target > start ? -8 : 8)
@@ -228,39 +208,7 @@ struct DashboardOdometer {
     }
 }
 
-struct DashboardRollingValue: View {
-    enum Style {
-        case headline, callout, calloutMedium, caption2, displayNumber(CGFloat)
-
-        @MainActor var font: Font {
-            switch self {
-            case .headline: .headline
-            case .callout: .callout
-            case .calloutMedium: .callout.weight(.medium)
-            case .caption2: .caption2
-            case .displayNumber(let size): DisplayNumberFont.font(size: size)
-            }
-        }
-
-        @MainActor var drumFont: NSFont {
-            switch self {
-            case .headline: .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
-            case .callout: .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-            case .calloutMedium: .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-            case .caption2: .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-            case .displayNumber(let size): DisplayNumberFont.native(size: size)
-            }
-        }
-    }
-
-    let text: String
-    let value: Double?
-    let range: DashboardDateSpan?
-    let style: Style
-    var secondary = false
-    var themed = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
+final class DashboardRollingValue: NSView {
     struct Reading: Equatable {
         let text: String
         let value: Double?
@@ -268,118 +216,111 @@ struct DashboardRollingValue: View {
 
         func animates(from old: Self) -> Bool {
             guard let range, let oldRange = old.range, range != oldRange,
-                  let value, let oldValue = old.value else { return false }
+                let value, let oldValue = old.value
+            else { return false }
             return value != oldValue && text != old.text
         }
     }
 
-    private struct Change: Identifiable {
-        let id = UUID()
-        let previous: String
-        let target: Reading
-        let odometer: DashboardOdometer?
-    }
-
-    @State private var change: Change?
-
-    var body: some View {
-        let reading = Reading(text: text, value: value, range: range)
-        let active = !reduceMotion && change?.target == reading ? change : nil
-        Text(verbatim: text)
-            .opacity(active == nil ? 1 : 0)
-            .overlay(alignment: .leading) {
-                if let active {
-                    RollingTransition(change: active) {
-                        if change?.id == active.id { change = nil }
-                    }
-                    .id(active.id)
-                    .allowsHitTesting(false)
-                }
-            }
-            .font(style.font)
-            .monospacedDigit()
-            .foregroundColor(themed ? (secondary ? WorkspaceStyle.subtext : WorkspaceStyle.text) : nil)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: text))
-            .onChange(of: reading) { old, new in
-                guard !reduceMotion, new.animates(from: old) else { change = nil; return }
-                change = Change(previous: old.text, target: new,
-                                odometer: DashboardOdometer(from: old.text, to: new.text))
-            }
-            .onChange(of: reduceMotion) { _, enabled in
-                if enabled { change = nil }
-            }
-            .onDisappear { change = nil }
-    }
-
-    private struct RollingTransition: View {
-        let change: Change
-        let completed: () -> Void
-        @State private var progress = 0.0
-
-        var body: some View {
-            Face(change: change, progress: progress)
-                .onAppear {
-                    let duration = change.odometer == nil ? DashboardMotion.loadDuration : DashboardMotion.growDuration
-                    withAnimation(.linear(duration: duration), completionCriteria: .removed) {
-                        progress = 1
-                    } completion: {
-                        completed()
-                    }
-                }
+    var font: NSFont {
+        didSet {
+            guard font != oldValue else { return }
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
         }
     }
+    private var text: String
+    private var previous = ""
+    private var roll: DashboardOdometer?
+    private var timer: CADisplayLink?
+    private var start = 0.0
+    private var progress = 1.0
+    var textColor: NSColor = WorkspaceStyle.text { didSet { needsDisplay = true } }
 
-    private struct Face: View, Animatable {
-        let change: Change
-        nonisolated var progress: Double
-        nonisolated var animatableData: Double {
-            get { progress }
-            set { progress = newValue }
+    convenience init(value: String, size: CGFloat) {
+        self.init(value: value, font: DisplayNumberFont.native(size: size))
+    }
+
+    init(value: String, font: NSFont) {
+        self.font = font
+        text = value
+        super.init(frame: .zero)
+        setAccessibilityRole(.staticText)
+        setAccessibilityElement(true)
+        setAccessibilityValue(value)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+    override var intrinsicContentSize: NSSize {
+        let s = (text as NSString).size(withAttributes: [.font: font])
+        return .init(width: ceil(s.width), height: ceil(s.height))
+    }
+    override var firstBaselineOffsetFromTop: CGFloat {
+        (bounds.height - intrinsicContentSize.height) / 2 + font.ascender
+    }
+    func setValue(_ value: String, animated: Bool) {
+        guard text != value else { return }
+        stop()
+        previous = text
+        text = value
+        setAccessibilityValue(value)
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+        guard animated, window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        roll = DashboardOdometer(from: previous, to: value)
+        progress = 0
+        start = CACurrentMediaTime()
+        timer = displayLink(target: self, selector: #selector(advance))
+        timer?.add(to: .main, forMode: .common)
+    }
+    private func stop() {
+        timer?.invalidate()
+        timer = nil
+        progress = 1
+        roll = nil
+    }
+    override func viewWillMove(toWindow window: NSWindow?) {
+        if window == nil { stop() }
+        super.viewWillMove(toWindow: window)
+    }
+    @objc private func advance() {
+        let t = min(1, (CACurrentMediaTime() - start) / DashboardMotion.growDuration)
+        progress = 1 - pow(1 - t, 3)
+        if t >= 1 { stop() }
+        needsDisplay = true
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        bounds.clip()
+        let y = (bounds.height - intrinsicContentSize.height) / 2
+        func paint(_ string: String, _ x: CGFloat, _ offset: CGFloat, _ alpha: CGFloat) {
+            (string as NSString).draw(
+                at: .init(x: x, y: y + offset),
+                withAttributes: [.font: font, .foregroundColor: textColor.withAlphaComponent(alpha)])
         }
-
-        var body: some View {
-            if let odometer = change.odometer {
-                // Jump close to the target only after the original reading fades.
-                let leadIn: Double = odometer.rollStart == odometer.start ? 0 : 0.24
-                let fade = leadIn == 0 ? 1 : min(1, progress / leadIn)
-                let t = max(0, (progress - leadIn) / (1 - leadIn))
-                let count = odometer.position(at: 1 - pow(1 - t, 3))
-                ZStack(alignment: .leading) {
-                    if fade < 1 { Text(verbatim: change.previous).opacity(1 - fade) }
-                    HStack(alignment: .firstTextBaseline, spacing: 0) {
-                        ForEach(odometer.columns.indices, id: \.self) { index in
-                            switch odometer.columns[index] {
-                            case .literal(let character):
-                                Text(verbatim: String(character))
-                            case .wheel(let place):
-                                wheel(count.digit(at: place))
-                            }
-                        }
-                    }
-                    .opacity(fade)
-                }
-            } else {
-                ZStack(alignment: .leading) {
-                    Text(verbatim: change.previous).opacity(1 - progress)
-                    Text(verbatim: change.target.text).opacity(progress)
-                }
-            }
+        guard let roll else {
+            if progress < 1 { paint(previous, 0, 0, 1 - progress) }
+            paint(text, 0, 0, progress)
+            return
         }
-
-        private func wheel(_ position: Double) -> some View {
-            let digit = Int(position)
-            let fraction = position - Double(digit)
-            return Text("0").hidden().overlay {
-                GeometryReader { box in
-                    VStack(spacing: 0) {
-                        Text(verbatim: String(digit)).frame(height: box.size.height)
-                        Text(verbatim: String((digit + 1) % 10)).frame(height: box.size.height)
-                    }
-                    .offset(y: -fraction * box.size.height)
-                }
+        let position = roll.position(at: progress)
+        var x: CGFloat = 0
+        for col in roll.columns {
+            let ch: String
+            switch col {
+            case .literal(let literal):
+                ch = String(literal)
+                paint(ch, x, 0, 1)
+            case .wheel(let place):
+                let d = position.digit(at: place)
+                let n = Int(floor(d))
+                let dy = (d - floor(d)) * bounds.height
+                ch = String(n % 10)
+                paint(ch, x, dy, 1)
+                if dy > 0 { paint(String((n + 1) % 10), x, dy - bounds.height, 1) }
             }
-            .clipped()
+            x += (ch as NSString).size(withAttributes: [.font: font]).width
         }
     }
 }
