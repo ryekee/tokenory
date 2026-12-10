@@ -3,26 +3,17 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.2.9</title>
-            <pubDate>Fri, 11 Dec 2026 00:39:24 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.2.9</link>
-            <sparkle:version>35</sparkle:version>
-            <sparkle:shortVersionString>0.2.9</sparkle:shortVersionString>
+            <title>0.2.10</title>
+            <pubDate>Fri, 11 Dec 2026 01:21:19 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.2.10</link>
+            <sparkle:version>36</sparkle:version>
+            <sparkle:shortVersionString>0.2.10</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.2.9/Tokenory-0.2.9-macOS-arm64.zip" length="20978951" type="application/octet-stream" sparkle:edSignature="OBdZxPaRLFeAIhm2Dd7iBQMPNEBQ7+Vks9e98lEDKNonKyJgHrEsa3eFrbbuluaFbN3AlA3hTzQZa7+4TyuzCg==" />
-        <description xml:lang="zh-Hans" sparkle:format="markdown">## 新功能
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.2.10/Tokenory-0.2.10-macOS-arm64.zip" length="20979098" type="application/octet-stream" sparkle:edSignature="0Dcxx9JDs0YBcv2l8One3MEUdzPEXB8WQx3iOtkzBDrIRSeIIZlEO//OLPO/8O0CKv0UYsrYE0iFiWjvz7VgBg==" />
+        <description xml:lang="zh-Hans" sparkle:format="markdown">## 修复
 
-- **从 SwiftUI 迁移至 AppKit。** 双击悬浮计数器直接打开统计窗口，首次等待从 0.30 秒缩短到 0.13 秒，少等 57%。滚动 200 条明细时，CPU 用时最多减少 46%。首次打开统计窗口前，应用内存占用减少约 29%。
-- **后台记录用量更省 CPU。** 在 Claude Code 日志有更新的测试中，后台检查用量的 CPU 用时减少 63%。
-- **菜单栏弹窗换了新外观。** macOS 26 及以上使用系统玻璃效果，开启「降低透明度」时显示实心背景。三项读数同字号，速度直接显示数字和单位。
-
-## 修复
-
-- **展示空间不足时，关键信息保持完整。** 合计显示完整数字，长模型名保留版本后缀和 Fast 标识。名称截断时可悬停看全名，也能在详情里复制。
-- **重算费用后，已打开的详情会更新。** 金额和计价说明会刷新，已展开的区块继续保持打开。
-- **鼠标在同一处悬停时，图表提示框保持大小。** 没有回合时，速度图仍保留位置。使用读屏可以逐点查看和选择。
-- **修复悬浮计数器更新时偶尔导致应用退出并生成崩溃报告的问题。**
+- 修复了一些问题。
 </description></item>
     </channel>
 </rss>

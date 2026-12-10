@@ -3,26 +3,17 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.2.9</title>
-            <pubDate>Fri, 11 Dec 2026 00:39:24 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.2.9</link>
-            <sparkle:version>35</sparkle:version>
-            <sparkle:shortVersionString>0.2.9</sparkle:shortVersionString>
+            <title>0.2.10</title>
+            <pubDate>Fri, 11 Dec 2026 01:21:19 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.2.10</link>
+            <sparkle:version>36</sparkle:version>
+            <sparkle:shortVersionString>0.2.10</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.2.9/Tokenory-0.2.9-macOS-arm64.zip" length="20978951" type="application/octet-stream" sparkle:edSignature="OBdZxPaRLFeAIhm2Dd7iBQMPNEBQ7+Vks9e98lEDKNonKyJgHrEsa3eFrbbuluaFbN3AlA3hTzQZa7+4TyuzCg==" />
-        <description xml:lang="en" sparkle:format="markdown">## New Features
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.2.10/Tokenory-0.2.10-macOS-arm64.zip" length="20979098" type="application/octet-stream" sparkle:edSignature="0Dcxx9JDs0YBcv2l8One3MEUdzPEXB8WQx3iOtkzBDrIRSeIIZlEO//OLPO/8O0CKv0UYsrYE0iFiWjvz7VgBg==" />
+        <description xml:lang="en" sparkle:format="markdown">## Fixes
 
-- **Moved the Mac interface from SwiftUI to AppKit.** The first time you double-click the floating counter to open Stats directly, the wait drops by 57%, from 300 ms to 129 ms. Scrolling 200 records uses up to 46% less CPU time. Before Stats first opens, the app uses about 29% less memory.
-- **Usage tracking uses less CPU in the background.** When a Claude Code log changed in testing, the background usage check used 63% less CPU time.
-- **A new look for the menu bar popover.** On macOS 26 and later, it uses the system’s glass appearance and switches to a solid background with Reduce Transparency. All three main readings use the same number size. Speed shows the number and its unit.
-
-## Fixes
-
-- **Key information stays visible when space is tight.** Totals keep all their digits. Long model names keep their version suffixes and Fast badges. Hover over a shortened name to see it in full, or copy it from the details.
-- **Open records update after you recalculate costs.** The amount and pricing details refresh, and expanded sections stay open.
-- **Chart tips keep their size as you move the pointer.** The speed chart stays in place when a date has no turns. You can read and select individual points with a screen reader.
-- **Fixed an occasional crash while the floating counter was updating.** The crash could produce a macOS crash report.
+- Fixed some issues.
 </description></item>
     </channel>
 </rss>
