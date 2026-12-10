@@ -3,27 +3,26 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.2.8</title>
-            <pubDate>Thu, 03 Dec 2026 00:51:27 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.2.8</link>
-            <sparkle:version>34</sparkle:version>
-            <sparkle:shortVersionString>0.2.8</sparkle:shortVersionString>
+            <title>0.2.9</title>
+            <pubDate>Fri, 11 Dec 2026 00:39:24 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.2.9</link>
+            <sparkle:version>35</sparkle:version>
+            <sparkle:shortVersionString>0.2.9</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.2.8/Tokenory-0.2.8-macOS-arm64.zip" length="22348364" type="application/octet-stream" sparkle:edSignature="QMkdenPc8zZBGKVDf0jIAC7ez7XIMhN/Z2BKOhR+N8GX7zKv2kzzQE6geikIp/kNZgh+IuHxYyM34T8/VcTeCQ==" />
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.2.9/Tokenory-0.2.9-macOS-arm64.zip" length="20978951" type="application/octet-stream" sparkle:edSignature="OBdZxPaRLFeAIhm2Dd7iBQMPNEBQ7+Vks9e98lEDKNonKyJgHrEsa3eFrbbuluaFbN3AlA3hTzQZa7+4TyuzCg==" />
         <description xml:lang="en" sparkle:format="markdown">## New Features
 
-- Overview now shows your active streak, monthly cost estimate, cache savings and other insights in separate cards. Hover over a chart to read a day, hour or share.
-- The Work time card adds up completed AI turns on this Mac for the dates you choose. Hover over the bar to see how much time each tool contributed. Sessions that run in parallel count separately.
-- Choose a Mac by name in the Overview filter, or select All to see combined usage. Mac snapshots now share daily work time and estimated cache savings with the mobile app.
-- The subagent card now includes Claude Code. You can see its subagent usage alongside Codex and Antigravity.
-- You can drag the sidebar edge to make more room for charts. Settings now groups related controls into five pages, with collection and sources together and backups under Data &amp; Sync.
+- **Moved the Mac interface from SwiftUI to AppKit.** The first time you double-click the floating counter to open Stats directly, the wait drops by 57%, from 300 ms to 129 ms. Scrolling 200 records uses up to 46% less CPU time. Before Stats first opens, the app uses about 29% less memory.
+- **Usage tracking uses less CPU in the background.** When a Claude Code log changed in testing, the background usage check used 63% less CPU time.
+- **A new look for the menu bar popover.** On macOS 26 and later, it uses the system’s glass appearance and switches to a solid background with Reduce Transparency. All three main readings use the same number size. Speed shows the number and its unit.
 
 ## Fixes
 
-- Insight cards keep their positions when you change dates. Once work time has loaded, switching dates reuses the daily totals for the current filters.
-- On the Speed page, date labels and outlier dots line up with each day’s distribution. The turn list and the selected turn’s details show the saved conversation title when available.
-- Returning to Overview reuses its charts, and hidden dashboard pages pause their data requests. Reopening the window from the HUD restores the page you left.
+- **Key information stays visible when space is tight.** Totals keep all their digits. Long model names keep their version suffixes and Fast badges. Hover over a shortened name to see it in full, or copy it from the details.
+- **Open records update after you recalculate costs.** The amount and pricing details refresh, and expanded sections stay open.
+- **Chart tips keep their size as you move the pointer.** The speed chart stays in place when a date has no turns. You can read and select individual points with a screen reader.
+- **Fixed an occasional crash while the floating counter was updating.** The crash could produce a macOS crash report.
 </description></item>
     </channel>
 </rss>

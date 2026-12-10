@@ -3,27 +3,26 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.2.8</title>
-            <pubDate>Thu, 03 Dec 2026 00:51:27 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.2.8</link>
-            <sparkle:version>34</sparkle:version>
-            <sparkle:shortVersionString>0.2.8</sparkle:shortVersionString>
+            <title>0.2.9</title>
+            <pubDate>Fri, 11 Dec 2026 00:39:24 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.2.9</link>
+            <sparkle:version>35</sparkle:version>
+            <sparkle:shortVersionString>0.2.9</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.2.8/Tokenory-0.2.8-macOS-arm64.zip" length="22348364" type="application/octet-stream" sparkle:edSignature="QMkdenPc8zZBGKVDf0jIAC7ez7XIMhN/Z2BKOhR+N8GX7zKv2kzzQE6geikIp/kNZgh+IuHxYyM34T8/VcTeCQ==" />
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.2.9/Tokenory-0.2.9-macOS-arm64.zip" length="20978951" type="application/octet-stream" sparkle:edSignature="OBdZxPaRLFeAIhm2Dd7iBQMPNEBQ7+Vks9e98lEDKNonKyJgHrEsa3eFrbbuluaFbN3AlA3hTzQZa7+4TyuzCg==" />
         <description xml:lang="zh-Hans" sparkle:format="markdown">## 新功能
 
-- 总览把当前连续、月度费用估算、缓存节省等洞察各放进一张小卡。鼠标停在图表上，就能查看某一天、某个小时的读数或某一项的占比。
-- 新增「工时」卡片，按所选日期汇总本机已完成 AI 回合的时长。悬停色条可查看各工具分别用了多久，同时运行的会话分别计时。
-- 在总览的筛选器中按名称选择一台 Mac，或选择「全部」查看合计。Mac 现在也会把每日工时和估算的缓存节省同步到移动端。
-- 子代理卡片新增 Claude Code，可以和 Codex、Antigravity 的子代理用量一起查看。
-- 拖动侧栏边缘就能给图表腾出空间。设置整合为五页，采集选项和来源放在一起，备份归入「数据与同步」。
+- **从 SwiftUI 迁移至 AppKit。** 双击悬浮计数器直接打开统计窗口，首次等待从 0.30 秒缩短到 0.13 秒，少等 57%。滚动 200 条明细时，CPU 用时最多减少 46%。首次打开统计窗口前，应用内存占用减少约 29%。
+- **后台记录用量更省 CPU。** 在 Claude Code 日志有更新的测试中，后台检查用量的 CPU 用时减少 63%。
+- **菜单栏弹窗换了新外观。** macOS 26 及以上使用系统玻璃效果，开启「降低透明度」时显示实心背景。三项读数同字号，速度直接显示数字和单位。
 
 ## 修复
 
-- 切换日期时，洞察小卡会留在原位。工时首次加载后，在同一组筛选条件下更改日期会直接复用每日合计。
-- 速度趋势的日期标签和离群点与当天的分布对齐。回合列表和明细在有已保存的对话标题时都会显示该标题。
-- 返回总览会复用已有图表，隐藏的统计页会暂停查询。从 HUD 重新打开窗口时，会回到离开前的页面。
+- **展示空间不足时，关键信息保持完整。** 合计显示完整数字，长模型名保留版本后缀和 Fast 标识。名称截断时可悬停看全名，也能在详情里复制。
+- **重算费用后，已打开的详情会更新。** 金额和计价说明会刷新，已展开的区块继续保持打开。
+- **鼠标在同一处悬停时，图表提示框保持大小。** 没有回合时，速度图仍保留位置。使用读屏可以逐点查看和选择。
+- **修复悬浮计数器更新时偶尔导致应用退出并生成崩溃报告的问题。**
 </description></item>
     </channel>
 </rss>
