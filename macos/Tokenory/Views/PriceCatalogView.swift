@@ -55,9 +55,17 @@ extension PrefSession {
             picker.lineBreakMode = .byTruncatingMiddle
             let value = Pref.text(selectionTitle(catalog))
             picker.toolTip = value.stringValue
-            Pref.pin(Pref.row([value, Pref.space(), Pref.symbol("chevron.down", size: 10)]), in: picker, x: 12)
-            picker.widthAnchor.constraint(equalToConstant: 264).isActive = true
-            rows.append(Pref.row([Pref.note(L("price.rate_units"), size: 11), picker], gap: 12))
+            let chevron = Pref.symbol("chevron.down", size: 10)
+            let label = Pref.row([value, chevron])
+            let inset: CGFloat = 12
+            Pref.pin(label, in: picker, x: inset)
+            let labelWidth = ceil(value.intrinsicContentSize.width + chevron.fittingSize.width + label.spacing)
+            let width = picker.widthAnchor.constraint(equalToConstant: max(264, labelWidth + 2 * inset))
+            width.priority = .defaultHigh
+            width.isActive = true
+            let units = Pref.note(L("price.rate_units"), size: 11)
+            units.setContentCompressionResistancePriority(.required, for: .horizontal)
+            rows.append(Pref.row([units, picker], gap: 12))
             let providers = filtered(catalog)
             if providers.isEmpty { rows.append(Pref.note(L("filter.no_models"), size: 13)) }
             else { rows.append(PrefProviderList(providers, prefs: self)) }

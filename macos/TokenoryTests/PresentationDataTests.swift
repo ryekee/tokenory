@@ -4,6 +4,39 @@ import XCTest
 @testable import Tokenory
 
 final class PresentationDataTests: XCTestCase {
+    @MainActor func testAboutCardGivesTheAppNameEnoughWidth() throws {
+        let defaults = UserDefaults.standard
+        let previousLanguage = defaults.object(forKey: "appLanguage")
+        defer { defaults.set(previousLanguage, forKey: "appLanguage") }
+        let location = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let controller = SettingsView(store: UsageStore(directory: location))
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 880, height: 610),
+                              styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered,
+                              defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentViewController = controller
+        window.orderBack(nil)
+
+        func fields(in view: NSView) -> [NSTextField] {
+            ((view as? NSTextField).map { [$0] } ?? []) + view.subviews.flatMap { fields(in: $0) }
+        }
+
+        for (language, appearance) in [("zh-Hans", NSAppearance.Name.darkAqua), ("en", .aqua)] {
+            defaults.set(language, forKey: "appLanguage")
+            NotificationCenter.default.post(name: .init("TokenoryLanguageChanged"), object: nil)
+            window.appearance = NSAppearance(named: appearance)
+            controller.show(.general, reload: true)
+            for width: CGFloat in [880, 780, 1100] {
+                window.setContentSize(.init(width: width, height: 610))
+                controller.view.layoutSubtreeIfNeeded()
+                let title = try XCTUnwrap(fields(in: controller.view).first { $0.stringValue == "Tokenory" })
+                XCTAssertGreaterThanOrEqual(title.bounds.width + 0.5, title.intrinsicContentSize.width,
+                                            "\(language) at \(width) pt")
+            }
+        }
+    }
+
     @MainActor func testOpenMenuKeepsItsFootprintAsReadingsAndErrorsChange() {
         let store = UsageStore(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
         let summary = UsageSummary(tokens: 100, tokenBreakdown: .init(input: 100, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),

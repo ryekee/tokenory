@@ -633,7 +633,7 @@ extension PrefSession {
         version.setContentCompressionResistancePriority(.required, for: .horizontal)
         let about = Pref.row([
             icon, Pref.column([Pref.text("Tokenory", size: 17, weight: .semibold), version], gap: 4),
-            Pref.space(), Pref.button(L("update.check"), enabled: updates.canCheckForUpdates, updates.check)
+            Pref.button(L("update.check"), enabled: updates.canCheckForUpdates, updates.check)
         ], gap: 14)
         var settings = [Pref.toggleRow("update.automatic", value: updates.automaticallyChecksForUpdates, change: updates.setAutomaticChecks)]
         if updates.automaticallyChecksForUpdates {
