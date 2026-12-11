@@ -44,13 +44,13 @@ final class TurnAnalyticsTests: XCTestCase {
             let compact = detail(wait: nil, reasoning: nil, width: width)
             XCTAssertGreaterThan(full.frame.height - compact.frame.height, 44)
             let fields = full.subviews.compactMap { $0 as? NSTextField }
-            let speed = try XCTUnwrap(fields.first { $0.stringValue.hasSuffix(" tokens/s") })
+            let speed = try XCTUnwrap(fields.first { $0.stringValue.hasSuffix(" tok/s") })
             let reasoning = try XCTUnwrap(fields.first { $0.stringValue == Int64(6_244).formatted(.number.locale(Localization.locale)) })
             let ttft = try XCTUnwrap(fields.first { $0.stringValue.hasSuffix(" " + L("turns.seconds_unit")) })
             XCTAssertEqual(speed.frame.minY, reasoning.frame.minY)
             XCTAssertEqual(speed.frame.minY, ttft.frame.minY)
             let heading = try XCTUnwrap(fields.first { $0.stringValue == L("turns.speed") })
-            XCTAssertEqual(speed.frame.minY - heading.frame.maxY, 8)
+            XCTAssertEqual(speed.frame.minY - heading.frame.maxY, 10)
             XCTAssertEqual(speed.frame.minX, heading.frame.minX)
             XCTAssertGreaterThan(full.frame.height, fields.map { $0.frame.maxY }.max() ?? 0)
             for value in [speed, reasoning, ttft] {

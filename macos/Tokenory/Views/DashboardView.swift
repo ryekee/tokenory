@@ -284,7 +284,6 @@ final class DashboardView: TopView, NSToolbarDelegate {
     private var statusTimer: Task<Void, Never>?
     private let spacer = NSView()
     private var spacerWidth: NSLayoutConstraint!
-    private let trailingSpacer = NSView()
     private var toolbar: NSToolbar?
     private var filters: DashboardFilterButton!
     private var dates: UsageDatePicker!
@@ -367,11 +366,9 @@ final class DashboardView: TopView, NSToolbarDelegate {
             self.warning.present(WorkspaceWarningDetails(self.warnings), edge: .maxY)
         }
         for v in [statusTrigger, settings, warning] as [NSView] { sidebar.addSubview(v) }
-        spacerWidth = spacer.widthAnchor.constraint(equalToConstant: 134)
+        spacerWidth = spacer.widthAnchor.constraint(equalToConstant: 130)
         spacerWidth.isActive = true
         spacer.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        trailingSpacer.widthAnchor.constraint(equalToConstant: 12).isActive = true
-        trailingSpacer.heightAnchor.constraint(equalToConstant: 1).isActive = true
     }
     func changeLanguage() {
         guard let window else { return }
@@ -444,7 +441,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [
             .init("sidebar"), .init("filters"), .init("conversation"), .flexibleSpace, .init("dates"), .init("scan"),
-            .init("reconnect"), .init("trailingMargin"),
+            .init("reconnect"),
         ]
     }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -475,10 +472,6 @@ final class DashboardView: TopView, NSToolbarDelegate {
             item.view = scan
             item.label = L("action.scan")
         case "reconnect": item.view = ActionButton(L("action.reconnect"), action: store.start)
-        case "trailingMargin":
-            item.view = trailingSpacer
-            item.isBordered = false
-            item.visibilityPriority = .low
         default: return nil
         }
         return item
@@ -748,7 +741,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
         handle.frame = .init(x: sidebarWidth - 4, y: 0, width: 8, height: bounds.height)
         handle.current = sidebarWidth
         handle.setAccessibilityValue(sidebarWidth)
-        spacerWidth.constant = max(0, sidebarWidth - 70)
+        spacerWidth.constant = max(0, sidebarWidth - 74)
 
         let navTop = max(44, top - shellInset + 6)
         let tabInset: CGFloat = 8

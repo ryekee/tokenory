@@ -36,11 +36,13 @@ final class PrefSurface: NSView {
     let color: NSColor
     let radius: CGFloat
     private let outline: Bool
+    private let strokeColor: NSColor?
 
-    init(_ color: NSColor, radius: CGFloat = 0, outline: Bool = false) {
+    init(_ color: NSColor, radius: CGFloat = 0, outline: Bool = false, strokeColor: NSColor? = nil) {
         self.color = color
         self.radius = radius
         self.outline = outline
+        self.strokeColor = strokeColor
         super.init(frame: .zero)
     }
 
@@ -51,11 +53,13 @@ final class PrefSurface: NSView {
         needsDisplay = true
     }
     override func draw(_ dirtyRect: NSRect) {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), xRadius: radius, yRadius: radius)
         color.setFill()
         path.fill()
-        if outline {
-            NSColor.labelColor.withAlphaComponent(0.045).setStroke()
+        if outline || strokeColor != nil {
+            let border = strokeColor ?? (dark ? NSColor.white.withAlphaComponent(0.085) : NSColor.black.withAlphaComponent(0.06))
+            border.setStroke()
             path.lineWidth = 0.5
             path.stroke()
         }
@@ -97,8 +101,8 @@ class PrefButton: NSButton {
     override func mouseExited(with event: NSEvent) { isHovered = false; needsDisplay = true }
     override func draw(_ dirtyRect: NSRect) {
         if hover, isEnabled, isHovered || isHighlighted {
-            NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.1 : 0.045).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+            NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.10 : 0.055).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10).fill()
         }
         super.draw(dirtyRect)
     }
@@ -164,7 +168,7 @@ enum Pref {
     }
 
     static func card(_ items: [NSView], gap: CGFloat = 14) -> NSView {
-        let container = PrefSurface(WorkspaceStyle.surface, radius: 12, outline: true)
+        let container = PrefSurface(WorkspaceStyle.surface, radius: WorkspaceStyle.panelRadius, outline: true)
         pin(column(items, gap: gap), in: container, x: 18, y: 18)
         return container
     }
@@ -229,7 +233,7 @@ enum Pref {
     }
 
     static func warning(_ title: String, detail: String? = nil, action: NSView? = nil) -> NSView {
-        let box = PrefSurface(WorkspaceStyle.warningSurface, radius: 8)
+        let box = PrefSurface(WorkspaceStyle.warningSurface, radius: WorkspaceStyle.fieldRadius)
         let icon = symbol("exclamationmark.circle", size: 12).sized(16, 16)
         icon.contentTintColor = WorkspaceStyle.warning
         var labels: [NSView] = [text(title, weight: .semibold, color: WorkspaceStyle.text, wrap: true, selectable: true)]

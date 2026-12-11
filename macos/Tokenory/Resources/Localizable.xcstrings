@@ -6878,6 +6878,244 @@
         }
       }
     },
+    "record.snapshot_time": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Captured"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快照时间"
+          }
+        }
+      }
+    },
+    "record.snapshot_matched_model": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Matched rate"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匹配费率"
+          }
+        }
+      }
+    },
+    "record.snapshot_entries": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Catalog size"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目录条目"
+          }
+        }
+      }
+    },
+    "record.snapshot_no_match": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No rate entry for this model in the snapshot."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该快照未包含此模型的费率条目。"
+          }
+        }
+      }
+    },
+    "record.snapshot_copy_json": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy raw JSON"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制原始 JSON"
+          }
+        }
+      }
+    },
+    "record.snapshot_copied": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制"
+          }
+        }
+      }
+    },
+    "record.basis_source": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Pricing source" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "定价来源" } }
+      }
+    },
+    "record.basis_rule": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Pricing rule" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "计价规则" } }
+      }
+    },
+    "record.basis_period_fixed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Fixed rate" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "固定费率" } }
+      }
+    },
+    "record.basis_period_peak": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Peak hours" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "高峰时段" } }
+      }
+    },
+    "record.basis_period_offpeak": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Off-peak (50%)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "闲时 5 折" } }
+      }
+    },
+    "record.basis_speed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@× speed" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@× 加速" } }
+      }
+    },
+    "record.basis_long_context": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Long context" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "长上下文" } }
+      }
+    },
+    "record.basis_mode_request": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Per-request" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按次计价" } }
+      }
+    },
+    "record.basis_mode_aggregate": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Aggregate base" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按汇总基础价" } }
+      }
+    },
+    "record.basis_source_official": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ Official" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 官方定价" } }
+      }
+    },
+    "record.basis_source_litellm": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "LiteLLM Catalog" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "LiteLLM 目录" } }
+      }
+    },
+    "record.basis_source_tokens_ci": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "tokens.ci Reference" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "tokens.ci 参考定价" } }
+      }
+    },
+    "record.basis_unverified": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No verified price for this model" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂无该模型的已验证费率" } }
+      }
+    },
+    "record.basis_conflict": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Conflicting model identity" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "模型归属冲突，暂不计价" } }
+      }
+    },
+    "record.basis_speed_unverified": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Speed-specific rate not verified" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "该加速模式费率尚未验证" } }
+      }
+    },
+    "record.basis_missing_category": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A populated token category has no rate" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "部分 Token 类别缺少费率" } }
+      }
+    },
+    "record.basis_tokens_ci_export": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "tokens.ci exported estimate (non-OpenAI)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "tokens.ci 导出估算（非 OpenAI 账单）" } }
+      }
+    },
+    "record.rate_per_million": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "$%@ / 1M"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "$%@ / 百万"
+          }
+        }
+      }
+    },
     "menubar.speed": {
       "extractionState": "manual",
       "localizations": {

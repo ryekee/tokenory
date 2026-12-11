@@ -163,9 +163,16 @@ private final class RecordRow: NSTableCellView {
     }
     override func draw(_ dirtyRect: NSRect) {
         if chosen || hover {
-            (chosen ? WorkspaceStyle.selection.withAlphaComponent(0.12) : NSColor.labelColor.withAlphaComponent(0.05))
+            let rect = bounds.insetBy(dx: 8, dy: 2)
+            let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
+            (chosen ? WorkspaceStyle.selection.withAlphaComponent(0.14) : NSColor.labelColor.withAlphaComponent(0.055))
                 .setFill()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: 6, dy: 1), xRadius: 7, yRadius: 7).fill()
+            path.fill()
+            if chosen {
+                WorkspaceStyle.selection.withAlphaComponent(0.26).setStroke()
+                path.lineWidth = 0.5
+                path.stroke()
+            }
         }
         let columns = RecordColumns(width: bounds.width, compact: compact, height: bounds.height)
         for (i, value) in strings.enumerated() {
@@ -176,7 +183,17 @@ private final class RecordRow: NSTableCellView {
             columns.paint(value, column: i, font: font, color: .labelColor,
                           hasIcon: i == 2 || (i == 3 && !model.isHidden), trailing: i == 3 && !fast.isHidden ? 16 : 0)
         }
-        columns.paint("›", column: 6, font: .systemFont(ofSize: 14, weight: .semibold), color: .tertiaryLabelColor)
+        let cx = columns.frames[6].midX
+        let cy = bounds.midY
+        let arrow = NSBezierPath()
+        arrow.move(to: NSPoint(x: cx - 2.2, y: cy - 3.8))
+        arrow.line(to: NSPoint(x: cx + 2.0, y: cy))
+        arrow.line(to: NSPoint(x: cx - 2.2, y: cy + 3.8))
+        arrow.lineWidth = 1.4
+        arrow.lineCapStyle = .round
+        arrow.lineJoinStyle = .round
+        NSColor.tertiaryLabelColor.setStroke()
+        arrow.stroke()
         if !chosen && !hover {
             NSColor.separatorColor.withAlphaComponent(0.12).setFill()
             NSRect(x: 16, y: bounds.maxY - 0.5, width: max(0, bounds.width - 32), height: 0.5).fill()
@@ -191,7 +208,7 @@ private final class PagePillButton: ActionButton {
         super.init(label, action: action)
         isBordered = false
         hoverBackground = !active
-        hoverCornerRadius = 7
+        hoverCornerRadius = 8
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         attributedTitle = NSAttributedString(
@@ -205,7 +222,7 @@ private final class PagePillButton: ActionButton {
     override func draw(_ dirtyRect: NSRect) {
         if active {
             WorkspaceStyle.selection.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+            NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
         }
         super.draw(dirtyRect)
     }
@@ -789,7 +806,7 @@ final class RecordWorkspace: TopView {
                 addSubview(detail)
             } else if let window {
                 let sheet = NSWindow(
-                    contentRect: .init(x: 0, y: 0, width: 600, height: 540), styleMask: [.titled], backing: .buffered,
+                    contentRect: .init(x: 0, y: 0, width: 600, height: 620), styleMask: [.titled], backing: .buffered,
                     defer: false)
                 sheet.isReleasedWhenClosed = false
                 detail.frame.size = sheet.contentLayoutRect.size
@@ -834,35 +851,376 @@ private final class RecordModelTitle: NSTextField {
     }
 }
 
+/// Single-layer inset card matching the menubar tool list (14pt outer radius, 6pt uniform padding).
+private final class RecordInsetGroup: NSView {
+    private let contentStack = UI.column([], gap: 2)
+
+    init(_ rows: [NSView]) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        for (index, row) in rows.enumerated() {
+            if index > 0 {
+                let hairline = NSView()
+                hairline.wantsLayer = true
+                hairline.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
+                hairline.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+                let wrapper = UI.row([hairline])
+                wrapper.edgeInsets = .init(top: 0, left: 10, bottom: 0, right: 10)
+                contentStack.addWide(wrapper)
+            }
+            contentStack.addWide(row)
+        }
+        contentStack.pin(to: self, inset: 6)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer?.cornerCurve = .continuous
+        layer?.cornerRadius = 14
+        layer?.backgroundColor = (dark ? NSColor.black.withAlphaComponent(0.24) : NSColor.black.withAlphaComponent(0.03)).cgColor
+        layer?.borderWidth = 0.5
+        layer?.borderColor = (dark ? NSColor.white.withAlphaComponent(0.08) : NSColor.black.withAlphaComponent(0.06)).cgColor
+    }
+}
+
+/// Hoverable row with exact concentric 8pt corner radius (14pt card - 6pt uniform inset) and spacious 40pt height.
+private final class RecordInsetRow: NSView {
+    private let highlight = NSView()
+    private var area: NSTrackingArea?
+    private weak var valueField: NSTextField?
+
+    init(label labelText: String, dotColor: NSColor? = nil, valueView: NSView, valueField: NSTextField? = nil) {
+        self.valueField = valueField
+        super.init(frame: .zero)
+        wantsLayer = true
+        heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+
+        highlight.wantsLayer = true
+        highlight.layer?.cornerCurve = .continuous
+        highlight.layer?.cornerRadius = 8
+        highlight.alphaValue = 0
+        highlight.setAccessibilityElement(false)
+        highlight.pin(to: self)
+
+        var leading: [NSView] = []
+        if let dotColor {
+            let dot = NSView()
+            dot.wantsLayer = true
+            dot.layer?.cornerRadius = 3
+            dot.layer?.backgroundColor = dotColor.cgColor
+            dot.setAccessibilityElement(false)
+            dot.sized(6, 6)
+            leading.append(dot)
+        }
+        let title = UI.label(labelText, 12.5, .regular, WorkspaceStyle.subtext)
+        title.setContentCompressionResistancePriority(.required, for: .horizontal)
+        leading.append(title)
+        let leftGroup = UI.row(leading, gap: 8)
+        let row = UI.row([leftGroup, UI.gap(), valueView], gap: 12)
+        row.edgeInsets = .init(top: 10, left: 12, bottom: 10, right: 12)
+        row.pin(to: self)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard area == nil else { return }
+        let tracking = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited], owner: self)
+        addTrackingArea(tracking)
+        area = tracking
+    }
+
+    override func mouseEntered(with event: NSEvent) { setHovered(true) }
+    override func mouseExited(with event: NSEvent) { setHovered(false) }
+
+    private func setHovered(_ hovered: Bool) {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        highlight.layer?.backgroundColor = (dark ? NSColor.white.withAlphaComponent(0.075) : NSColor.black.withAlphaComponent(0.045)).cgColor
+        highlight.layer?.borderWidth = 0.5
+        highlight.layer?.borderColor = (dark ? NSColor.white.withAlphaComponent(0.12) : NSColor.black.withAlphaComponent(0.06)).cgColor
+        let target: CGFloat = hovered ? 1 : 0
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            highlight.alphaValue = target
+        } else {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.14
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                highlight.animator().alphaValue = target
+            }
+        }
+        if let valueField {
+            valueField.textColor = hovered ? WorkspaceStyle.text : WorkspaceStyle.text.withAlphaComponent(0.90)
+        }
+    }
+}
+
+/// Compact 5pt semantic token composition bar placed at the top of the Token Breakdown inset card.
+private final class RecordTokenStrip: NSView {
+    private let segments: [(CGFloat, NSColor)]
+
+    init(tokens: TokenBreakdown) {
+        let parts: [(Int64, NSColor)] = [
+            (tokens.input, WorkspaceStyle.localUsage),
+            (tokens.output, WorkspaceStyle.outputTokens),
+            (tokens.cacheRead, WorkspaceStyle.cacheRead),
+            (tokens.cacheWrite, WorkspaceStyle.cacheWrite),
+            (tokens.reasoning, WorkspaceStyle.reasoningTokens),
+        ]
+        let total = max(1.0, parts.reduce(0.0) { $0 + Double($1.0) })
+        self.segments = parts.map { (CGFloat(Double($0.0) / total), $0.1) }
+        super.init(frame: .zero)
+        heightAnchor.constraint(equalToConstant: 5).isActive = true
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds, xRadius: 2.5, yRadius: 2.5)
+        WorkspaceStyle.localUsage.withAlphaComponent(0.08).setFill()
+        path.fill()
+        path.addClip()
+        var x: CGFloat = 0
+        for (fraction, color) in segments {
+            let width = bounds.width * fraction
+            if width > 0 {
+                color.withAlphaComponent(0.85).setFill()
+                CGRect(x: x, y: 0, width: width + 0.5, height: bounds.height).fill()
+            }
+            x += width
+        }
+    }
+}
+
+struct ParsedCostBasis: Sendable, Equatable {
+    enum Kind: Sendable, Equatable {
+        case structured(
+            source: String,
+            period: String,
+            assumption: String?,
+            speedFactor: Double,
+            longContext: Bool,
+            aggregate: Bool
+        )
+        case note(String)
+    }
+
+    let kind: Kind
+
+    static func parse(_ raw: String) -> ParsedCostBasis {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard
+            let speedRange = trimmed.range(of: "; speed factor "),
+            let contextRange = trimmed.range(of: "; long context ", range: speedRange.upperBound..<trimmed.endIndex)
+        else {
+            return ParsedCostBasis(kind: .note(trimmed))
+        }
+
+        let prefix = String(trimmed[..<speedRange.lowerBound])
+        let speedString = String(trimmed[speedRange.upperBound..<contextRange.lowerBound])
+            .trimmingCharacters(in: .whitespaces)
+        let speedFactor = Double(speedString) ?? 1.0
+
+        let suffix = String(trimmed[contextRange.upperBound...])
+        let longContext: Bool
+        let modePart: String
+        if suffix.hasPrefix("true; ") {
+            longContext = true
+            modePart = String(suffix.dropFirst("true; ".count))
+        } else if suffix.hasPrefix("false; ") {
+            longContext = false
+            modePart = String(suffix.dropFirst("false; ".count))
+        } else {
+            longContext = suffix.hasPrefix("true")
+            modePart = suffix
+        }
+        let aggregate = modePart.hasPrefix("aggregate")
+
+        // Split prefix into "{source}; {period}; {assumption}" while preserving semicolons inside known periods.
+        let source: String
+        let afterSource: String
+        if let firstSep = prefix.range(of: "; ") {
+            source = String(prefix[..<firstSep.lowerBound]).trimmingCharacters(in: .whitespaces)
+            afterSource = String(prefix[firstSep.upperBound...])
+        } else {
+            source = prefix
+            afterSource = ""
+        }
+
+        let knownPeriods = [
+            "off-peak (50%); Asia/Shanghai",
+            "peak; Asia/Shanghai",
+            "fixed rate",
+        ]
+        var period = ""
+        var assumption: String?
+        if let matchedPeriod = knownPeriods.first(where: { afterSource == $0 || afterSource.hasPrefix($0 + "; ") }) {
+            period = matchedPeriod
+            if afterSource.count > matchedPeriod.count + 2 {
+                let tail = String(afterSource.dropFirst(matchedPeriod.count + 2)).trimmingCharacters(in: .whitespaces)
+                assumption = tail.isEmpty ? nil : tail
+            }
+        } else if let sep = afterSource.range(of: "; ") {
+            period = String(afterSource[..<sep.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let tail = String(afterSource[sep.upperBound...]).trimmingCharacters(in: .whitespaces)
+            assumption = tail.isEmpty ? nil : tail
+        } else {
+            period = afterSource.trimmingCharacters(in: .whitespaces)
+        }
+
+        return ParsedCostBasis(
+            kind: .structured(
+                source: source,
+                period: period,
+                assumption: assumption,
+                speedFactor: speedFactor,
+                longContext: longContext,
+                aggregate: aggregate
+            )
+        )
+    }
+
+    static func friendlySource(_ source: String) -> (label: String, tooltip: String?) {
+        let lower = source.lowercased()
+        let tooltip = lower.hasPrefix("http://") || lower.hasPrefix("https://") ? source : nil
+        if lower.contains("openai.com") {
+            return (LF("record.basis_source_official", "OpenAI"), tooltip)
+        }
+        if lower.contains("claude.com") || lower.contains("anthropic.com") {
+            return (LF("record.basis_source_official", "Anthropic"), tooltip)
+        }
+        if lower.contains("ai.google.dev") || lower.contains("cloud.google.com") || lower.contains("gemini") {
+            return (LF("record.basis_source_official", "Google"), tooltip)
+        }
+        if lower.contains("deepseek.com") {
+            return (LF("record.basis_source_official", "DeepSeek"), tooltip)
+        }
+        if lower.contains("mimo.xiaomi.com") || lower.contains("mimo.mi.com") {
+            return (LF("record.basis_source_official", "Xiaomi MiMo"), tooltip)
+        }
+        if lower.contains("devin.ai") {
+            return (LF("record.basis_source_official", "Devin"), tooltip)
+        }
+        if lower.contains("openrouter.ai") {
+            return ("OpenRouter", tooltip)
+        }
+        if lower == "litellm" {
+            return (L("record.basis_source_litellm"), nil)
+        }
+        if lower.contains("tokens.ci") {
+            return (L("record.basis_source_tokens_ci"), tooltip)
+        }
+        if let url = URL(string: source), let host = url.host, !host.isEmpty {
+            return (host, source)
+        }
+        return (source, nil)
+    }
+
+    static func friendlyRule(period: String, speedFactor: Double, longContext: Bool, aggregate: Bool) -> String {
+        var tags: [String] = []
+        if period.hasPrefix("off-peak") {
+            tags.append(L("record.basis_period_offpeak"))
+        } else if period.hasPrefix("peak") {
+            tags.append(L("record.basis_period_peak"))
+        } else if period == "fixed rate" {
+            tags.append(L("record.basis_period_fixed"))
+        } else if !period.isEmpty {
+            tags.append(period)
+        }
+
+        if abs(speedFactor - 1.0) > 0.001 {
+            let factorText = speedFactor.truncatingRemainder(dividingBy: 1) == 0
+                ? String(Int(speedFactor))
+                : String(format: "%.1f", speedFactor)
+            tags.append(LF("record.basis_speed", factorText))
+        }
+        if longContext {
+            tags.append(L("record.basis_long_context"))
+        }
+        tags.append(L(aggregate ? "record.basis_mode_aggregate" : "record.basis_mode_request"))
+        return tags.joined(separator: " · ")
+    }
+
+    static func friendlyNote(_ note: String) -> String {
+        switch note {
+        case "estimated": return L("cost.estimate")
+        case "source": return L("field.source_cost")
+        case "no verified price for this provider/model": return L("record.basis_unverified")
+        case "conflicting model identity": return L("record.basis_conflict")
+        case "speed-specific rate not verified": return L("record.basis_speed_unverified")
+        case "a populated token category has no rate": return L("record.basis_missing_category")
+        case "tokens.ci exported model estimate (USD); not an OpenAI charge": return L("record.basis_tokens_ci_export")
+        default: return note
+        }
+    }
+}
+
+private struct ParsedPriceSnapshot: Sendable {
+    let createdAt: String?
+    let entryCount: Int
+    let matchedModel: String?
+    let inputPerMillion: Double?
+    let outputPerMillion: Double?
+    let cacheReadPerMillion: Double?
+    let cacheWritePerMillion: Double?
+    let assumption: String?
+    let rawJSON: String
+
+    static func parse(_ value: JSONValue, rawJSON: String, provider: String, model: String) -> ParsedPriceSnapshot {
+        let createdAt = value["createdAt"].string ?? value["created_at"].string
+        let entries = value["entries"].array ?? []
+        let targetModel = model.lowercased()
+        let targetProvider = provider.lowercased()
+        let exact = entries.first {
+            ($0["model"].string?.lowercased() == targetModel || $0["matchedKey"].string?.lowercased() == targetModel)
+                && ($0["provider"].string?.lowercased() == targetProvider)
+        }
+        let fallback = exact ?? entries.first {
+            $0["model"].string?.lowercased() == targetModel || $0["matchedKey"].string?.lowercased() == targetModel
+        }
+        func perMillion(_ rates: JSONValue, _ keys: [String]) -> Double? {
+            for key in keys {
+                if let v = rates[key].double { return v * 1_000_000 }
+            }
+            return nil
+        }
+        if let entry = fallback {
+            let rates = entry["rates"]
+            return ParsedPriceSnapshot(
+                createdAt: createdAt,
+                entryCount: entries.count,
+                matchedModel: entry["model"].string ?? entry["matchedKey"].string,
+                inputPerMillion: perMillion(rates, ["input_cost_per_token", "inputCostPerToken"]),
+                outputPerMillion: perMillion(rates, ["output_cost_per_token", "outputCostPerToken"]),
+                cacheReadPerMillion: perMillion(rates, ["cache_read_input_token_cost", "cacheReadInputTokenCost"]),
+                cacheWritePerMillion: perMillion(rates, ["cache_creation_input_token_cost", "cacheCreationInputTokenCost"]),
+                assumption: entry["assumption"].string,
+                rawJSON: rawJSON
+            )
+        }
+        return ParsedPriceSnapshot(
+            createdAt: createdAt, entryCount: entries.count, matchedModel: nil,
+            inputPerMillion: nil, outputPerMillion: nil, cacheReadPerMillion: nil, cacheWritePerMillion: nil,
+            assumption: nil, rawJSON: rawJSON
+        )
+    }
+}
+
 private final class RecordInspector: NativeCard {
     private var snapshot: Task<Void, Never>?
-    private var cachedPrice: String?
-    private var expandedDisclosures = Set<String>()
-    private lazy var snapshotOutput: NSScrollView = {
-        let output = NSScrollView()
-        output.drawsBackground = false
-        output.hasVerticalScroller = true
-        output.sized(nil, 180)
-        output.documentView = snapshotText
-        return output
-    }()
-    private lazy var snapshotText: NSTextView = {
-        let text = NSTextView()
-        text.drawsBackground = false
-        text.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        text.isEditable = false
-        text.isSelectable = true
-        text.autoresizingMask = [.width]
-        text.isVerticallyResizable = true
-        text.textContainer?.widthTracksTextView = true
-        return text
-    }()
+    private var cachedSnapshot: ParsedPriceSnapshot?
+    private var snapshotError: String?
+    private let pricingContainer = UI.column([], gap: 2)
     private let store: UsageStore
     private var detail: UsageDetail
     private let sheet: Bool
     private let close: () -> Void
-    private let title = UI.row([])
+    private let header = UI.column([], gap: 6)
     private let stack = UI.column([], gap: 14)
+
     init(store: UsageStore, detail: UsageDetail, sheet: Bool, close: @escaping () -> Void) {
         self.store = store
         self.detail = detail
@@ -870,7 +1228,7 @@ private final class RecordInspector: NativeCard {
         self.close = close
         super.init(frame: .zero)
         let wrapper = UI.column([], gap: 16)
-        wrapper.addWide(title)
+        wrapper.addWide(header)
         let scroll = UI.scroll(stack)
         wrapper.addWide(scroll)
         if sheet {
@@ -878,140 +1236,294 @@ private final class RecordInspector: NativeCard {
             done.keyEquivalent = "\r"
             wrapper.addWide(UI.row([UI.gap(), done]))
         }
-        wrapper.pin(to: self, inset: sheet ? 24 : 16)
-        updateTitle()
+        wrapper.pin(to: self, inset: sheet ? 22 : 16)
+        updateHeader()
         updateBody()
+        if detail.priceSnapshotId != nil { loadSnapshot() }
     }
+
     func update(_ next: UsageDetail) {
         guard detail != next else { return }
-        let titleChanged = detail.model != next.model || detail.inferenceSpeed != next.inferenceSpeed
-        if detail.priceSnapshotId != next.priceSnapshotId {
+        let headerChanged = detail.model != next.model || detail.inferenceSpeed != next.inferenceSpeed
+            || detail.date != next.date || detail.client != next.client || detail.provider != next.provider
+        let snapshotChanged = detail.priceSnapshotId != next.priceSnapshotId
+        if snapshotChanged {
             cancelSnapshot()
-            cachedPrice = nil
-            snapshotText.string = ""
-            if next.priceSnapshotId == nil { expandedDisclosures.remove("price.snapshot") }
+            cachedSnapshot = nil
+            snapshotError = nil
         }
         detail = next
-        if titleChanged { updateTitle() }
+        if headerChanged { updateHeader() }
         updateBody()
+        if snapshotChanged, detail.priceSnapshotId != nil { loadSnapshot() }
     }
-    private func updateTitle() {
-        title.clearRows()
-        title.addArrangedSubview(BrandIcon(name: detail.model, kind: .model, size: 22))
-        title.addArrangedSubview(RecordModelTitle(detail.model))
+
+    private func updateHeader() {
+        header.clearRows()
+        let titleRow = UI.row([], gap: 8)
+        titleRow.addArrangedSubview(BrandIcon(name: detail.model, kind: .model, size: 22))
+        titleRow.addArrangedSubview(RecordModelTitle(detail.model))
         if let mode = detail.inferenceSpeed, mode.isFast {
             let fast = RecordFastMark()
             fast.toolTip = mode.fastHelp
-            title.addArrangedSubview(fast.sized(14, 14))
+            titleRow.addArrangedSubview(fast.sized(14, 14))
         }
-        title.addArrangedSubview(UI.gap())
+        titleRow.addArrangedSubview(UI.gap())
         if !sheet {
             let b = UI.icon("xmark", L("record.close_details"), close)
             b.keyEquivalent = "\u{1b}"
-            title.addArrangedSubview(b.sized(24, 24))
+            b.hoverCornerRadius = 8
+            titleRow.addArrangedSubview(b.sized(24, 24))
         }
+        header.addWide(titleRow)
+
+        let timeText = RecordTime.display(detail, fallbackTimeZone: store.systemTimeZone)
+        let dateStamp = timeText == "—" ? Localization.day(detail.date) : "\(Localization.day(detail.date)) \(timeText)"
+        let meta = UI.row([
+            UI.label(dateStamp, 12, .regular, WorkspaceStyle.subtext),
+            UI.label("·", 12, .regular, WorkspaceStyle.subtext.withAlphaComponent(0.6)),
+            BrandIcon(name: detail.client, kind: .tool, size: 12),
+            UI.label(clientName(detail.client), 12, .medium, WorkspaceStyle.subtext),
+            UI.label("·", 12, .regular, WorkspaceStyle.subtext.withAlphaComponent(0.6)),
+            BrandIcon(name: detail.provider, kind: .provider, size: 12),
+            UI.label(detail.provider, 12, .regular, WorkspaceStyle.subtext),
+            UI.gap(),
+        ], gap: 5)
+        header.addWide(meta)
     }
+
+    private func makeRow(_ nameKey: String, _ value: String, dotColor: NSColor? = nil, numeric: Bool = false, tooltip: String? = nil) -> NSView {
+        let field = UI.label(value, numeric ? 13 : 12.5, .regular, WorkspaceStyle.text.withAlphaComponent(0.90), wrap: !numeric)
+        if numeric {
+            field.font = DisplayNumberFont.native(size: 13)
+            field.alignment = .right
+        }
+        field.isSelectable = true
+        field.preferredMaxLayoutWidth = sheet ? 350 : 150
+        let row = RecordInsetRow(label: L(nameKey), dotColor: dotColor, valueView: field, valueField: field)
+        if let tooltip { row.toolTip = tooltip }
+        return row
+    }
+
+    private func buildHeroCard() -> NSView {
+        func heroColumn(_ titleKey: String, value: String, subtitle: String? = nil) -> NSView {
+            let title = UI.label(L(titleKey), 11, .medium, WorkspaceStyle.subtext)
+            let number = UI.label(value, 22, .semibold, WorkspaceStyle.text)
+            number.font = DisplayNumberFont.native(size: sheet ? 22 : 18)
+            number.isSelectable = true
+            var items: [NSView] = [title, number]
+            if let subtitle {
+                items.append(UI.label(subtitle, 11, .regular, WorkspaceStyle.subtext))
+            }
+            let col = UI.column(items, gap: 4)
+            col.edgeInsets = .init(top: 10, left: 12, bottom: 10, right: 12)
+            return col
+        }
+        let tokensCol = heroColumn("usage.tokens", value: detail.total.formatted(.number.locale(Localization.locale)))
+        let sourceNote = detail.sourceCostUsd.map { "\(L("field.source_cost")) \(usd($0))" }
+        let costCol = heroColumn("cost.estimate", value: usd(detail.estimatedCostUsd), subtitle: sourceNote)
+
+        let sep = NSView()
+        sep.wantsLayer = true
+        sep.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
+        sep.widthAnchor.constraint(equalToConstant: 0.5).isActive = true
+        sep.heightAnchor.constraint(equalToConstant: 44).isActive = true
+
+        let row = UI.row([tokensCol, sep, costCol], gap: 8)
+        row.distribution = .fill
+        tokensCol.widthAnchor.constraint(equalTo: costCol.widthAnchor).isActive = true
+        return RecordInsetGroup([row])
+    }
+
     private func updateBody() {
         stack.clearRows()
-        func row(_ name: String, _ value: String, mono: Bool = false) {
-            let field = UI.label(value, 13, .regular, .labelColor, wrap: true)
-            if mono { field.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular) }
-            field.isSelectable = true
-            field.preferredMaxLayoutWidth = sheet ? 365 : 156
-            let label = UI.label(L(name), 12, .regular, .secondaryLabelColor)
-            label.setContentCompressionResistancePriority(.required, for: .horizontal)
-            stack.addWide(UI.row([label, UI.gap(), field], gap: 5))
-        }
-        row("field.date", Localization.day(detail.date))
-        let tool = UI.row([BrandIcon(name: detail.client, kind: .tool), UI.label(clientName(detail.client))])
-        let provider = UI.row([BrandIcon(name: detail.provider, kind: .provider), UI.label(detail.provider)])
-        stack.addWide(
-            UI.row([
-                UI.label(L("field.tool_provider"), 12, .regular, .secondaryLabelColor), UI.gap(),
-                sheet ? UI.row([tool, UI.label("/"), provider]) : UI.column([tool, provider], gap: 4),
-            ]))
-        row("field.source", detail.source)
-        stack.addWide(UI.rule())
+
+        // Tier 1: Hero dual readout (Total Tokens + Estimated Cost)
+        stack.addWide(buildHeroCard())
+
+        // Tier 2: Token Breakdown with semantic composition strip + spacious 40pt rows
         let t = detail.tokens
-        for (key, n) in [
-            ("input", t.input), ("output", t.output), ("cache_read", t.cacheRead), ("cache_write", t.cacheWrite),
-            ("reasoning", t.reasoning),
-        ] {
-            row("token." + key, n.formatted(.number.locale(Localization.locale)), mono: true)
+        let stripWrap = UI.row([RecordTokenStrip(tokens: t)])
+        stripWrap.edgeInsets = .init(top: 8, left: 12, bottom: 6, right: 12)
+        let tokenRows: [NSView] = [
+            ("input", t.input, WorkspaceStyle.localUsage),
+            ("output", t.output, WorkspaceStyle.outputTokens),
+            ("cache_read", t.cacheRead, WorkspaceStyle.cacheRead),
+            ("cache_write", t.cacheWrite, WorkspaceStyle.cacheWrite),
+            ("reasoning", t.reasoning, WorkspaceStyle.reasoningTokens),
+        ].map { key, n, color in
+            makeRow("token." + key, n.formatted(.number.locale(Localization.locale)), dotColor: color, numeric: true)
         }
-        stack.addWide(UI.rule())
-        row("cost.estimate", usd(detail.estimatedCostUsd), mono: true)
-        row("field.source_cost", detail.sourceCostUsd.map { usd($0) } ?? L("value.unavailable"), mono: true)
-        stack.addWide(UI.rule())
-        if let id = detail.sessionId { row("field.session", id) }
-        row("field.date_basis", detail.timezone ?? L("value.unknown_timezone"))
-        if let basis = detail.costBasis {
-            let text = UI.label(basis, 11, .regular, .secondaryLabelColor, wrap: true)
-            text.isSelectable = true
-            text.preferredMaxLayoutWidth = sheet ? 535 : 250
-            disclosure("cost.calculation", content: text) { _ in }
+        let tokenCard = RecordInsetGroup([UI.column([stripWrap] + tokenRows, gap: 2)])
+        stack.addWide(tokenCard)
+
+        // Tier 3: Pricing & Matched Rates (directly visible — no hidden disclosures!)
+        if detail.costBasis != nil || detail.priceSnapshotId != nil {
+            renderPricingSection()
+            stack.addWide(RecordInsetGroup([pricingContainer]))
         }
-        if detail.priceSnapshotId != nil {
-            disclosure("price.snapshot", content: snapshotOutput) { [weak self] expanded in
-                if expanded { self?.loadSnapshot() } else { self?.cancelSnapshot() }
+
+        // Tier 4: Provenance (Session, Source, Date basis)
+        var provenanceRows: [NSView] = []
+        if let id = detail.sessionId { provenanceRows.append(makeRow("field.session", id)) }
+        provenanceRows.append(makeRow("field.source", detail.source))
+        provenanceRows.append(makeRow("field.date_basis", detail.timezone ?? L("value.unknown_timezone")))
+        stack.addWide(RecordInsetGroup(provenanceRows))
+    }
+
+    private func renderPricingSection() {
+        pricingContainer.clearRows()
+        var rows: [NSView] = []
+        var basisAssumption: String?
+
+        if let basis = detail.costBasis, !basis.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let parsedBasis = ParsedCostBasis.parse(basis)
+            switch parsedBasis.kind {
+            case let .structured(source, period, assumption, speedFactor, longContext, aggregate):
+                let friendly = ParsedCostBasis.friendlySource(source)
+                rows.append(makeRow("record.basis_source", friendly.label, tooltip: friendly.tooltip))
+                let rule = ParsedCostBasis.friendlyRule(
+                    period: period, speedFactor: speedFactor, longContext: longContext, aggregate: aggregate)
+                rows.append(makeRow("record.basis_rule", rule))
+                basisAssumption = assumption
+            case .note(let note):
+                rows.append(makeRow("cost.calculation", ParsedCostBasis.friendlyNote(note)))
             }
-            if expandedDisclosures.contains("price.snapshot") { loadSnapshot() }
+        }
+
+        if detail.priceSnapshotId != nil {
+            if let parsed = cachedSnapshot {
+                if let created = parsed.createdAt {
+                    let displayTime = MenuRelativeTime.parseRFC3339(created).map { TurnFormat.timestamp($0) } ?? created
+                    rows.append(makeRow("record.snapshot_time", displayTime))
+                }
+                if let matched = parsed.matchedModel {
+                    rows.append(makeRow("record.snapshot_matched_model", matched))
+                    func rateRow(_ key: String, _ value: Double?, _ color: NSColor) {
+                        guard let value else { return }
+                        let formatted = value.formatted(.number.precision(.fractionLength(2...4)).locale(Locale(identifier: "en_US")))
+                        rows.append(makeRow(key, LF("record.rate_per_million", formatted), dotColor: color, numeric: true))
+                    }
+                    rateRow("token.input", parsed.inputPerMillion, WorkspaceStyle.localUsage)
+                    rateRow("token.output", parsed.outputPerMillion, WorkspaceStyle.outputTokens)
+                    rateRow("token.cache_read", parsed.cacheReadPerMillion, WorkspaceStyle.cacheRead)
+                    rateRow("token.cache_write", parsed.cacheWritePerMillion, WorkspaceStyle.cacheWrite)
+                } else {
+                    let note = UI.label(L("record.snapshot_no_match"), 12, .regular, WorkspaceStyle.subtext, wrap: true)
+                    note.preferredMaxLayoutWidth = sheet ? 490 : 230
+                    let wrap = UI.row([note])
+                    wrap.edgeInsets = .init(top: 8, left: 12, bottom: 8, right: 12)
+                    rows.append(wrap)
+                }
+                let snapshotNote = parsed.assumption?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let footnote = (snapshotNote?.isEmpty == false ? snapshotNote : nil) ?? basisAssumption
+                if let footnote {
+                    let label = UI.label(footnote, 11, .regular, WorkspaceStyle.subtext.withAlphaComponent(0.78), wrap: true)
+                    label.isSelectable = true
+                    label.preferredMaxLayoutWidth = sheet ? 490 : 230
+                    let noteWrap = UI.row([label])
+                    noteWrap.edgeInsets = .init(top: 6, left: 12, bottom: 4, right: 12)
+                    rows.append(noteWrap)
+                }
+                let copyButton = ActionButton(L("record.snapshot_copy_json"), action: {})
+                copyButton.isBordered = false
+                copyButton.font = .systemFont(ofSize: 11, weight: .medium)
+                copyButton.contentTintColor = WorkspaceStyle.selection
+                copyButton.hoverCornerRadius = 6
+                copyButton.setAccessibilityIdentifier("record-copy-snapshot-json")
+                copyButton.invoke = { [weak copyButton] in
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(parsed.rawJSON, forType: .string)
+                    copyButton?.title = L("record.snapshot_copied")
+                    Task { @MainActor [weak copyButton] in
+                        try? await Task.sleep(for: .seconds(1.8))
+                        copyButton?.title = L("record.snapshot_copy_json")
+                    }
+                }
+                let footerRow = UI.row([
+                    UI.label("\(L("record.snapshot_entries")) \(parsed.entryCount.formatted(.number.locale(Localization.locale)))",
+                             11, .regular, WorkspaceStyle.subtext.withAlphaComponent(0.7)),
+                    UI.gap(),
+                    copyButton,
+                ])
+                footerRow.edgeInsets = .init(top: 6, left: 12, bottom: 6, right: 8)
+                rows.append(footerRow)
+            } else if let err = snapshotError {
+                let label = UI.label(L("record.snapshot_failed") + "\n" + err, 12, .regular, WorkspaceStyle.warning, wrap: true)
+                label.isSelectable = true
+                label.preferredMaxLayoutWidth = sheet ? 490 : 230
+                let wrap = UI.row([label])
+                wrap.edgeInsets = .init(top: 8, left: 12, bottom: 8, right: 12)
+                rows.append(wrap)
+            } else {
+                let spin = UI.spinner()
+                spin.startAnimation(nil)
+                let loadingRow = UI.row([spin, UI.label(L("usage.loading"), 12, .regular, WorkspaceStyle.subtext)], gap: 8)
+                loadingRow.edgeInsets = .init(top: 10, left: 12, bottom: 10, right: 12)
+                rows.append(loadingRow)
+            }
+        } else if let basisAssumption {
+            let label = UI.label(basisAssumption, 11, .regular, WorkspaceStyle.subtext.withAlphaComponent(0.78), wrap: true)
+            label.isSelectable = true
+            label.preferredMaxLayoutWidth = sheet ? 490 : 230
+            let noteWrap = UI.row([label])
+            noteWrap.edgeInsets = .init(top: 6, left: 12, bottom: 4, right: 12)
+            rows.append(noteWrap)
+        }
+
+        for (index, row) in rows.enumerated() {
+            if index > 0 {
+                let hairline = NSView()
+                hairline.wantsLayer = true
+                hairline.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
+                hairline.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+                let wrapper = UI.row([hairline])
+                wrapper.edgeInsets = .init(top: 0, left: 10, bottom: 0, right: 10)
+                pricingContainer.addWide(wrapper)
+            }
+            pricingContainer.addWide(row)
         }
     }
-    private func disclosure(_ key: String, content: NSView, change: @escaping (Bool) -> Void) {
-        let button = ActionButton(L(key), action: {})
-        button.isBordered = false
-        button.imagePosition = .imageLeading
-        button.alignment = .left
-        button.font = .systemFont(ofSize: 12, weight: .medium)
-        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 26).isActive = true
-        func show(_ expanded: Bool, _ button: ActionButton?) {
-            content.isHidden = !expanded
-            button?.image = NSImage(
-                systemSymbolName: expanded ? "chevron.down" : "chevron.right", accessibilityDescription: nil)
-            button?.setAccessibilityExpanded(expanded)
-        }
-        show(expandedDisclosures.contains(key), button)
-        button.invoke = { [weak self, weak button] in
-            guard let self else { return }
-            let expand = content.isHidden
-            if expand { expandedDisclosures.insert(key) } else { expandedDisclosures.remove(key) }
-            show(expand, button)
-            change(expand)
-        }
-        stack.addWide(button)
-        stack.addWide(content)
-    }
+
     private func loadSnapshot() {
-        guard let id = detail.priceSnapshotId, cachedPrice == nil, snapshot == nil else { return }
-        snapshotText.string = L("usage.loading")
+        guard let id = detail.priceSnapshotId, cachedSnapshot == nil, snapshot == nil else { return }
+        snapshotError = nil
+        renderPricingSection()
+        let provider = detail.provider
+        let model = detail.model
         snapshot = Task { [weak self, store] in
             do {
                 let value = try await store.perform("priceSnapshot", payload: .object(["id": .string(id)]))
-                let result = try await Self.format(value)
+                let raw = try await Self.format(value)
+                let parsed = ParsedPriceSnapshot.parse(value, rawJSON: raw, provider: provider, model: model)
                 guard let self, !Task.isCancelled, self.detail.priceSnapshotId == id else { return }
                 snapshot = nil
-                cachedPrice = result
-                snapshotText.string = result
+                cachedSnapshot = parsed
+                renderPricingSection()
             } catch {
                 guard let self, !Task.isCancelled, self.detail.priceSnapshotId == id else { return }
                 snapshot = nil
-                snapshotText.string = L("record.snapshot_failed") + "\n" + error.localizedDescription
+                snapshotError = error.localizedDescription
+                renderPricingSection()
             }
         }
     }
+
     private func cancelSnapshot() {
         snapshot?.cancel()
         snapshot = nil
     }
+
     override func viewWillMove(toWindow window: NSWindow?) {
         if window == nil { cancelSnapshot() }
         super.viewWillMove(toWindow: window)
     }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil, expandedDisclosures.contains("price.snapshot") { loadSnapshot() }
+        if window != nil, detail.priceSnapshotId != nil, cachedSnapshot == nil { loadSnapshot() }
     }
+
     @concurrent private static func format(_ value: JSONValue) async throws -> String {
         try Task.checkCancellation()
         let encoder = JSONEncoder()

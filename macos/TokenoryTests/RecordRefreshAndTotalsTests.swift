@@ -67,9 +67,6 @@ final class RecordRefreshAndTotalsTests: XCTestCase {
         workspace.frame = .init(x: 0, y: 0, width: 1000, height: 520)
         workspace.select(original)
         let inspector = try XCTUnwrap(workspace.subviews.last)
-        let actions = descendants(inspector).compactMap { $0 as? ActionButton }
-        try XCTUnwrap(actions.first { $0.title == L("cost.calculation") }).invoke()
-        try XCTUnwrap(actions.first { $0.title == L("price.snapshot") }).invoke()
         let waiting = try await waitFor {
             FileManager.default.fileExists(atPath: root.appending(path: "waiting").path)
         }
@@ -83,14 +80,14 @@ final class RecordRefreshAndTotalsTests: XCTestCase {
         XCTAssertFalse(fields.contains { $0.stringValue == usd(1.68) })
         XCTAssertTrue(fields.contains { $0.stringValue == "Updated rate" && !$0.isHidden })
 
-        let output = try XCTUnwrap(descendants(inspector).compactMap { $0 as? NSTextView }.first)
         try Data().write(to: root.appending(path: "release"))
-        let loaded = try await waitFor { output.string.contains("\"snapshot\" : \"new\"") }
-        XCTAssertTrue(loaded, output.string)
+        let loaded = try await waitFor {
+            descendants(inspector).compactMap { $0 as? ActionButton }.contains { $0.accessibilityIdentifier() == "record-copy-snapshot-json" }
+        }
+        XCTAssertTrue(loaded)
 
         workspace.update(report: report(replacement, revision: 3), active: true)
-        XCTAssertTrue(descendants(inspector).contains { $0 === output })
-        XCTAssertTrue(output.string.contains("\"new\""))
+        XCTAssertTrue(descendants(inspector).compactMap { $0 as? ActionButton }.contains { $0.accessibilityIdentifier() == "record-copy-snapshot-json" })
         await engine.stop()
         let requests = try String(contentsOf: root.appending(path: "requests"), encoding: .utf8)
         XCTAssertEqual(requests.split(separator: "\n"), ["old", "new"])
@@ -120,5 +117,40 @@ final class RecordRefreshAndTotalsTests: XCTestCase {
             XCTAssertLessThanOrEqual(tokens.frame.maxX, price.frame.minX)
             XCTAssertLessThanOrEqual(price.convert(price.bounds, to: list).maxX, width - 10)
         }
+    }
+
+    func testParsedCostBasisHandlesStructuredAndNoteForms() {
+        let standard = ParsedCostBasis.parse(
+            "https://developers.openai.com/api/docs/pricing; fixed rate; Official reference rate; speed factor 2; long context true; event usage; upstream context tiers and observed cache TTL"
+        )
+        XCTAssertEqual(
+            standard.kind,
+            .structured(
+                source: "https://developers.openai.com/api/docs/pricing",
+                period: "fixed rate",
+                assumption: "Official reference rate",
+                speedFactor: 2.0,
+                longContext: true,
+                aggregate: false
+            )
+        )
+
+        let deepseek = ParsedCostBasis.parse(
+            "https://api-docs.deepseek.com/quick_start/pricing/; off-peak (50%); Asia/Shanghai; DeepSeek V3.2; speed factor 1; long context false; aggregate at base rates; no request tier reconstruction"
+        )
+        XCTAssertEqual(
+            deepseek.kind,
+            .structured(
+                source: "https://api-docs.deepseek.com/quick_start/pricing/",
+                period: "off-peak (50%); Asia/Shanghai",
+                assumption: "DeepSeek V3.2",
+                speedFactor: 1.0,
+                longContext: false,
+                aggregate: true
+            )
+        )
+
+        let note = ParsedCostBasis.parse("no verified price for this provider/model")
+        XCTAssertEqual(note.kind, .note("no verified price for this provider/model"))
     }
 }

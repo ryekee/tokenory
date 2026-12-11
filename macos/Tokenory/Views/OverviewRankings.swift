@@ -16,51 +16,40 @@ final class OVRankingState {
     }
 }
 
-/// Single chevron icon that stays vertically centered and rotates smoothly 0° → 90° in place.
-private final class OVDisclosureChevron: NSView {
-    private let icon = NSImageView()
+/// Single chevron icon drawn around its exact geometric center, rotating smoothly 0° → 90° clockwise in place.
+private final class OVDisclosureChevron: TopView {
     private var progress: CGFloat = 0
 
     init(expanded: Bool) {
         self.progress = expanded ? 1 : 0
         super.init(frame: .zero)
-        wantsLayer = true
         setAccessibilityElement(false)
-        let config = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
-        let image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
-            .withSymbolConfiguration(config)
-        image?.isTemplate = true
-        icon.image = image
-        icon.imageScaling = .scaleNone
-        icon.contentTintColor = WorkspaceStyle.subtext
-        icon.wantsLayer = true
-        icon.setAccessibilityElement(false)
-        addSubview(icon)
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    override func layout() {
-        super.layout()
-        icon.frame = bounds
-        if let layer = icon.layer {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-            layer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-            layer.bounds = bounds
-            layer.transform = CATransform3DMakeRotation(-progress * (.pi / 2), 0, 0, 1)
-            CATransaction.commit()
-        }
+    func setProgress(_ value: CGFloat) {
+        let clamped = min(max(value, 0), 1)
+        guard clamped != progress else { return }
+        progress = clamped
+        needsDisplay = true
     }
 
-    func setProgress(_ value: CGFloat) {
-        progress = min(max(value, 0), 1)
-        guard let layer = icon.layer else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        layer.transform = CATransform3DMakeRotation(-progress * (.pi / 2), 0, 0, 1)
-        CATransaction.commit()
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.saveGState()
+        ctx.translateBy(x: bounds.midX, y: bounds.midY)
+        ctx.rotate(by: progress * (.pi / 2))
+        let arrow = NSBezierPath()
+        arrow.move(to: NSPoint(x: -2.0, y: -3.8))
+        arrow.line(to: NSPoint(x: 2.2, y: 0))
+        arrow.line(to: NSPoint(x: -2.0, y: 3.8))
+        arrow.lineWidth = 1.5
+        arrow.lineCapStyle = .round
+        arrow.lineJoinStyle = .round
+        WorkspaceStyle.subtext.setStroke()
+        arrow.stroke()
+        ctx.restoreGState()
     }
 }
 

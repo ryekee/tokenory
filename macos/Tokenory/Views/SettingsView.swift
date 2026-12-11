@@ -400,9 +400,28 @@ final class SettingsView: NSViewController {
         root.material = .windowBackground
         view = root
         let opaque = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        let left = PrefSurface(WorkspaceStyle.sidebarTint.withAlphaComponent(opaque ? 1 : 0.68))
-        let right = PrefSurface(WorkspaceStyle.detailTint.withAlphaComponent(opaque ? 1 : 0.76))
-        for child in [left, right, sidebar, scroll] as [NSView] {
+        let right = PrefSurface(WorkspaceStyle.detailTint.withAlphaComponent(opaque ? 1 : 0.86))
+        let sidebarHost: NSView
+        if #available(macOS 26, *), !opaque {
+            let glass = NSGlassEffectView(frame: .zero)
+            glass.style = .regular
+            glass.cornerRadius = 18
+            sidebarHost = glass
+        } else if opaque {
+            let solid = PrefSurface(WorkspaceStyle.sidebarTint, radius: 18, outline: true)
+            sidebarHost = solid
+        } else {
+            let material = NSVisualEffectView(frame: .zero)
+            material.material = .sidebar
+            material.blendingMode = .behindWindow
+            material.state = .followsWindowActiveState
+            material.wantsLayer = true
+            material.layer?.cornerCurve = .continuous
+            material.layer?.cornerRadius = 18
+            material.layer?.masksToBounds = true
+            sidebarHost = material
+        }
+        for child in [right, sidebarHost, sidebar, scroll] as [NSView] {
             child.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(child)
         }
@@ -411,20 +430,20 @@ final class SettingsView: NSViewController {
         scroll.automaticallyAdjustsContentInsets = false
         scroll.install(PrefSurface(.clear))
         NSLayoutConstraint.activate([
-            left.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            left.widthAnchor.constraint(equalToConstant: 212),
-            left.topAnchor.constraint(equalTo: root.topAnchor),
-            left.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            right.leadingAnchor.constraint(equalTo: left.trailingAnchor),
+            right.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             right.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             right.topAnchor.constraint(equalTo: root.topAnchor),
             right.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            sidebar.leadingAnchor.constraint(equalTo: left.leadingAnchor),
-            sidebar.trailingAnchor.constraint(equalTo: left.trailingAnchor),
+            sidebarHost.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
+            sidebarHost.widthAnchor.constraint(equalToConstant: 202),
+            sidebarHost.topAnchor.constraint(equalTo: root.topAnchor, constant: 10),
+            sidebarHost.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10),
+            sidebar.leadingAnchor.constraint(equalTo: sidebarHost.leadingAnchor),
+            sidebar.trailingAnchor.constraint(equalTo: sidebarHost.trailingAnchor),
             sidebar.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
-            sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: right.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: right.trailingAnchor),
+            sidebar.bottomAnchor.constraint(equalTo: sidebarHost.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: sidebarHost.trailingAnchor, constant: 6),
+            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             scroll.topAnchor.constraint(equalTo: sidebar.topAnchor),
             scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         ])
@@ -471,13 +490,13 @@ final class SettingsView: NSViewController {
             sidebar.addSubview(child)
         }
         NSLayoutConstraint.activate([
-            nav.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 12),
-            nav.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -12),
-            nav.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 12),
-            nav.heightAnchor.constraint(equalToConstant: CGFloat(SettingsSection.allCases.count * 40 - 4)),
-            error.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 16),
-            error.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -16),
-            error.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -16)
+            nav.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 8),
+            nav.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -8),
+            nav.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 8),
+            nav.heightAnchor.constraint(equalToConstant: CGFloat(SettingsSection.allCases.count * 42 - 4)),
+            error.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 12),
+            error.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -12),
+            error.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -12)
         ])
     }
 
@@ -539,7 +558,8 @@ final class SettingsView: NSViewController {
 }
 
 private final class PrefNavigation: NSView {
-    private let pill = PrefSurface(WorkspaceStyle.selection.withAlphaComponent(0.13), radius: 8)
+    private let pill = PrefSurface(WorkspaceStyle.selection.withAlphaComponent(0.15), radius: 10,
+                                   strokeColor: WorkspaceStyle.selection.withAlphaComponent(0.24))
     private var selected: SettingsSection
     private var labels: [NSTextField] = []
     private let change: (SettingsSection) -> Void
@@ -559,7 +579,7 @@ private final class PrefNavigation: NSView {
             let label = Pref.text(section.title)
             labels.append(label)
             Pref.pin(Pref.row([DesktopSymbol(section.icon, size: 18).sized(18, 18), label], gap: 10), in: button, x: 12)
-            button.frame = NSRect(x: 0, y: index * 40, width: 188, height: 36)
+            button.frame = NSRect(x: 0, y: index * 42, width: 186, height: 38)
             addSubview(button)
         }
         select(selected)
@@ -572,14 +592,14 @@ private final class PrefNavigation: NSView {
         selected = section
         for (index, tab) in SettingsSection.allCases.enumerated() {
             let label = labels[index]
-            let weight: NSFont.Weight = tab == section ? .semibold : .regular
+            let weight: NSFont.Weight = tab == section ? .semibold : .medium
             let full = NSFont.systemFont(ofSize: 13, weight: weight)
             let width = (tab.title as NSString).size(withAttributes: [.font: full]).width
-            label.font = width > 134 ? .systemFont(ofSize: 12, weight: weight) : full
-            label.textColor = tab == section ? WorkspaceStyle.selection : .labelColor
+            label.font = width > 132 ? .systemFont(ofSize: 12, weight: weight) : full
+            label.textColor = tab == section ? WorkspaceStyle.selection : WorkspaceStyle.text
             subviews[index + 1].setAccessibilitySelected(tab == section)
             if tab == section {
-                let target = NSRect(x: 0, y: index * 40, width: 188, height: 36)
+                let target = NSRect(x: 0, y: index * 42, width: 186, height: 38)
                 if animate {
                     NSAnimationContext.runAnimationGroup {
                         $0.duration = DashboardMotion.tabDuration

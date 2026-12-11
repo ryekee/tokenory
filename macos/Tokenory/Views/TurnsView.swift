@@ -268,7 +268,7 @@ final class TurnsView: TopView {
             (
                 "turns.average_speed",
                 data.averageSpeed.map { (data.containsEstimates ? "≈ " : "") + TurnFormat.number($0) } ?? "—",
-                data.averageSpeed == nil ? "" : "tokens/s"
+                data.averageSpeed == nil ? "" : "tok/s"
             ),
             (
                 "turns.average_ttft", TurnFormat.number(data.averageTTFTSeconds),
@@ -308,7 +308,7 @@ final class TurnsView: TopView {
         }
         let heading = doc.place(OVBox(), 22, 122, width, 22)
         heading.title("turns.trend", glyph: .speedTrend)
-        heading.label("tokens/s", width - 95, 0, 95, 20, align: .right)
+        heading.label("tok/s", width - 95, 0, 95, 20, align: .right)
         let chartCard = doc.card(22, 156, width, 226)
         let chart = TurnSpeedChart(
             data: data, range: range, animateRangeChanges: animate, selected: nil, selectedBucketStart: bucketStart,
@@ -428,7 +428,7 @@ final class TurnsView: TopView {
             let inner = width - 36
             let columnX = [5, inner - 185, inner - 117, inner - 51]
             let widths = [inner - 195, 60, 58, 48]
-            for (i, text) in [L("turns.turn"), L("turns.duration"), L("token.reasoning"), "tokens/s"].enumerated() {
+            for (i, text) in [L("turns.turn"), L("turns.duration"), L("token.reasoning"), "tok/s"].enumerated() {
                 card.label(text, 18 + columnX[i], 17, widths[i], 16, size: 10, align: i == 0 ? .left : .right)
             }
             card.separator(at: 43, inset: 18)
@@ -442,7 +442,7 @@ final class TurnsView: TopView {
                 let rowWidth = inner + rowBleed * 2
                 let row = card.place(OVBox(), 18 - rowBleed, 44 + CGFloat(i) * 52, rowWidth, 52)
                 rowViews.append(row)
-                row.corner = 6
+                row.corner = 10
                 let name = data.displayName(for: turn)
                 row.place(BrandIcon(name: turn.client, kind: .tool), rowBleed + 5, 10, 14, 14)
                 row.label(
@@ -469,7 +469,7 @@ final class TurnsView: TopView {
                     self?.renderRows()
                 }
                 button.isBordered = false
-                button.hoverCornerRadius = 6
+                button.hoverCornerRadius = 10
                 button.isEnabled = ordering.rows(for: selection) != nil
                 if let inference = turn.inferenceSpeed, inference.isFast { button.toolTip = inference.fastHelp }
                 button.setAccessibilityLabel(([name, subtitle] + strings).joined(separator: ", "))
@@ -546,7 +546,8 @@ final class TurnsView: TopView {
         let title = inspector.label(
             data.displayName(for: t), 30, 0, width - 30, 24, size: 14, weight: .semibold, color: WorkspaceStyle.text)
         title.isSelectable = true
-        let card = TurnDetailCard(turn: t, width: width)
+        let sideBySide = inspector.frame.minY == list.frame.minY
+        let card = TurnDetailCard(turn: t, width: width, minHeight: sideBySide ? 416 : 0)
         inspector.place(card, 0, 36, width, card.frame.height)
         inspector.frame.size.height = card.frame.maxY
     }
@@ -555,7 +556,7 @@ final class TurnsView: TopView {
 final class TurnDetailCard: OVBox {
     private let inset: CGFloat = 18
 
-    init(turn t: AgentTurn, width: CGFloat) {
+    init(turn t: AgentTurn, width: CGFloat, minHeight: CGFloat = 0) {
         super.init(frame: .init(x: 0, y: 0, width: width, height: 0))
         canDrawSubviewsIntoLayer = true
         bordered = true
@@ -578,7 +579,7 @@ final class TurnDetailCard: OVBox {
         place(info, width - 40, 13, 24, 24)
 
         // Agent & model context row
-        let contextY: CGFloat = 42
+        let contextY: CGFloat = 44
         place(BrandIcon(name: t.client, kind: .tool), inset, contextY + 2, 14, 14)
         let toolName = clientName(t.client)
         let toolMaxW = min(w * 0.30, OVText.width(toolName, 12, weight: .medium))
@@ -591,32 +592,32 @@ final class TurnDetailCard: OVBox {
             separator: " · ")
         label(model, modelIconX + 20, contextY, max(20, width - inset - (modelIconX + 20)), 18, size: 12, color: WorkspaceStyle.subtext)
 
-        // Hero duration
+        // Hero duration with clear separation below the tool/model identity row
         let prefix = t.durationEstimated ? "≈ " : ""
         let durationText = (prefix + TurnFormat.duration(t.durationMs), "")
         let durationSize = fittingMetricSize([durationText], preferred: 30, width: w)
         let duration = metricValue(durationText, size: durationSize)
-        let durationY: CGFloat = 76
+        let durationY: CGFloat = 82
         place(duration, inset - 2, durationY, w + 4, duration.intrinsicContentSize.height)
         duration.setAccessibilityLabel(L("turns.duration"))
         duration.setAccessibilityValue(duration.stringValue)
 
         // Trim Maple Mono's tall line-box bottom padding using its baseline so section spacing stays crisp.
-        var y = visualBottom(of: duration) + 16
+        var y = visualBottom(of: duration) + 18
         if let wait = t.toolWaitMs {
             y = breakdown(
                 fraction: Double(wait) / Double(max(1, t.durationMs)), height: 6, y: y,
                 left: (LF("turns.wait_value", TurnFormat.duration(wait)), WorkspaceStyle.toolWait),
                 right: (LF("turns.remaining_value", TurnFormat.duration(t.durationMs - wait)), WorkspaceStyle.otherTurnTime))
-            y += 16
+            y += 18
         }
 
         // Section 2: 3-column performance metrics
         separator(at: y, inset: inset)
-        y += 16
+        y += 18
 
         let metrics = [
-            (L("turns.speed"), prefix + TurnFormat.number(t.speed), "tokens/s"),
+            (L("turns.speed"), prefix + TurnFormat.number(t.speed), "tok/s"),
             (L("token.reasoning"), t.reasoningTokens?.formatted(.number.locale(Localization.locale)) ?? "—", ""),
             (L("turns.ttft"), TurnFormat.number(t.ttftMs.map { Double($0) / 1000 }), t.ttftMs == nil ? "" : L("turns.seconds_unit")),
         ]
@@ -632,7 +633,7 @@ final class TurnDetailCard: OVBox {
         let numberSize = fittingMetricSize(readings, preferred: 22, width: column)
         let values = readings.map { metricValue($0, size: numberSize) }
         let valueHeight = values.map { $0.intrinsicContentSize.height }.max() ?? 30
-        let labelGap: CGFloat = 8
+        let labelGap: CGFloat = 10
         for i in metrics.indices {
             let x = inset + CGFloat(i) * (column + gap)
             place(headings[i], x - 2, y, column + 4, headingHeight)
@@ -644,11 +645,11 @@ final class TurnDetailCard: OVBox {
             let ruleX = inset + CGFloat(i) * (column + gap) - gap / 2
             swatch(.separatorColor.withAlphaComponent(0.65), ruleX, y + 2, 0.5, ruleHeight, radius: 0)
         }
-        y = metricsBottom + 16
+        y = metricsBottom + 20
 
         // Section 3: Generated tokens breakdown + responses/tool calls footer
         separator(at: y, inset: inset)
-        y += 16
+        y += 18
 
         func count(_ value: Int64?) -> String {
             value?.formatted(.number.locale(Localization.locale)) ?? "—"
@@ -657,21 +658,25 @@ final class TurnDetailCard: OVBox {
         label(count(t.generatedTokens), inset + w * 0.6, y, w * 0.4, 18,
               color: WorkspaceStyle.text, align: .right,
               font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
-        y += 22
+        y += 24
         if let reasoning = t.reasoningTokens {
             y = breakdown(
                 fraction: t.reasoningShare ?? 0, height: 6, y: y + 4,
                 left: (L("token.reasoning") + " " + count(reasoning), WorkspaceStyle.reasoningTokens),
                 right: (L("turns.other_output") + " " + count(t.generatedTokens - reasoning), WorkspaceStyle.outputTokens))
-            y += 12
+            y += 16
         } else {
-            y += 4
+            y += 8
         }
-        label(LF("turns.responses_tools", count(t.requests), count(t.toolCalls)), inset, y, w, 16,
-              size: 11, color: WorkspaceStyle.subtext)
+        let footer = label(LF("turns.responses_tools", count(t.requests), count(t.toolCalls)), inset, y, w, 16,
+                           size: 11, color: WorkspaceStyle.subtext)
         y += 16
         let contentBottom = subviews.map(\.frame.maxY).max() ?? y
-        frame.size.height = max(y + inset, contentBottom + 6)
+        let finalHeight = max(minHeight, max(y + inset, contentBottom + 10))
+        if finalHeight > y + inset {
+            footer.frame.origin.y = finalHeight - inset - footer.frame.height
+        }
+        frame.size.height = finalHeight
     }
 
     required init?(coder: NSCoder) { nil }
