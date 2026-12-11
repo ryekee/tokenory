@@ -654,38 +654,77 @@ final class HUDTests: XCTestCase {
                              effort: "medium", startMs: 0, endMs: 5000, durationMs: 5000, ttftMs: nil, generatedTokens: 262,
                              reasoningTokens: nil, requests: 1, toolCalls: 0, toolWaitMs: 0)
         let turns = TurnPresentation(report: TurnReport(revision: 1, models: [], turns: [turn]))
-        func check(_ tokens: Int64, _ cost: Double, _ measurement: TurnPresentation?) throws -> CGFloat {
-            let summary = UsageSummary(tokens: tokens, tokenBreakdown: .init(input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),
-                                       knownEstimatedCostUsd: cost, unpricedTokens: 1, costStatus: "partial", recordCount: 1,
-                                       activeDays: 1, partialDays: 1, requests: 1)
+        func check(_ summary: UsageSummary?, _ measurement: TurnPresentation?, expectedNotesHeight: CGFloat) throws -> CGFloat {
             let view = MenuBarSummary(summary: summary, turns: measurement)
-            let first = try XCTUnwrap(view.subviews.first)
-            let columns = (first as? NSScrollView)?.documentView ?? first
+            XCTAssertEqual(view.columnWidths, [112, 112, 112])
+            let columns = try XCTUnwrap(view.subviews.first)
+            let titles = columns.subviews.compactMap { $0 as? NSTextField }.filter { $0.frame.minY == 0 }
             let values = columns.subviews.compactMap { $0 as? NSTextField }.filter { $0.frame.minY > 0 }
+            XCTAssertEqual(titles.count, 3)
             XCTAssertEqual(values.count, 3)
             for value in values {
                 let font = try XCTUnwrap(value.attributedStringValue.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+                let paragraph = try XCTUnwrap(value.attributedStringValue.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+                XCTAssertEqual(font.fontName, "MapleMono-NF-CN-SemiBold")
                 XCTAssertEqual(font.pointSize, view.readingSize)
+                XCTAssertEqual(paragraph.alignment, .center)
                 XCTAssertFalse(value.stringValue.contains("≈"))
+                XCTAssertEqual(value.frame.width, 112, accuracy: 0.5)
             }
-            let speed = try XCTUnwrap(values.last)
-            XCTAssertEqual(speed.stringValue, TurnFormat.number(measurement?.averageSpeed) + (measurement == nil ? "" : " tokens/s"))
-            XCTAssertEqual(view.frame.height, columns.frame.height + 52)
+            let speedTitle = try XCTUnwrap(titles.last)
+            let speedValue = try XCTUnwrap(values.last)
+            if summary != nil, let measurement {
+                XCTAssertTrue(speedTitle.stringValue.contains("tok/s"))
+                XCTAssertEqual(speedValue.stringValue, TurnFormat.number(measurement.averageSpeed))
+            } else {
+                XCTAssertFalse(speedTitle.stringValue.contains("tok/s"))
+                XCTAssertEqual(speedValue.stringValue, "—")
+            }
+            XCTAssertEqual(view.frame.height, columns.frame.height + expectedNotesHeight)
             return view.readingSize
         }
-        let regular = try check(1000, 5.68, nil)
-        let long = try check(14_022_344, 1_234_567_890.12, turns)
+        let regularSummary = UsageSummary(tokens: 1000, tokenBreakdown: .init(input: 1000, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),
+                                          knownEstimatedCostUsd: 5.68, unpricedTokens: 1, costStatus: "partial", recordCount: 1,
+                                          activeDays: 1, partialDays: 1, requests: 1)
+        let longSummary = UsageSummary(tokens: 14_022_344, tokenBreakdown: .init(input: 14_022_344, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),
+                                       knownEstimatedCostUsd: 1_234_567_890.12, unpricedTokens: 1, costStatus: "partial", recordCount: 1,
+                                       activeDays: 1, partialDays: 1, requests: 1)
+        let unpricedSummary = UsageSummary(tokens: 500, tokenBreakdown: .init(input: 500, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),
+                                           knownEstimatedCostUsd: nil, unpricedTokens: 500, costStatus: "unpriced", recordCount: 1,
+                                           activeDays: 1, partialDays: nil, requests: 1)
+        let regular = try check(regularSummary, nil, expectedNotesHeight: 48)
+        let tensOfMillions = UsageSummary(tokens: 25_996_500, tokenBreakdown: .init(input: 25_996_500, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),
+                                          knownEstimatedCostUsd: 6.23, unpricedTokens: 0, costStatus: "complete", recordCount: 1,
+                                          activeDays: 1, partialDays: nil, requests: 1)
+        let millionsSize = try check(tensOfMillions, turns, expectedNotesHeight: 0)
+        let millionsFont = DisplayNumberFont.native(size: millionsSize)
+        let millionsWidth = ceil((compactTokens(25_996_500) as NSString).size(withAttributes: [.font: millionsFont]).width)
+        XCTAssertLessThanOrEqual(millionsWidth + 6, 112)
+        let long = try check(longSummary, turns, expectedNotesHeight: 48)
+        _ = try check(unpricedSummary, nil, expectedNotesHeight: 24)
+        let abnormal = try check(nil, nil, expectedNotesHeight: 0)
         XCTAssertLessThan(long, regular)
+        XCTAssertEqual(abnormal, regular)
     }
 
     func testMenuShellUsesNativeGlassAndAnOpaqueReducedTransparencyFallback() throws {
+        let feather = MenuBarGlassFeather.default
+        XCTAssertEqual(feather.opacity(at: 0), feather.startOpacity, accuracy: 0.0001)
+        XCTAssertEqual(feather.opacity(at: feather.anchorFraction), feather.startOpacity, accuracy: 0.0001)
+        XCTAssertEqual(feather.opacity(at: 1), feather.floorOpacity, accuracy: 0.0001)
+        XCTAssertGreaterThan(feather.opacity(at: 0.5), feather.floorOpacity)
+        XCTAssertLessThan(feather.opacity(at: 0.5), feather.startOpacity)
+
         let bounds = CGRect(x: 0, y: 0, width: 400, height: 363)
         let content = NSView(frame: bounds)
         let surface = MenuBarSurface(content: content, reduceTransparency: false, increaseContrast: false)
         XCTAssertEqual(surface.frame.size, bounds.size)
+        XCTAssertEqual(surface.appearance?.name, .darkAqua)
         if #available(macOS 26, *) {
             let glass = try XCTUnwrap(surface.subviews.first as? NSGlassEffectView)
-            XCTAssertTrue(glass.contentView === content)
+            let stage = try XCTUnwrap(glass.contentView)
+            XCTAssertTrue(stage.subviews.contains(where: { $0 === content }))
+            XCTAssertEqual(stage.subviews.count, 2)
             XCTAssertEqual(glass.cornerRadius, 22)
             XCTAssertEqual(glass.style, .regular)
             XCTAssertEqual(surface.subviews.count, 1)
@@ -698,6 +737,14 @@ final class HUDTests: XCTestCase {
         XCTAssertEqual(solid.layer?.cornerCurve, .continuous)
         XCTAssertEqual(solid.layer?.cornerRadius, 22)
         XCTAssertEqual(accessible.subviews.count, 2)
+
+        // Verify Rust chrono RFC3339 timestamps (microseconds, nanoseconds, Z) parse into relative labels.
+        for stamp in ["2026-12-12T02:00:00.123456+00:00", "2026-12-12T02:00:00.123456789+00:00", "2026-12-12T02:00:00Z"] {
+            let scan = ScanResult(startedAt: stamp, durationMs: 500, changed: 0, revision: 1, sources: [])
+            let finished = try XCTUnwrap(MenuRelativeTime.finishedDate(for: scan), stamp)
+            XCTAssertEqual(MenuRelativeTime.label(from: finished, now: finished.addingTimeInterval(30)), L("menubar.updated_just_now"))
+            XCTAssertEqual(MenuRelativeTime.label(from: finished, now: finished.addingTimeInterval(125)), LF("menubar.updated_minutes_ago", 2))
+        }
     }
 
     func testMenuScrollKeepsHUDActionAndUnchangedReadingsInPlace() throws {
@@ -711,7 +758,7 @@ final class HUDTests: XCTestCase {
                                    activeDays: 1, partialDays: nil, requests: 1)
         store.today = LiveUsage(revision: 1, summary: summary, clients: [.init(key: "codex", summary: summary)])
         let menu = MenuBarView(store: store, hud: preferences)
-        let button = try XCTUnwrap(menu.subviews.compactMap { $0 as? ActionButton }.first { $0.title == L("hud.show") })
+        let button = try XCTUnwrap(menu.subviews.compactMap { $0 as? ActionButton }.first { $0.accessibilityIdentifier() == "menu-hud-toggle" })
         let frame = button.frame
         let scroll = try XCTUnwrap(menu.subviews.compactMap { $0 as? NSScrollView }.first)
         let document = try XCTUnwrap(scroll.documentView)
