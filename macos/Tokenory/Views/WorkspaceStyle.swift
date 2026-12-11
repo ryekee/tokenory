@@ -1,5 +1,5 @@
 // [INPUT]: The macOS appearance and the data role of each mark.
-// [OUTPUT]: Tokyo Neon and Tokyo Neon Light colors, shared dashboard and Settings column backgrounds, warning and dropdown colors, chart highlights and layout metrics.
+// [OUTPUT]: Neutral charcoal Liquid Glass dark and minimalist light colors, shared dashboard/Settings backgrounds, luminous pastel semantic accents and concentric layout metrics.
 // [POS]: Shared card surfaces and exterior headers; OverviewSpacing defines the overview title and card gaps.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -19,40 +19,40 @@ extension NSColor {
 }
 
 enum WorkspaceStyle {
-    static let panelRadius: CGFloat = 12
-    static let fieldRadius: CGFloat = 8
+    static let panelRadius: CGFloat = 16
+    static let fieldRadius: CGFloat = 10
 
-    private static let page = NSColor(light: 0xF6F8FA, dark: 0x100E18)
-    private static let panel = NSColor(light: 0xFFFFFF, dark: 0x20182C)
-    private static let pink = NSColor(light: 0xE10067, dark: 0xFF4081)
-    private static let mint = NSColor(light: 0x00A677, dark: 0x69F0AE)
-    private static let yellow = NSColor(light: 0xBF8A00, dark: 0xFFEA00)
+    private static let page = NSColor(light: 0xF5F5F7, dark: 0x0E0E11)
+    private static let panel = NSColor(light: 0xFFFFFF, dark: 0x17171C)
+    private static let coral = NSColor(light: 0xE04F5F, dark: 0xFF7A75)
+    private static let emerald = NSColor(light: 0x10A37F, dark: 0x4CDB90)
+    private static let amber = NSColor(light: 0xD99100, dark: 0xFABE52)
 
-    static let sidebarTint = NSColor(light: 0xE5E7EA, dark: 0x333335)
-    static let detailTint = NSColor(light: 0xF6F8FA, dark: 0x241F2A)
-    static let text = NSColor(light: 0x231B32, dark: 0xFFFFFF)
-    static let subtext = NSColor(light: 0x60566E, dark: 0xC5C3C8)
-    static let warning = NSColor(light: 0x9D5200, dark: 0xFFAE58)
-    static let warningSurface = NSColor(light: 0xFCE7CC, dark: 0x402A19)
+    static let sidebarTint = NSColor(light: 0xEAEAEF, dark: 0x18181D)
+    static let detailTint = NSColor(light: 0xF5F5F7, dark: 0x101014)
+    static let text = NSColor(light: 0x1D1D1F, dark: 0xF5F5F7)
+    static let subtext = NSColor(light: 0x6E6E73, dark: 0x9898A2)
+    static let warning = NSColor(light: 0xB25000, dark: 0xFABE52)
+    static let warningSurface = NSColor(light: 0xFFF3DC, dark: 0x2E2212)
     static let lightFilterLabel = NSColor(srgbRed: 89 / 255, green: 99 / 255, blue: 110 / 255, alpha: 1)
-    static let darkDropdownLabel = NSColor(srgbRed: 197 / 255, green: 195 / 255, blue: 202 / 255, alpha: 1)
-    static let darkDropdownUnderlay = NSColor.white.withAlphaComponent(0.12)
-    static let selection = NSColor(light: 0x2E579E, dark: 0xFF4081)
-    static let chartHighlight = NSColor.white.withAlphaComponent(0.18)
-    static let onSelection = NSColor(light: 0xFFFFFF, dark: 0x20182C)
-    static let localUsage = NSColor(light: 0x008CE0, dark: 0x00B0FF)
-    static let outputTokens = mint
-    static let cacheRead = NSColor(light: 0x5260BD, dark: 0x5C6BC0)
-    static let cacheWrite = NSColor(light: 0xC31978, dark: 0xF50057)
-    static let reasoningTokens = NSColor(light: 0x716B80, dark: 0xA19EA6)
+    static let darkDropdownLabel = NSColor(srgbRed: 205 / 255, green: 205 / 255, blue: 212 / 255, alpha: 1)
+    static let darkDropdownUnderlay = NSColor.white.withAlphaComponent(0.08)
+    static let selection = NSColor(light: 0x0071E3, dark: 0x5C94FA)
+    static let chartHighlight = NSColor.white.withAlphaComponent(0.16)
+    static let onSelection = NSColor(light: 0xFFFFFF, dark: 0x0F0F0F)
+    static let localUsage = NSColor(light: 0x0A84FF, dark: 0x5C94FA)
+    static let outputTokens = emerald
+    static let cacheRead = NSColor(light: 0x5856D6, dark: 0xAD8FFF)
+    static let cacheWrite = NSColor(light: 0x0099B8, dark: 0x52D1EB)
+    static let reasoningTokens = NSColor(light: 0x7C7C88, dark: 0x9A9AA6)
     static let toolWait = NSColor(light: 0xB86B2B, dark: 0xFFB067)
-    static let otherTurnTime = NSColor(light: 0x5260BD, dark: 0x7986CB)
+    static let otherTurnTime = NSColor(light: 0x5856D6, dark: 0x7986CB)
 
     static let canvas = page
     static let surface = panel
-    static let costColor = pink
-    static let otherDevices = mint
-    static let fastUsage = yellow
+    static let costColor = coral
+    static let otherDevices = emerald
+    static let fastUsage = amber
 
     static func toolColor(_ key: String) -> NSColor {
         switch key {
@@ -65,7 +65,7 @@ enum WorkspaceStyle {
         case "antigravity-cli": .systemIndigo
         case "devin-cli": .systemBlue
         case "gemini": .systemCyan
-        case "kilo": yellow
+        case "kilo": amber
         case "kimi": .systemTeal
         case "openclaw": .systemRed
         case "pi": .systemBrown
@@ -76,7 +76,7 @@ enum WorkspaceStyle {
 }
 
 enum OverviewSpacing {
-    static let titleToCard: CGFloat = 14
-    static let sectionGap: CGFloat = 32
-    static let insightGridGap: CGFloat = 12
+    static let titleToCard: CGFloat = 12
+    static let sectionGap: CGFloat = 28
+    static let insightGridGap: CGFloat = 14
 }

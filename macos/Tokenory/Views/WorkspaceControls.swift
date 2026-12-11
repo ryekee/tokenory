@@ -142,12 +142,15 @@ class TopView: NSView {
 
 class NativeCard: TopView {
     var fill: NSColor = WorkspaceStyle.surface { didSet { needsDisplay = true } }
-    var radius: CGFloat = 12
+    var radius: CGFloat = WorkspaceStyle.panelRadius
+    var strokeColor: NSColor? { didSet { needsDisplay = true } }
     override func draw(_ dirtyRect: NSRect) {
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), xRadius: radius, yRadius: radius)
         fill.setFill()
         path.fill()
-        NSColor.labelColor.withAlphaComponent(0.045).setStroke()
+        let border = strokeColor ?? (dark ? NSColor.white.withAlphaComponent(0.085) : NSColor.black.withAlphaComponent(0.06))
+        border.setStroke()
         path.lineWidth = 0.5
         path.stroke()
     }

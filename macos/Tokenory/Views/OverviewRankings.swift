@@ -16,6 +16,54 @@ final class OVRankingState {
     }
 }
 
+/// Single chevron icon that stays vertically centered and rotates smoothly 0° → 90° in place.
+private final class OVDisclosureChevron: NSView {
+    private let icon = NSImageView()
+    private var progress: CGFloat = 0
+
+    init(expanded: Bool) {
+        self.progress = expanded ? 1 : 0
+        super.init(frame: .zero)
+        wantsLayer = true
+        setAccessibilityElement(false)
+        let config = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        let image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(config)
+        image?.isTemplate = true
+        icon.image = image
+        icon.imageScaling = .scaleNone
+        icon.contentTintColor = WorkspaceStyle.subtext
+        icon.wantsLayer = true
+        icon.setAccessibilityElement(false)
+        addSubview(icon)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        icon.frame = bounds
+        if let layer = icon.layer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+            layer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            layer.bounds = bounds
+            layer.transform = CATransform3DMakeRotation(-progress * (.pi / 2), 0, 0, 1)
+            CATransaction.commit()
+        }
+    }
+
+    func setProgress(_ value: CGFloat) {
+        progress = min(max(value, 0), 1)
+        guard let layer = icon.layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.transform = CATransform3DMakeRotation(-progress * (.pi / 2), 0, 0, 1)
+        CATransaction.commit()
+    }
+}
+
 /// Lay out the open row once, then reveal a strip of its contents while shifting the rows below it.
 class OVDisclosureSection: OVSection {
     @MainActor private final class Disclosure {
@@ -28,6 +76,7 @@ class OVDisclosureSection: OVSection {
         var end = 0
         var followingEnd: Int?
         let clip = TopView(frame: .zero)
+        weak var chevron: OVDisclosureChevron?
 
         init(key: String, initial: CGFloat, expanded: Bool) {
             self.key = key
@@ -69,6 +118,12 @@ class OVDisclosureSection: OVSection {
 
     func includesDetails(_ key: String) -> Bool {
         disclosure?.key == key || state.expanded.contains(key)
+    }
+
+    fileprivate func attachChevron(_ chevron: OVDisclosureChevron, for key: String) {
+        guard disclosure?.key == key else { return }
+        disclosure?.chevron = chevron
+        if let initial = disclosure?.initial { chevron.setProgress(initial) }
     }
 
     func beginDisclosure(_ key: String, in box: OVBox, x: CGFloat, y: CGFloat, width: CGFloat) {
@@ -135,6 +190,7 @@ class OVDisclosureSection: OVSection {
     private func apply(_ progress: CGFloat) {
         guard let disclosure else { return }
         disclosure.progress = progress
+        disclosure.chevron?.setProgress(progress)
         var clip = disclosure.region
         clip.size.height *= progress
         disclosure.clip.frame = clip
@@ -651,7 +707,9 @@ final class OVSubagents: OVDisclosureSection {
             box.label(cost, width - 163, contentY, 66, size: 12, align: .right)
             box.label(percent, width - 89, contentY, 45, align: .right)
             if canOpen {
-                box.label(expanded ? "⌄" : "›", width - 31, contentY - 1, 13, size: 14, align: .right)
+                let chevron = OVDisclosureChevron(expanded: expanded)
+                box.place(chevron, width - 32, y + (rowHeight - 16) / 2, 16, 16)
+                attachChevron(chevron, for: key)
                 let button = OVButton("") { [weak self] in self?.toggleDisclosure(key) }
                 button.setAccessibilityLabel(entry.name)
                 button.setAccessibilityExpanded(expanded)

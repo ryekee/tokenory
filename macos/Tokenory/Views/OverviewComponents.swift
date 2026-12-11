@@ -9,7 +9,7 @@ class OVBox: NSView {
     override var intrinsicContentSize: NSSize { frame.size }
     override var fittingSize: NSSize { frame.size }
     var surface: NSColor? { didSet { needsDisplay = true } }
-    var corner: CGFloat = 12
+    var corner: CGFloat = WorkspaceStyle.panelRadius
     // Keep the shadow geometry independent from the contents. Scrolling a
     // previously clipped card should not rasterize a full-size blur for each strip.
     var bordered = false {
@@ -28,19 +28,21 @@ class OVBox: NSView {
     override func layout() {
         super.layout()
         guard bordered, let layer else { return }
-        layer.shadowOpacity = dark ? 0 : 0.04
-        layer.shadowOffset = CGSize(width: 0, height: 1)
-        layer.shadowRadius = 3
+        layer.cornerCurve = .continuous
+        layer.shadowOpacity = dark ? 0 : 0.045
+        layer.shadowOffset = CGSize(width: 0, height: 2)
+        layer.shadowRadius = 6
         layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: corner, cornerHeight: corner, transform: nil)
     }
     override func draw(_ dirtyRect: NSRect) {
         guard let surface else { return }
         guard bounds.width > 0, bounds.height > 0 else { return }
-        let path = NSBezierPath(roundedRect: bounds, xRadius: corner, yRadius: corner)
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), xRadius: corner, yRadius: corner)
         surface.setFill()
         path.fill()
         if bordered {
-            NSColor.labelColor.withAlphaComponent(dark ? 0.05 : 0.035).setStroke()
+            let stroke = dark ? NSColor.white.withAlphaComponent(0.085) : NSColor.black.withAlphaComponent(0.06)
+            stroke.setStroke()
             path.lineWidth = 0.5
             path.stroke()
         }

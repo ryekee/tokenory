@@ -150,7 +150,7 @@ final class OverviewSummaryCard: OVBox {
         bar.colors = parts.map(\.2)
         bar.previous = state.segments
         state.segments = fractions
-        place(bar, 18, start, width, 5)
+        place(bar, 18, start, width, 6)
         mix = bar
         let columns = max(1, min(5, Int((width + 8) / 150)))
         let span = (width + 8) / CGFloat(columns)
@@ -230,7 +230,7 @@ private final class OVTokenMix: OVBox {
         if t >= 1 { timer?.invalidate(); timer = nil }
     }
     override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds, xRadius: 2.5, yRadius: 2.5)
+        let path = NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3)
         WorkspaceStyle.localUsage.withAlphaComponent(0.08).setFill()
         path.fill()
         path.addClip()

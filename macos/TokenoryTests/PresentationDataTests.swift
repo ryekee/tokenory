@@ -125,10 +125,10 @@ final class PresentationDataTests: XCTestCase {
 
     @MainActor func testWorkspacePaletteMatchesApprovedLightAndDarkRoles() {
         let roles: [(NSAppearance.Name, [UInt32])] = [
-            (.aqua, [0xF6F8FA, 0xFFFFFF, 0x231B32, 0x60566E, 0x008CE0, 0x00A677,
-                      0xE10067, 0xBF8A00, 0x5260BD, 0xC31978, 0x716B80, 0x2E579E, 0x9D5200, 0xFCE7CC]),
-            (.darkAqua, [0x100E18, 0x20182C, 0xFFFFFF, 0xC5C3C8, 0x00B0FF, 0x69F0AE,
-                     0xFF4081, 0xFFEA00, 0x5C6BC0, 0xF50057, 0xA19EA6, 0xFF4081, 0xFFAE58, 0x402A19])
+            (.aqua, [0xF5F5F7, 0xFFFFFF, 0x1D1D1F, 0x6E6E73, 0x0A84FF, 0x10A37F,
+                      0xE04F5F, 0xD99100, 0x5856D6, 0x0099B8, 0x7C7C88, 0x0071E3, 0xB25000, 0xFFF3DC]),
+            (.darkAqua, [0x0E0E11, 0x17171C, 0xF5F5F7, 0x9898A2, 0x5C94FA, 0x4CDB90,
+                     0xFF7A75, 0xFABE52, 0xAD8FFF, 0x52D1EB, 0x9A9AA6, 0x5C94FA, 0xFABE52, 0x2E2212])
         ]
         let filterLabel = WorkspaceStyle.lightFilterLabel.usingColorSpace(.sRGB)!
         XCTAssertEqual(filterLabel.redComponent, 89 / 255, accuracy: 0.001)

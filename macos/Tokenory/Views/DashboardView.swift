@@ -50,6 +50,165 @@ private final class DashboardTint: TopView {
     }
 }
 
+/// Floating macOS 26+ Liquid Glass sidebar shell with 4-state fallback (clear/regular glass → sidebar material → solid).
+private final class FloatingSidebarShell: NSView {
+    static let radius: CGFloat = 18
+    let content = TopView(frame: .zero)
+    private let glassView: NSView?
+    private let legacyBackdrop: NSView?
+    private let borderLayer = CALayer()
+
+    init() {
+        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        if #available(macOS 26, *), !reduceTransparency {
+            let glass = NSGlassEffectView(frame: .zero)
+            glass.style = .regular
+            glass.cornerRadius = Self.radius
+            glass.contentView = content
+            self.glassView = glass
+            self.legacyBackdrop = nil
+        } else if reduceTransparency {
+            let solid = DashboardTint(WorkspaceStyle.sidebarTint, alpha: 1.0)
+            solid.wantsLayer = true
+            solid.layer?.cornerCurve = .continuous
+            solid.layer?.cornerRadius = Self.radius
+            solid.layer?.masksToBounds = true
+            solid.addSubview(content)
+            self.glassView = nil
+            self.legacyBackdrop = solid
+        } else {
+            let material = NSVisualEffectView(frame: .zero)
+            material.material = .sidebar
+            material.blendingMode = .behindWindow
+            material.state = .followsWindowActiveState
+            material.wantsLayer = true
+            material.layer?.cornerCurve = .continuous
+            material.layer?.cornerRadius = Self.radius
+            material.layer?.masksToBounds = true
+            material.addSubview(content)
+            self.glassView = nil
+            self.legacyBackdrop = material
+        }
+        super.init(frame: .zero)
+        wantsLayer = true
+        if let glassView {
+            addSubview(glassView)
+        } else if let legacyBackdrop {
+            addSubview(legacyBackdrop)
+            borderLayer.cornerCurve = .continuous
+            borderLayer.cornerRadius = Self.radius
+            borderLayer.borderWidth = 0.5
+            layer?.addSublayer(borderLayer)
+        }
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        glassView?.frame = bounds
+        legacyBackdrop?.frame = bounds
+        content.frame = bounds
+        if legacyBackdrop != nil {
+            let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            borderLayer.frame = bounds
+            borderLayer.borderColor = (dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.08)).cgColor
+            CATransaction.commit()
+        }
+    }
+}
+
+/// Clickable relative-time status trigger at the bottom of the floating sidebar.
+private final class SidebarStatusTrigger: ActionButton {
+    private let dot = NSView()
+    private let spinner = UI.spinner()
+    private let label = UI.label("", 11, .medium, WorkspaceStyle.subtext)
+    private var spinning = false
+    private var hovered = false
+    private var area: NSTrackingArea?
+
+    init() {
+        super.init("", action: {})
+        hoverBackground = false
+        isBordered = false
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3
+        dot.layer?.masksToBounds = false
+        dot.setAccessibilityElement(false)
+        spinner.controlSize = .mini
+        spinner.isHidden = true
+        spinner.setAccessibilityElement(false)
+        label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        label.setAccessibilityElement(false)
+        addSubview(dot)
+        addSubview(spinner)
+        addSubview(label)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard area == nil else { return }
+        let tracking = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited], owner: self)
+        addTrackingArea(tracking)
+        area = tracking
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        label.textColor = WorkspaceStyle.text
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        label.textColor = WorkspaceStyle.subtext
+        needsDisplay = true
+    }
+
+    func configure(text: String, dotColor: NSColor, spinning: Bool) {
+        if label.stringValue != text { label.stringValue = text }
+        self.spinning = spinning
+        dot.isHidden = spinning
+        spinner.isHidden = !spinning
+        if spinning {
+            spinner.startAnimation(nil)
+        } else {
+            spinner.stopAnimation(nil)
+            dot.layer?.backgroundColor = dotColor.cgColor
+            dot.layer?.shadowColor = dotColor.cgColor
+            dot.layer?.shadowRadius = 3
+            dot.layer?.shadowOpacity = 0.55
+            dot.layer?.shadowOffset = .zero
+        }
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        if spinning {
+            spinner.frame = NSRect(x: 6, y: (h - 12) / 2, width: 12, height: 12)
+            label.frame = NSRect(x: 23, y: (h - 15) / 2, width: max(0, bounds.width - 28), height: 15)
+        } else {
+            dot.frame = NSRect(x: 8, y: (h - 6) / 2, width: 6, height: 6)
+            label.frame = NSRect(x: 20, y: (h - 15) / 2, width: max(0, bounds.width - 24), height: 15)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if hovered || isHighlighted {
+            NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.11 : 0.055).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        }
+    }
+}
+
 private final class TabButton: ActionButton {
     private let icon: NSImage
     var active = false {
@@ -84,21 +243,21 @@ private final class TabButton: ActionButton {
         needsDisplay = true
     }
     override func draw(_ dirtyRect: NSRect) {
-        if hover || isHighlighted {
-            NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.1 : 0.045).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        if !active && (hover || isHighlighted) {
+            NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.10 : 0.055).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10).fill()
         }
         let key = window?.isKeyWindow != false
         icon.draw(
-            in: NSRect(x: 12, y: 9, width: 18, height: 18), from: .zero, operation: .sourceOver,
+            in: NSRect(x: 12, y: (bounds.height - 18) / 2, width: 18, height: 18), from: .zero, operation: .sourceOver,
             fraction: key ? 1 : 0.45, respectFlipped: true, hints: nil)
-        let textColor = (active ? WorkspaceStyle.selection : NSColor.labelColor).withAlphaComponent(key ? 1 : 0.45)
-        (title as NSString).draw(
-            at: CGPoint(x: 40, y: 10),
-            withAttributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: active ? .semibold : .regular),
-                .foregroundColor: textColor,
-            ])
+        let textColor = (active ? WorkspaceStyle.selection : WorkspaceStyle.text).withAlphaComponent(key ? 1 : 0.45)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13, weight: active ? .semibold : .medium),
+            .foregroundColor: textColor,
+        ]
+        let size = (title as NSString).size(withAttributes: attrs)
+        (title as NSString).draw(at: CGPoint(x: 40, y: floor((bounds.height - size.height) / 2)), withAttributes: attrs)
     }
 }
 
@@ -112,18 +271,20 @@ final class DashboardView: TopView, NSToolbarDelegate {
             defaults.string(forKey: "overviewDeviceScope").flatMap(OverviewDeviceScope.init(rawValue:)) ?? fallback)
     }
     private let background = NSVisualEffectView()
-    private let sidebar = DashboardTint(WorkspaceStyle.sidebarTint, alpha: 0.68)
-    private let detail = DashboardTint(WorkspaceStyle.detailTint, alpha: 0.76)
+    private let detail = DashboardTint(WorkspaceStyle.detailTint, alpha: 0.86)
+    private let sidebarShell = FloatingSidebarShell()
+    private var sidebar: TopView { sidebarShell.content }
     private let handle = SidebarHandle()
-    private var sidebarWidth: CGFloat = 200
+    private var sidebarWidth: CGFloat = 204
     private var tabs = [DashboardSection: TabButton]()
     private let indicator = NativeCard()
-    private let status = UI.label("", 11, .regular, .secondaryLabelColor, wrap: true)
-    private let dot = NSView()
+    private let statusTrigger = SidebarStatusTrigger()
     private let settings = ActionButton("", action: { openSettings() })
     private let warning = ActionButton("", action: {})
+    private var statusTimer: Task<Void, Never>?
     private let spacer = NSView()
     private var spacerWidth: NSLayoutConstraint!
+    private let trailingSpacer = NSView()
     private var toolbar: NSToolbar?
     private var filters: DashboardFilterButton!
     private var dates: UsageDatePicker!
@@ -156,27 +317,28 @@ final class DashboardView: TopView, NSToolbarDelegate {
         self.defaults = defaults
         super.init(frame: .zero)
         let width = defaults.double(forKey: "dashboard.sidebarWidth")
-        sidebarWidth = width == 0 ? 200 : min(240, max(145, width))
+        sidebarWidth = width == 0 ? 204 : min(240, max(160, width))
         background.material = .windowBackground
         background.blendingMode = .behindWindow
         background.state = .followsWindowActiveState
         addSubview(background)
-        addSubview(sidebar)
         addSubview(detail)
+        addSubview(sidebarShell)
         addSubview(handle)
         handle.setAccessibilityElement(true)
         handle.setAccessibilityRole(.slider)
         handle.setAccessibilityLabel(L("nav.sidebar_width"))
-        handle.setAccessibilityMinValue(145)
+        handle.setAccessibilityMinValue(160)
         handle.setAccessibilityMaxValue(240)
         handle.resize = { [weak self] width in
             guard let self else { return }
-            self.sidebarWidth = min(240, max(145, width))
+            self.sidebarWidth = min(240, max(160, width))
             self.defaults.set(self.sidebarWidth, forKey: "dashboard.sidebarWidth")
             self.needsLayout = true
         }
-        indicator.fill = WorkspaceStyle.selection.withAlphaComponent(0.13)
-        indicator.radius = 8
+        indicator.fill = WorkspaceStyle.selection.withAlphaComponent(0.15)
+        indicator.strokeColor = WorkspaceStyle.selection.withAlphaComponent(0.24)
+        indicator.radius = 10
         sidebar.addSubview(indicator)
         for item in DashboardSection.allCases {
             let button = TabButton(section: item) { [weak self] in self?.show(item) }
@@ -184,12 +346,16 @@ final class DashboardView: TopView, NSToolbarDelegate {
             sidebar.addSubview(button)
             tabs[item] = button
         }
-        dot.wantsLayer = true
-        dot.layer?.cornerRadius = 2.5
+        statusTrigger.invoke = { [store] in
+            guard !(store.connected && store.scanInProgress) else { return }
+            store.connected ? store.scan() : store.start()
+        }
         settings.image = NativeImage.asset(DesktopGlyph.globalSettings.assetName, size: 18, template: false)
         settings.isBordered = false
         settings.imagePosition = .imageOnly
+        settings.hoverCornerRadius = 8
         settings.setAccessibilityLabel(L("settings.title"))
+        settings.toolTip = L("settings.title")
         warning.isBordered = false
         warning.alignment = .left
         warning.font = .systemFont(ofSize: 11)
@@ -200,10 +366,12 @@ final class DashboardView: TopView, NSToolbarDelegate {
             guard let self else { return }
             self.warning.present(WorkspaceWarningDetails(self.warnings), edge: .maxY)
         }
-        for v in [dot, status, settings, warning] { sidebar.addSubview(v) }
-        spacerWidth = spacer.widthAnchor.constraint(equalToConstant: 116)
+        for v in [statusTrigger, settings, warning] as [NSView] { sidebar.addSubview(v) }
+        spacerWidth = spacer.widthAnchor.constraint(equalToConstant: 134)
         spacerWidth.isActive = true
         spacer.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        trailingSpacer.widthAnchor.constraint(equalToConstant: 12).isActive = true
+        trailingSpacer.heightAnchor.constraint(equalToConstant: 1).isActive = true
     }
     func changeLanguage() {
         guard let window else { return }
@@ -220,11 +388,21 @@ final class DashboardView: TopView, NSToolbarDelegate {
             remoteTask?.cancel()
             reportTask?.cancel()
             progressTask?.cancel()
+            statusTimer?.cancel()
+            statusTimer = nil
             return
         }
         if toolbar == nil { installToolbar(window) }
         store.recordsAreActive = section == .details
         observing = true
+        statusTimer?.cancel()
+        statusTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled else { break }
+                self?.updateSidebarStatus()
+            }
+        }
         refresh()
     }
 
@@ -266,7 +444,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [
             .init("sidebar"), .init("filters"), .init("conversation"), .flexibleSpace, .init("dates"), .init("scan"),
-            .init("reconnect"),
+            .init("reconnect"), .init("trailingMargin"),
         ]
     }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -297,6 +475,10 @@ final class DashboardView: TopView, NSToolbarDelegate {
             item.view = scan
             item.label = L("action.scan")
         case "reconnect": item.view = ActionButton(L("action.reconnect"), action: store.start)
+        case "trailingMargin":
+            item.view = trailingSpacer
+            item.isBordered = false
+            item.visibilityPriority = .low
         default: return nil
         }
         return item
@@ -435,13 +617,8 @@ final class DashboardView: TopView, NSToolbarDelegate {
         warnings = issues
         warning.title = issues.first?.title ?? ""
         warning.isHidden = issues.isEmpty
-        dot.isHidden = !issues.isEmpty
-        status.isHidden = !issues.isEmpty
-        if status.stringValue != store.statusText {
-            status.stringValue = store.statusText
-            needsLayout = true
-        }
-        dot.layer?.backgroundColor = (store.connected ? NSColor.systemGreen : NSColor.systemOrange).cgColor
+        statusTrigger.isHidden = !issues.isEmpty
+        updateSidebarStatus()
         let openDate: () -> Void = { [weak self] in self?.dates.performClick(nil) }
         if section == .turns {
             let page = turns ?? TurnsView(store: store, openDatePicker: openDate)
@@ -453,7 +630,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
                 let view: NSView =
                     section == .overview
                     ? OverviewSummaryCard.placeholder(
-                        for: filter, availableWidth: max(420, detail.bounds.width), store: store) : UI.spinner()
+                        for: filter, availableWidth: max(420, bounds.width - sidebarWidth), store: store) : UI.spinner()
                 (view as? NSProgressIndicator)?.startAnimation(nil)
                 displayFallback(view)
             }
@@ -483,11 +660,39 @@ final class DashboardView: TopView, NSToolbarDelegate {
                 WorkspaceWarning(
                     title: L("usage.report_failed"), detail: error, action: L("action.retry"),
                     retry: { [store] in Task { await store.retryReport() } }
-                ).card(width: max(320, detail.bounds.width - 44)))
+                ).card(width: max(320, bounds.width - sidebarWidth - 44)))
         } else {
             displayPage(nil)
         }
     }
+    private func updateSidebarStatus() {
+        let scanning = store.connected && store.scanInProgress
+        let text: String
+        let dotColor: NSColor
+        if !store.connected {
+            text = L("status.stopped")
+            dotColor = WorkspaceStyle.costColor
+        } else if scanning {
+            text = L("status.scanning")
+            dotColor = WorkspaceStyle.fastUsage
+        } else if let scan = store.status?.lastScan {
+            let partial = scan.sources.contains(where: { $0.status == "partial" })
+            dotColor = partial ? WorkspaceStyle.fastUsage : WorkspaceStyle.outputTokens
+            if let finished = MenuRelativeTime.finishedDate(for: scan) {
+                text = MenuRelativeTime.label(from: finished)
+            } else {
+                text = partial ? L("status.partial") : L("menubar.updated_just_now")
+            }
+        } else {
+            text = L("status.waiting")
+            dotColor = WorkspaceStyle.outputTokens
+        }
+        statusTrigger.configure(text: text, dotColor: dotColor, spinning: scanning)
+        let actionHint = L(store.connected ? "action.scan" : "action.reconnect")
+        statusTrigger.setAccessibilityLabel("\(text), \(actionHint)")
+        statusTrigger.toolTip = actionHint
+    }
+
     private func setProgress(_ value: Bool, first: Bool) {
         guard value != pending else { return }
         pending = value
@@ -535,35 +740,41 @@ final class DashboardView: TopView, NSToolbarDelegate {
         super.layout()
         let top = max(38, window.map { $0.frame.height - $0.contentLayoutRect.height } ?? 52)
         background.frame = bounds
-        sidebar.frame = .init(x: 0, y: 0, width: sidebarWidth, height: bounds.height)
-        detail.frame = .init(x: sidebarWidth, y: 0, width: max(0, bounds.width - sidebarWidth), height: bounds.height)
+        detail.frame = bounds
+        let shellInset: CGFloat = 10
+        let shellWidth = max(140, sidebarWidth - shellInset - 4)
+        let shellHeight = max(0, bounds.height - shellInset * 2)
+        sidebarShell.frame = NSRect(x: shellInset, y: shellInset, width: shellWidth, height: shellHeight)
         handle.frame = .init(x: sidebarWidth - 4, y: 0, width: 8, height: bounds.height)
         handle.current = sidebarWidth
         handle.setAccessibilityValue(sidebarWidth)
-        spacerWidth.constant = max(0, sidebarWidth - 84)
+        spacerWidth.constant = max(0, sidebarWidth - 70)
+
+        let navTop = max(44, top - shellInset + 6)
+        let tabInset: CGFloat = 8
         for (index, item) in DashboardSection.allCases.enumerated() {
-            tabs[item]?.frame = NSRect(x: 12, y: top + 4 + CGFloat(index) * 40, width: sidebarWidth - 24, height: 36)
+            tabs[item]?.frame = NSRect(x: tabInset, y: navTop + CGFloat(index) * 42, width: shellWidth - tabInset * 2, height: 38)
         }
         indicator.frame = tabs[section]?.frame ?? .zero
-        let footerCenter = bounds.height - 28
-        settings.frame = .init(x: sidebarWidth - 40, y: footerCenter - 12, width: 24, height: 24)
-        dot.frame = .init(x: 16, y: footerCenter - 2.5, width: 5, height: 5)
-        let statusWidth = sidebarWidth - 71
-        let statusHeight = min(34, ceil(status.cell?.cellSize(
-            forBounds: .init(x: 0, y: 0, width: statusWidth, height: 34)).height ?? 16))
-        status.frame = .init(x: 28, y: footerCenter - statusHeight / 2, width: statusWidth, height: statusHeight)
-        warning.frame = .init(x: 16, y: bounds.height - 42, width: sidebarWidth - 61, height: 28)
-        let area = NSRect(x: 0, y: top, width: detail.bounds.width, height: max(0, detail.bounds.height - top))
+
+        let footerY = shellHeight - 38
+        settings.frame = NSRect(x: shellWidth - 36, y: footerY + 1, width: 28, height: 28)
+        statusTrigger.frame = NSRect(x: tabInset, y: footerY + 2, width: max(40, shellWidth - 48), height: 26)
+        warning.frame = NSRect(x: tabInset + 2, y: footerY + 1, width: max(40, shellWidth - 48), height: 28)
+
+        let detailX = sidebarWidth
+        let detailW = max(0, bounds.width - detailX)
+        let area = NSRect(x: detailX, y: top, width: detailW, height: max(0, bounds.height - top))
         overview?.frame = area
         turns?.frame = area
-        records?.frame = .init(x: 22, y: top, width: max(0, area.width - 44), height: max(0, area.height - 22))
+        records?.frame = .init(x: detailX + 22, y: top, width: max(0, detailW - 44), height: max(0, area.height - 22))
         if let fallbackView {
             let size = fallbackView.fittingSize
             if fallbackView is NSProgressIndicator {
                 fallbackView.frame = NSRect(x: area.midX - 8, y: area.midY - 8, width: 16, height: 16)
             } else {
                 fallbackView.frame = NSRect(
-                    x: 22, y: top + 4, width: max(0, area.width - 44),
+                    x: detailX + 22, y: top + 4, width: max(0, detailW - 44),
                     height: max(44, size.height, fallbackView.intrinsicContentSize.height))
             }
         }
