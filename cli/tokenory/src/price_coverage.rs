@@ -1,5 +1,5 @@
 // [INPUT]: 读取价格快照、上游价格缓存和未计价记录。
-// [OUTPUT]: 提供首次计价候选、OpenClaw 请求时间核验和新增模型的快照扩展。
+// [OUTPUT]: 提供首次计价候选、Muse 等模型系列的原厂参考归属、OpenClaw 请求时间核验和新增模型的快照扩展。
 // [POS]: 连接价格刷新与账本；已有金额只由显式重估修改。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -83,6 +83,14 @@ pub fn extend_from_service(db: &mut Database, service: &PricingService) -> Resul
     if additions.is_empty() {
         return Ok(false);
     }
+    // Copy only rules referenced by these new aliases. Preserve all previous rules for
+    // existing entries until the next complete refresh.
+    for entry in &additions {
+        if let Some(rule) = candidate.context_tiers.get(&entry.source).and_then(|m| m.get(&entry.matched_key)) {
+            current.context_tiers.entry(entry.source.clone()).or_default()
+                .entry(entry.matched_key.clone()).or_insert_with(|| rule.clone());
+        }
+    }
     current.entries.extend(additions);
     current.created_at = chrono::Utc::now().to_rfc3339();
     pricing::save_snapshot(db, current)?;
@@ -105,6 +113,7 @@ pub(crate) fn reference_provider(model: &str) -> Option<&'static str> {
         ("mimo-", "xiaomi"),
         ("glm-", "zai"),
         ("grok-", "xai"),
+        ("muse-", "meta"),
         ("minimax-", "minimax"),
         ("mistral-", "mistralai"),
         ("devstral-", "mistralai"),

@@ -1,6 +1,6 @@
 // [INPUT]: 接收原生应用的 JSON 请求，读取采集和价格数据。
-// [OUTPUT]: 输出协议响应、HUD 与菜单栏使用的实时合计及工具分组、按需精简的设置费率目录、分页记录、系统时区设置、分块设备快照、有效来源、对话、回合及 Agent 工时查询、扫描状态和账本更新事件。
-// [POS]: 单写者 worker 合并日志事件与活跃文件检查，协调全量/增量采集、排队手动扫描、计价和查询。
+// [OUTPUT]: 输出协议响应、HUD 与菜单栏使用的实时合计及工具分组、设置费率目录及准确切档边界、明细有效单价、分页记录、系统时区设置、分块设备快照、有效来源、对话、回合及 Agent 工时查询、扫描状态和账本更新事件。
+// [POS]: 单写者 worker 协调采集、查询与计价。启动时先合并官方费率和上游目录，再为新模型补价。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     collector::{self, DiagnosticCache, ScanBatch},
@@ -96,6 +96,23 @@ fn reply_snapshot(db: &mut Database, id: &str, stream: bool) -> Result<()> {
 fn payload<T: DeserializeOwned>(v: Value) -> Result<T> {
     Ok(serde_json::from_value(v)?)
 }
+
+// Replay the exact row displayed by the client, even if a new scan has replaced it.
+// Snapshot IDs are content hashes. Retain just the last parsed catalog per worker.
+fn record_pricing(
+    db: &Database,
+    cached: &mut Option<(String, pricing::PriceSnapshot)>,
+    value: Value,
+) -> Result<Value> {
+    let detail: queries::Detail = payload(value)?;
+    detail.record.validate()?;
+    let id = detail.record.price_snapshot_id.as_deref().ok_or_else(|| anyhow!("missing price snapshot ID"))?;
+    let snapshot = match cached {
+        Some((key, snapshot)) if key == id => snapshot,
+        _ => &mut cached.insert((id.to_owned(), pricing::load_snapshot(&db.connection, id)?)).1,
+    };
+    Ok(serde_json::to_value(snapshot.record_pricing(&detail.source, &detail.record))?)
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ImportFile {
@@ -184,9 +201,18 @@ fn price_response(db: &Database, for_settings: bool) -> Result<Value> {
     let catalog = crate::price_catalog::entries(active.as_ref().map(|(_, snapshot)| snapshot))?;
     if for_settings {
         let entries = catalog.into_iter().map(|entry| -> Result<Value> {
-            let mut rates = serde_json::to_value(entry.rates)?;
+            let mut rates = serde_json::to_value(&entry.rates)?;
             if let Some(values) = rates.as_object_mut() {
                 values.retain(|_, value| !value.is_null());
+            }
+            if let Some(tier) = active.as_ref().and_then(|(_, snapshot)| snapshot.context_tier(&entry)) {
+                // Rate groups include the real boundary and all long-context prices.
+                rates["long_context_from"] = json!(tier.from);
+                if let Some(base) = serde_json::to_value(tier.long.per_token())?.as_object() {
+                    for (key, value) in base.iter().filter(|(_, value)| !value.is_null()) {
+                        rates[format!("long_context_{key}")] = value.clone();
+                    }
+                }
             }
             Ok(json!({"provider": entry.provider, "model": entry.model, "rates": rates,
                       "schedule": entry.schedule, "explicitFree": entry.explicit_free, "allowFast": entry.allow_fast}))
@@ -405,6 +431,7 @@ fn start_scan(
 }
 pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut inspected_snapshot = None;
     let mut claude_titles = crate::claude_subagents::CustomTitleCache::default();
     let mut cache_savings = Some(crate::cache_savings::Backfill::default());
     let mut savings_due = Instant::now() + Duration::from_millis(250);
@@ -477,6 +504,7 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
            },
            "status"=>reply(&r.id,Ok(json!({"scanning":scan.is_some(),"lastScan":last_scan,"dataDirectory":db.directory,"revision":before,"refreshingPrices":price_task.is_some()})))?,
            "deviceUsageSnapshot"=>reply_snapshot(db,&r.id,r.payload["stream"].as_bool() == Some(true))?,
+           "recordPricing"=>reply(&r.id,record_pricing(db,&mut inspected_snapshot,r.payload))?,
            "refreshPrices"=>{
             if price_task.is_some(){reply(&r.id,Err(anyhow!("price refresh already running")))?;}else{price_task=Some(tokio::spawn(fetch_prices(r.id)));}
            },
@@ -542,7 +570,9 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
               continue;
           }
           match result {Ok(mut r)=>{
-            {
+            // A due or in-flight refresh already expands the catalog. Booking a flat
+            // cache price first would permanently preempt an official context tier.
+            if price_task.is_none() && Instant::now() < next_price_refresh {
                 match crate::price_coverage::extend_from_service(db, &cached_prices) {
                     Ok(true) => send(json!({"version":1,"event":"pricesUpdated"}))?,
                     Ok(false) => {},
@@ -598,7 +628,7 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
          },
          result=async {match &mut price_task {Some(task)=>task.await,None=>std::future::pending().await}},if price_task.is_some()=>{
           price_task = None;
-          let (id, remote, upstream) = result?;
+          let (id, remote, tiers, upstream) = result?;
           let result = (|| -> Result<Value> {
               let before = revision(&db.connection)?;
               let service = upstream.ok().filter(|s| s.has_pricing_data());
@@ -609,8 +639,18 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
                       None
                   }
               };
-              ensure!(feed.is_some() || service.is_some(), "No price source available; saved prices retained");
-              let snapshot_id = remote_pricing::apply_refresh(db, service.as_ref().unwrap_or(&cached_prices), feed)?;
+              let tiers = tiers.map_err(|error| tracing::warn!(%error, "Context price feed unavailable")).ok();
+              if feed.is_none() && tiers.is_none() && service.is_none() {
+                  // Keep the last accepted snapshot and allow offline alias resolution.
+                  if crate::price_coverage::extend_from_service(db, &cached_prices)? {
+                      let after = revision(&db.connection)?;
+                      if before != after {
+                          send(json!({"version":1,"event":"usageChanged","revision":after}))?;
+                      }
+                  }
+                  return Err(anyhow!("No price source available; saved prices retained"));
+              }
+              let snapshot_id = remote_pricing::apply_feeds(db, service.as_ref().unwrap_or(&cached_prices), feed, tiers)?;
               if let Some(service) = service {
                   cached_prices = service;
               }
@@ -631,11 +671,13 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
 async fn fetch_prices(id: String) -> (
     String,
     Result<remote_pricing::Feed>,
+    Result<remote_pricing::Feed>,
     Result<tokens_core::pricing::PricingService, String>,
 ) {
-    let (official, upstream) = tokio::join!(
-        remote_pricing::fetch(),
+    let (official, tiers, upstream) = tokio::join!(
+        remote_pricing::fetch(remote_pricing::Channel::Standard),
+        remote_pricing::fetch(remote_pricing::Channel::Tiers),
         tokens_core::pricing::PricingService::fetch_snapshot(),
     );
-    (id, official, upstream)
+    (id, official, tiers, upstream)
 }

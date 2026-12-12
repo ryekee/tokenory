@@ -2151,7 +2151,7 @@ fn uses_xai_full_request_200k_pricing(result: &LookupResult, provider_id: Option
     has_complete_200k_tier && !has_other_context_tier && !has_cache_write_pricing
 }
 
-fn compute_xai_full_request_200k_cost(result: &LookupResult, usage: &TokenBreakdown) -> f64 {
+fn compute_xai_full_request_200k_cost(result: &LookupResult, usage: &TokenBreakdown) -> CostBreakdown {
     let mut pricing = result.pricing.clone();
     let prompt_tokens = usage.input.max(0).saturating_add(usage.cache_read.max(0));
 
@@ -2172,7 +2172,7 @@ fn compute_xai_full_request_200k_cost(result: &LookupResult, usage: &TokenBreakd
     pricing.output_cost_per_token_above_200k_tokens = None;
     pricing.cache_read_input_token_cost_above_200k_tokens = None;
 
-    compute_cost(
+    compute_cost_breakdown(
         &pricing,
         usage.input,
         usage.output,
@@ -2192,7 +2192,18 @@ pub fn compute_cost_for_snapshot(
     provider_id: Option<&str>,
     usage: &TokenBreakdown,
 ) -> f64 {
-    compute_cost_for_lookup(
+    compute_cost_breakdown_for_snapshot(pricing, matched_key, source, provider_id, usage).total()
+}
+
+/// Per-category charges after provider-specific request tiers have been applied.
+pub fn compute_cost_breakdown_for_snapshot(
+    pricing: &ModelPricing,
+    matched_key: &str,
+    source: &str,
+    provider_id: Option<&str>,
+    usage: &TokenBreakdown,
+) -> CostBreakdown {
+    compute_cost_breakdown_for_lookup(
         &LookupResult {
             pricing: pricing.clone(),
             matched_key: matched_key.into(),
@@ -2209,8 +2220,16 @@ fn compute_cost_for_lookup(
     provider_id: Option<&str>,
     usage: &TokenBreakdown,
 ) -> f64 {
+    compute_cost_breakdown_for_lookup(result, provider_id, usage).total()
+}
+
+fn compute_cost_breakdown_for_lookup(
+    result: &LookupResult,
+    provider_id: Option<&str>,
+    usage: &TokenBreakdown,
+) -> CostBreakdown {
     let calculate = |pricing| {
-        compute_cost(
+        compute_cost_breakdown(
             pricing,
             usage.input,
             usage.output,
@@ -2307,6 +2326,31 @@ pub fn compute_cost(
     cache_write: i64,
     reasoning: i64,
 ) -> f64 {
+    compute_cost_breakdown(pricing, input, output, cache_read, cache_write, reasoning).total()
+}
+
+/// The same four components used for the total. Output includes reasoning.
+pub struct CostBreakdown {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write: f64,
+}
+
+impl CostBreakdown {
+    pub fn total(&self) -> f64 {
+        self.input + self.output + self.cache_read + self.cache_write
+    }
+}
+
+pub fn compute_cost_breakdown(
+    pricing: &ModelPricing,
+    input: i64,
+    output: i64,
+    cache_read: i64,
+    cache_write: i64,
+    reasoning: i64,
+) -> CostBreakdown {
     let safe_price = |opt: Option<f64>| opt.filter(|v| is_valid_price_value(*v)).unwrap_or(0.0);
     let tiered_cost = |tokens: f64, base: Option<f64>, tiers: &[(f64, Option<f64>)]| {
         let base_price = safe_price(base);
@@ -2417,7 +2461,12 @@ pub fn compute_cost(
         )],
     );
 
-    input_cost + output_cost + cache_read_cost + cache_write_cost
+    CostBreakdown {
+        input: input_cost,
+        output: output_cost,
+        cache_read: cache_read_cost,
+        cache_write: cache_write_cost,
+    }
 }
 
 fn extract_model_family(model_id: &str) -> String {

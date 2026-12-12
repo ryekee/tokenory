@@ -1,7 +1,7 @@
 # cli/tokenory/data/
 > L2 | Parent: ../../../AGENTS.md
 
-remote-pricing.json: 官方在线费率源，由 publish_pricing.py 校验后发布到 updates/pricing.json。
+remote-pricing.json: 兼容表的本地样本及人工补发输入。最新版本以 updates/pricing.json 为准。定时任务直接读取 updates 中的兼容表和 pricing-tiers.json。
 price-catalog.json: 由 update_provider_catalog.py 生成的 models.dev 离线费率。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

@@ -1,5 +1,5 @@
-// [INPUT]: 使用真实计价、导入和 SQLite 接口。
-// [OUTPUT]: 验证价格匹配、Antigravity 推理档位、原生请求时间、订阅等价估算、长上下文计价依据、免费路由、待计价回填与历史重估。
+// [INPUT]: 使用真实计价、归档明细费率、导入和 SQLite 接口。
+// [OUTPUT]: 验证价格匹配、Antigravity 推理档位、原生请求时间、订阅等价估算、长上下文计价依据、免费路由、待计价回填与跨页筛选重估。
 // [POS]: 隔离测试账本，验证计价规则的外部行为。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use tokenory::{
@@ -125,6 +125,55 @@ fn antigravity_upgrade_backfills_pending_at_the_active_opus_rate() {
     assert_eq!(serde_json::to_value(read(&known.key)).unwrap(), serde_json::to_value(known).unwrap());
     tokenory::pricing::initialize(&mut db).unwrap();
     assert_eq!(tokenory::pricing::active_snapshot(&db.connection).unwrap().unwrap().0, new_id);
+}
+
+#[test]
+fn record_rates_cover_fast_long_context_and_require_a_matching_booked_quote() {
+    let p = PriceSnapshot::bundled_reference();
+    let mut r = record();
+    r.model = "gpt-6.2-astra".into();
+    r.provider = "openai".into();
+    r.tokens = Tokens {
+        input: 270_000,
+        cache_read: 3_000,
+        output: 700,
+        reasoning: 300,
+        ..Default::default()
+    };
+    r.metadata["inferenceSpeed"] = serde_json::json!({"speed": "fast"});
+    r.estimated_cost_usd = Some(8.7648);
+    let rates = p.record_pricing("local", &r).rates.unwrap();
+    assert_eq!(rates.matched_model, r.model);
+    assert!((rates.input.unwrap() - 32.).abs() < 1e-10);
+    assert!((rates.output.unwrap() - 120.).abs() < 1e-10);
+    assert!((rates.cache_read.unwrap() - 1.6).abs() < 1e-10);
+    assert_eq!(rates.cache_write, None);
+    r.provider = "reseller".into();
+    assert!(p.record_pricing("local", &r).rates.is_none());
+    r.provider = "openai".into();
+    r.metadata["granularity"] = "day".into();
+    assert!(p.record_pricing("local", &r).rates.is_none());
+    r.estimated_cost_usd = estimate("local", &r, &p).cost;
+    let daily = p.record_pricing("local", &r).rates.unwrap();
+    assert!((daily.input.unwrap() - 16.).abs() < 1e-10);
+    r.estimated_cost_usd = None;
+    assert!(p.record_pricing("local", &r).rates.is_none());
+}
+
+#[test]
+fn record_rates_weight_progressive_tiers_and_mixed_cache_ttl() {
+    let mut p = snapshot(2., 8.);
+    let rates = &mut p.entries[0].rates;
+    rates.input_cost_per_token_above_200k_tokens = Some(4e-6);
+    rates.cache_creation_input_token_cost = Some(2.5e-6);
+    let mut r = record();
+    r.tokens.input = 400_000;
+    r.tokens.cache_write = 1_000;
+    r.metadata["cacheWrite1h"] = 500.into();
+    r.estimated_cost_usd = Some(1.20725);
+    let rates = p.record_pricing("local", &r).rates.unwrap();
+    assert!((rates.input.unwrap() - 3.).abs() < 1e-10);
+    assert!((rates.cache_write.unwrap() - 3.25).abs() < 1e-10);
 }
 
 #[test]
@@ -280,6 +329,10 @@ fn direct_openai_event_uses_full_request_context_tier_but_daily_uses_base_rates(
     );
     assert_eq!(estimate("local", &r, &p).cost.unwrap(), upstream);
     assert!((estimate("local", &r, &p).cost.unwrap() - 6.75).abs() < 1e-12);
+    r.estimated_cost_usd = Some(6.75);
+    let rates = p.record_pricing("local", &r).rates.unwrap();
+    assert!((rates.input.unwrap() - 20.).abs() < 1e-10);
+    assert!((rates.output.unwrap() - 75.).abs() < 1e-10);
     r.tokens.input = 272_000;
     assert!((estimate("local", &r, &p).cost.unwrap() - 3.22).abs() < 1e-12);
     r.tokens.input = 300_000;
@@ -320,6 +373,41 @@ fn rates_ttl_speed_and_daily_granularity_are_explicit() {
     assert!((estimate("local", &r, &p).cost.unwrap() - 2.).abs() < 1e-12);
     r.metadata["granularity"] = "event".into();
     assert!(estimate("local", &r, &p).cost.unwrap() > 2.);
+}
+#[test]
+fn preview_covers_all_filtered_rows_once_ignoring_detail_pagination() {
+    use tokenory::queries::ConversationId;
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Database::open(dir.path()).unwrap();
+    let id = save_snapshot(&mut db, snapshot(2., 8.)).unwrap();
+    let tx = db.connection.transaction().unwrap();
+    for n in 0..504 {
+        let mut r = record();
+        r.key = n.to_string();
+        r.estimated_cost_usd = Some(1.);
+        r.session_id = Some(if n == 501 { "other" } else { "selected" }.into());
+        if n == 502 {
+            r.timestamp_ms = Some(1793750401000);
+        }
+        let source = if n == 503 { "hidden" } else { "fixture" };
+        tokenory::db::put_record(&tx, source, "", &r).unwrap();
+    }
+    tx.execute("INSERT INTO coverage_choices VALUES ('2026-11-04','claude','fixture','')", []).unwrap();
+    tx.commit().unwrap();
+    let f = Filter {
+        from: Some("2026-11-04".into()), to: Some("2026-11-04".into()),
+        timestamp_from_ms: Some(1793750400000), timestamp_to_ms: Some(1793750401000),
+        conversation: Some(ConversationId { client: "claude".into(), session_id: "selected".into() }),
+        offset: 500, limit: Some(1), ..Default::default()
+    };
+    let preview = preview_reprice(&mut db, &f, &id).unwrap();
+    assert_eq!(preview.records, 501);
+    assert_eq!(preview.before, Some(501.));
+    assert!((preview.after.unwrap() - 501. * 0.006).abs() < 1e-10);
+    let unchanged: i64 = db.connection.query_row(
+        "SELECT count(*) FROM usage_records WHERE estimated_cost=1", [], |row| row.get(0)
+    ).unwrap();
+    assert_eq!(unchanged, 504);
 }
 #[test]
 fn refresh_fills_missing_prices_but_preserves_known_costs_and_rejects_stale_preview() {
@@ -419,6 +507,10 @@ fn deepseek_schedule_boundaries_weekends_holidays_and_aliases() {
             (estimate("local", &r, &p).cost.unwrap() - 1.506 * factor).abs() < 1e-10,
             "{time}"
         );
+        r.estimated_cost_usd = Some(1.506 * factor);
+        let rates = p.record_pricing("local", &r).rates.unwrap();
+        assert!((rates.input.unwrap() - 0.3 * factor).abs() < 1e-10);
+        assert!((rates.cache_read.unwrap() - 0.006 * factor).abs() < 1e-10);
     }
     r.timestamp_ms = None;
     r.date = "2026-11-05".into();
@@ -916,20 +1008,22 @@ fn remote_catalog_reprices_only_pending_rows_and_survives_offline_refresh() {
     ).unwrap();
     apply_import(&mut db, &preview.id, &ApplyOptions::default()).unwrap();
 
-    let mut data: serde_json::Value =
-        serde_json::from_str(include_str!("../data/remote-pricing.json")).unwrap();
-    let mut new_model = data["entries"][1].clone();
-    new_model["model"] = "gpt-remote-fixture".into();
-    data["entries"].as_array_mut().unwrap().push(new_model);
-    data["entries"].as_array_mut().unwrap().push(serde_json::json!({
-        "provider":"anthropic", "model":"claude-opus-5-5",
-        "source":"https://platform.claude.com/docs/en/about-claude/pricing",
-        "standard":{"input":8,"output":40}, "fast":3
-    }));
-    data["entries"][1]["standard"]["output"] = 20.into();
-    data["effectiveAt"] = "2020-01-01T00:00:00Z".into();
-    // Set a historical cutoff to exercise scheduled rates without a wall-clock dependency.
-    data["entries"][2]["ultrafastChange"]["effectiveAt"] = "2020-02-01T00:00:00Z".into();
+    // Keep the fixture independent of the live feed's ordering, models and promotions.
+    Feed::parse(include_bytes!("../data/remote-pricing.json")).unwrap();
+    let mut data = serde_json::json!({
+        "schemaVersion": 1, "revision": 1, "effectiveAt": "2020-01-01T00:00:00Z",
+        "entries": [
+            {"provider":"openai", "model":"gpt-remote-fixture", "source":"https://example.com/pricing",
+             "standard":{"input":2,"output":10,"cacheRead":0.1},
+             "longContext":{"input":4,"output":15,"cacheRead":0.2}, "ultrafast":3,
+             "ultrafastChange":{"effectiveAt":"2020-02-01T00:00:00Z","multiplier":6}},
+            {"provider":"openai", "model":"gpt-6.2-sol", "source":"https://example.com/pricing",
+             "standard":{"input":2,"output":20,"cacheRead":0.1}},
+            {"provider":"anthropic", "model":"claude-opus-5-5",
+             "source":"https://platform.claude.com/docs/en/about-claude/pricing",
+             "standard":{"input":8,"output":40}, "fast":3}
+        ]
+    });
     let parse = |data: &serde_json::Value| Feed::parse(&serde_json::to_vec(data).unwrap());
     let upstream = PricingService::new(Default::default(), Default::default());
     let new_id = apply_refresh(&mut db, &upstream, Some(parse(&data).unwrap())).unwrap();

@@ -1,5 +1,5 @@
 // [INPUT]: 读取生成的全量目录、models.dev 缓存和当前计价快照。
-// [OUTPUT]: 提供完整费率目录和订阅命名空间识别。
+// [OUTPUT]: 提供目录展示用的标准费率和订阅命名空间识别。
 // [POS]: IPC 价格展示边界；目录扩充不改写账本或历史金额。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::pricing::{PriceEntry, PriceSnapshot};
@@ -19,7 +19,11 @@ pub fn entries(current: Option<&PriceSnapshot>) -> Result<Vec<PriceEntry>> {
     }
     if let Some(snapshot) = current {
         for entry in &snapshot.entries {
-            catalog.insert((entry.provider.to_lowercase(), entry.model.to_lowercase()), entry.clone());
+            let mut display = entry.clone();
+            if let Some(rule) = snapshot.context_tier(entry) {
+                display.rates = rule.standard.per_token();
+            }
+            catalog.insert((entry.provider.to_lowercase(), entry.model.to_lowercase()), display);
         }
     }
     let references = catalog.clone();
@@ -28,6 +32,8 @@ pub fn entries(current: Option<&PriceSnapshot>) -> Result<Vec<PriceEntry>> {
         if let Some(provider) = crate::price_coverage::reference_provider(&bare) {
             if let Some(reference) = references.get(&(provider.to_owned(), bare)) {
                 entry.rates = reference.rates.clone();
+                entry.remote_policy = reference.remote_policy.clone();
+                entry.matched_key = reference.matched_key.clone();
                 entry.schedule = reference.schedule.clone();
                 entry.source = reference.source.clone();
                 entry.assumption = "Subscription plan; first-party API reference estimate, not subscription charges".into();

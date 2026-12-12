@@ -1,5 +1,5 @@
 // [INPUT]: 临时账本、配置和真正的 worker 进程。
-// [OUTPUT]: 校验普通请求、错误、退出、进程锁和完整多帧快照。
+// [OUTPUT]: 校验普通请求、明细有效费率与原始目录、错误、退出、进程锁和完整多帧快照。
 // [POS]: Rust worker 的进程级 IPC 回归。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use serde_json::{json, Value};
@@ -212,6 +212,10 @@ fn worker_streams_a_complete_snapshot_and_stays_available() {
 #[test]
 fn worker_queries_errors_writer_lock_and_eof_are_real_process_behaviors() {
     let data = tempfile::tempdir().unwrap();
+    let archived_id = {
+        let mut db = Database::open(data.path()).unwrap();
+        tokenory::pricing::save_snapshot(&mut db, tokenory::pricing::PriceSnapshot::bundled_reference()).unwrap()
+    };
     let home = tempfile::tempdir().unwrap();
     let codex = home.path().join(".codex");
     let thread = "01912345-1234-7abc-8abc-abcdef123456";
@@ -271,6 +275,26 @@ fn worker_queries_errors_writer_lock_and_eof_are_real_process_behaviors() {
     request(&mut input, "report", "overview", json!({}));
     let v = response("report");
     assert_eq!(v["result"]["summary"]["tokens"], 0);
+    let mut row = json!({
+        "source": "local", "batchId": "", "key": "a", "client": "codex",
+        "provider": "openai", "model": "gpt-6.2-astra", "priceSnapshotId": archived_id,
+        "date": "2026-11-04", "timestampMs": 1_793_750_400_000_i64, "estimatedCostUsd": 10.8,
+        "tokens": {"input": 300000, "output": 10000, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0},
+        "metadata": {"inferenceSpeed": {"speed": "fast"}}
+    });
+    request(&mut input, "fast", "recordPricing", row.clone());
+    let quote = response("fast");
+    assert!(quote["result"]["entries"].is_null());
+    assert!(quote["result"]["entryCount"].as_u64().unwrap() > 1);
+    assert!((quote["result"]["rates"]["input"].as_f64().unwrap() - 32.).abs() < 1e-10);
+    row["metadata"] = json!({});
+    row["estimatedCostUsd"] = json!(5.4);
+    request(&mut input, "standard", "recordPricing", row);
+    let standard = response("standard");
+    assert!((standard["result"]["rates"]["input"].as_f64().unwrap() - 16.).abs() < 1e-10);
+    request(&mut input, "raw", "priceSnapshot", json!({"id": archived_id}));
+    let raw = response("raw");
+    assert_eq!(raw["result"]["entries"].as_array().unwrap().len(), quote["result"]["entryCount"].as_u64().unwrap() as usize);
     request(&mut input, "usage", "dailySourceUsage", json!({}));
     assert_eq!(response("usage")["result"], json!([]));
     request(&mut input, "defaults", "defaultScanPaths", json!({}));

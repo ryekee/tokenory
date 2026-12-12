@@ -1,17 +1,17 @@
 // [INPUT]: 读取 UsageRecord、官方费率和 SQLite 账本。
-// [OUTPUT]: 提供价格快照、逐请求及订阅等价估算，并按归档费率计算缓存净节省。Antigravity 的 Claude 5.5 推理档位沿用对应模型的费率；首次补价前备份。
-// [POS]: 在采集与查询之间保存可追溯的计价依据；GPT-6.2 Ultrafast 按快照日期选择优惠价。
+// [OUTPUT]: 提供价格快照、逐请求及订阅等价估算、明细有效单价、按模型归档的上下文分档和缓存净节省。Antigravity 的 Claude 5.5 推理档位沿用对应模型的费率；首次补价前备份。
+// [POS]: 保存可追溯的计价依据。重估预览依次读取筛选后的原始记录，仅在用户确认后写入账本。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     db::{advance_revision, put_record, Database},
-    queries::{report, Filter},
+    queries::Filter,
     usage::UsageRecord,
 };
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tokens_core::pricing::{
-    lookup::{compute_cost, compute_cost_for_snapshot},
+    lookup::{compute_cost_breakdown, compute_cost_breakdown_for_snapshot, CostBreakdown},
     ModelPricing, PricingService,
 };
 const COMPACTOR_REFERENCE: &str = "GPT-6 Luna reference (user-selected)";
@@ -41,13 +41,22 @@ pub struct PriceEntry {
 pub struct PriceSnapshot {
     pub created_at: String,
     pub entries: Vec<PriceEntry>,
+    // Official source and canonical model identify a rule across verified aliases.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) context_tiers: std::collections::BTreeMap<String,
+        std::collections::BTreeMap<String, crate::remote_pricing::ContextTier>>,
 }
 impl PriceSnapshot {
     pub fn new(entries: Vec<PriceEntry>) -> Self {
         Self {
             created_at: chrono::Utc::now().to_rfc3339(),
             entries,
+            context_tiers: Default::default(),
         }
+    }
+    pub(crate) fn context_tier(&self, entry: &PriceEntry) -> Option<&crate::remote_pricing::ContextTier> {
+        entry.remote_policy.as_ref()?;
+        self.context_tiers.get(&entry.source)?.get(&entry.matched_key)
     }
     pub fn deepseek_reference() -> Self {
         Self::new([
@@ -299,12 +308,26 @@ fn normalize_route<'a>(provider: &str, model: &'a str) -> &'a str {
     }
 }
 pub fn estimate(source: &str, r: &UsageRecord, p: &PriceSnapshot) -> Estimate {
-    let unknown = |reason: &str| Estimate {
+    quote(source, r, p).0
+}
+
+struct AppliedCharges<'a> {
+    entry: &'a PriceEntry,
+    costs: CostBreakdown,
+    multiplier: f64,
+}
+
+fn quote<'a>(
+    source: &str,
+    r: &UsageRecord,
+    p: &'a PriceSnapshot,
+) -> (Estimate, Option<AppliedCharges<'a>>) {
+    let unknown = |reason: &str| (Estimate {
         cost: None,
         cache_savings_usd: None,
         basis: String::new(),
         reason: Some(reason.into()),
-    };
+    }, None);
     if r.metadata["modelAttributionConflicted"].as_bool() == Some(true) {
         return unknown("conflicting model identity");
     }
@@ -332,12 +355,12 @@ pub fn estimate(source: &str, r: &UsageRecord, p: &PriceSnapshot) -> Estimate {
     };
     if review_export && e.source == TOKENS_CI_REFERENCE {
         if let Some(cost) = r.source_cost_usd.filter(|cost| *cost > 0.) {
-            return Estimate {
+            return (Estimate {
                 cost: Some(cost),
                 cache_savings_usd: None,
                 basis: "tokens.ci exported model estimate (USD); not an OpenAI charge".into(),
                 reason: None,
-            };
+            }, None);
         }
     }
     let speed = r.metadata["inferenceSpeed"]["speed"].as_str();
@@ -396,7 +419,12 @@ pub fn estimate(source: &str, r: &UsageRecord, p: &PriceSnapshot) -> Estimate {
     let request_time = crate::price_coverage::request_timestamp(source, r);
     let aggregate = request_time.is_none();
     // A daily or session aggregate is not one long-context request.
-    let mut rates = if aggregate {
+    let prompt_tokens = t.input + t.cache_read + t.cache_write;
+    let tier = p.context_tier(e);
+    let dynamic_long = !aggregate && tier.is_some_and(|rule| prompt_tokens >= rule.from);
+    let mut rates = if let Some(rule) = tier {
+        if dynamic_long { rule.long.per_token() } else { rule.standard.per_token() }
+    } else if aggregate {
         ModelPricing {
             input_cost_per_token: e.rates.input_cost_per_token,
             output_cost_per_token: e.rates.output_cost_per_token,
@@ -415,7 +443,7 @@ pub fn estimate(source: &str, r: &UsageRecord, p: &PriceSnapshot) -> Estimate {
         rates.output_cost_per_token = rates.output_cost_per_token.map(|v| v * 2.);
         rates.cache_read_input_token_cost = rates.cache_read_input_token_cost.map(|v| v * 2.);
     }
-    let long_context = (official_openai || remote.is_some())
+    let long_context = tier.is_none() && (official_openai || remote.is_some())
         && !aggregate
         && t.input + t.cache_read + t.cache_write > 272_000
         && rates.input_cost_per_token_above_272k_tokens.is_some();
@@ -459,8 +487,8 @@ pub fn estimate(source: &str, r: &UsageRecord, p: &PriceSnapshot) -> Estimate {
     } else {
         (1., "fixed rate")
     };
-    let charge = |t: &crate::usage::Tokens, write_surcharge: f64| (if aggregate || official_openai || official_mimo || remote.is_some() {
-        compute_cost(
+    let charges = |t: &crate::usage::Tokens| if aggregate || official_openai || official_mimo || remote.is_some() {
+        compute_cost_breakdown(
             &rates,
             t.input,
             t.output,
@@ -469,14 +497,10 @@ pub fn estimate(source: &str, r: &UsageRecord, p: &PriceSnapshot) -> Estimate {
             t.reasoning,
         )
     } else {
-        compute_cost_for_snapshot(
+        compute_cost_breakdown_for_snapshot(
             &rates,
             &e.matched_key,
-            if e.source == "https://developers.openai.com/api/docs/pricing" {
-                "LiteLLM"
-            } else {
-                &e.source
-            },
+            &e.source,
             Some(&r.provider),
             &tokens_core::TokenBreakdown {
                 input: t.input,
@@ -486,10 +510,10 @@ pub fn estimate(source: &str, r: &UsageRecord, p: &PriceSnapshot) -> Estimate {
                 reasoning: t.reasoning,
             },
         )
-    } + write_surcharge)
-        * factor
-        * speed_factor;
-    let cost = charge(t, surcharge);
+    };
+    let mut costs = charges(t);
+    // Preserve the ledger's summation order, including the separate 1h write surcharge.
+    let cost = (costs.total() + surcharge) * factor * speed_factor;
     if !cost.is_finite() || cost < 0. {
         return unknown("invalid calculated cost");
     }
@@ -505,12 +529,12 @@ pub fn estimate(source: &str, r: &UsageRecord, p: &PriceSnapshot) -> Estimate {
         uncached.input += uncached.cache_read + uncached.cache_write;
         uncached.cache_read = 0;
         uncached.cache_write = 0;
-        let difference = charge(&uncached, 0.) - cost;
+        let difference = charges(&uncached).total() * factor * speed_factor - cost;
         difference.is_finite().then_some(difference)
     } else {
         None
     };
-    Estimate {
+    let estimate = Estimate {
         cost: Some(cost),
         cache_savings_usd,
         basis: format!(
@@ -519,7 +543,7 @@ pub fn estimate(source: &str, r: &UsageRecord, p: &PriceSnapshot) -> Estimate {
             period,
             e.assumption,
             speed_factor,
-            long_context || mimo_long_context,
+            dynamic_long || long_context || mimo_long_context,
             if aggregate {
                 "aggregate at base rates; no request tier reconstruction"
             } else {
@@ -527,6 +551,58 @@ pub fn estimate(source: &str, r: &UsageRecord, p: &PriceSnapshot) -> Estimate {
             }
         ),
         reason: None,
+    };
+    costs.cache_write += surcharge;
+    (estimate, Some(AppliedCharges { entry: e, costs, multiplier: factor * speed_factor }))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordPricing<'a> {
+    pub created_at: &'a str,
+    pub entry_count: usize,
+    pub rates: Option<EffectiveRates<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectiveRates<'a> {
+    pub matched_model: &'a str,
+    pub input: Option<f64>,
+    pub output: Option<f64>,
+    pub cache_read: Option<f64>,
+    pub cache_write: Option<f64>,
+}
+
+impl PriceSnapshot {
+    pub fn record_pricing(&self, source: &str, record: &UsageRecord) -> RecordPricing<'_> {
+        RecordPricing {
+            created_at: &self.created_at,
+            entry_count: self.entries.len(),
+            rates: self.effective_rates(source, record),
+        }
+    }
+
+    fn effective_rates(&self, source: &str, record: &UsageRecord) -> Option<EffectiveRates<'_>> {
+        let booked = record.estimated_cost_usd?;
+        let (estimate, charges) = quote(source, record, self);
+        let charges = charges?;
+        // Some historical totals (e.g. allocated session charges) cannot be replayed as
+        // a single request. Only show rates that reconcile with the booked estimate.
+        if (estimate.cost? - booked).abs() > booked.abs() * 1e-9 {
+            return None;
+        }
+        let per_million = |cost: f64, tokens: i64| {
+            (tokens > 0).then(|| cost * charges.multiplier / tokens as f64 * 1e6)
+        };
+        let t = &record.tokens;
+        Some(EffectiveRates {
+            matched_model: &charges.entry.matched_key,
+            input: per_million(charges.costs.input, t.input),
+            output: per_million(charges.costs.output, t.output + t.reasoning),
+            cache_read: per_million(charges.costs.cache_read, t.cache_read),
+            cache_write: per_million(charges.costs.cache_write, t.cache_write),
+        })
     }
 }
 // Calendar version is part of each immutable snapshot. Weekend makeup workdays
@@ -563,13 +639,13 @@ fn deepseek_factor(r: &UsageRecord, timestamp: Option<i64>) -> Result<(f64, &'st
     Ok((1., "peak; Asia/Shanghai"))
 }
 pub fn save_snapshot(db: &mut Database, p: PriceSnapshot) -> Result<String> {
-    save_snapshot_with_feed(db, p, None)
+    save_snapshot_with_feeds(db, p, &[])
 }
 
-pub(crate) fn save_snapshot_with_feed(
+pub(crate) fn save_snapshot_with_feeds(
     db: &mut Database,
     p: PriceSnapshot,
-    feed: Option<&crate::remote_pricing::Feed>,
+    feeds: &[(crate::remote_pricing::Channel, &crate::remote_pricing::Feed)],
 ) -> Result<String> {
     p.validate()?;
     let body = serde_json::to_string(&p)?;
@@ -585,8 +661,9 @@ pub(crate) fn save_snapshot_with_feed(
         params![id, p.created_at, body],
     )?;
     tx.execute("INSERT INTO app_state(key,value) VALUES ('activePrice',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[&id])?;
-    if let Some(feed) = feed {
-        tx.execute("INSERT INTO app_state(key,value) VALUES ('remotePricingFeed',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [serde_json::to_string(feed)?])?;
+    for (channel, feed) in feeds {
+        tx.execute("INSERT INTO app_state(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![channel.key(), serde_json::to_string(feed)?])?;
     }
     for (source, batch, record) in &changes {
         put_record(&tx, source, batch, record)?;
@@ -658,19 +735,24 @@ pub fn assign(source: &str, r: &mut UsageRecord, id: &str, p: &PriceSnapshot) {
     r.price_snapshot_id = Some(id.into());
 }
 pub fn snapshot_from_service(db: &Database, service: &PricingService) -> Result<PriceSnapshot> {
-    let feed = crate::remote_pricing::cached(&db.connection)?;
-    snapshot_with_feed(db, service, feed.as_ref())
+    use crate::remote_pricing::{cached, Channel};
+    let standard = cached(&db.connection, Channel::Standard)?;
+    let tiers = cached(&db.connection, Channel::Tiers)?;
+    snapshot_with_feeds(db, service, standard.iter().chain(&tiers))
 }
 
-pub(crate) fn snapshot_with_feed(
+pub(crate) fn snapshot_with_feeds<'a>(
     db: &Database,
     service: &PricingService,
-    feed: Option<&crate::remote_pricing::Feed>,
+    feeds: impl IntoIterator<Item = &'a crate::remote_pricing::Feed>,
 ) -> Result<PriceSnapshot> {
     let mut bundled = PriceSnapshot::bundled_base();
-    if let Some(feed) = feed {
+    for feed in feeds {
         let at = chrono::DateTime::parse_from_rfc3339(&bundled.created_at)?;
-        for entry in feed.prices(at) {
+        for (entry, tier) in feed.prices(at) {
+            if let Some(tier) = tier {
+                bundled.context_tiers.entry(entry.source.clone()).or_default().insert(entry.model.clone(), tier);
+            }
             bundled.entries.retain(|old| old.provider != entry.provider || old.model != entry.model);
             bundled.entries.push(entry);
         }
@@ -827,43 +909,39 @@ pub fn preview_reprice(db: &mut Database, filter: &Filter, id: &str) -> Result<R
     let mut changes = Vec::new();
     let mut f = filter.clone();
     f.offset = 0;
-    f.limit = Some(500);
+    f.limit = None;
+    f.validate()?;
     let mut before: Option<f64> = None;
     let mut after: Option<f64> = None;
     let mut unpriced = 0;
-    loop {
-        let rows = report(db, &f)?.details;
-        let count = rows.len();
-        for detail in rows {
-            let mut r = detail.record;
-            // Compare the exact stored body at apply time. Re-serializing a parsed
-            // floating-point cost can change its last digit without a ledger edit.
-            let prior: String = db.connection.query_row(
-                "SELECT body FROM effective_usage WHERE source=?1 AND batch_id=?2 AND item_key=?3",
-                params![detail.source, detail.batch_id, r.key],
-                |row| row.get(0),
-            )?;
+    {
+        // Keep the same summation order as detail pages. Read one consistent
+        // cursor without rebuilding all report totals for every 500 rows.
+        let mut statement = db.connection.prepare(&f.detail_sql())?;
+        let mut rows = statement.query(rusqlite::params_from_iter(f.sql_parameters()))?;
+        while let Some(row) = rows.next()? {
+            let source: String = row.get(0)?;
+            let batch = row.get(1)?;
+            // Apply compares the original JSON byte-for-byte, including float spelling.
+            let prior: String = row.get(2)?;
+            let mut r: UsageRecord = serde_json::from_str(&prior)?;
             if let Some(c) = r.estimated_cost_usd {
                 *before.get_or_insert(0.) += c;
             }
-            assign(&detail.source, &mut r, id, &snapshot);
+            assign(&source, &mut r, id, &snapshot);
             if let Some(c) = r.estimated_cost_usd {
                 *after.get_or_insert(0.) += c;
             } else {
                 unpriced += r.tokens.checked_total()?;
             }
             changes.push(Change {
-                source: detail.source,
-                batch: detail.batch_id,
+                source,
+                batch,
                 key: r.key.clone(),
                 before: prior,
                 after: r,
             });
         }
-        if count < 500 {
-            break;
-        }
-        f.offset += 500;
     }
     let mut view = RepricePreview {
         id: String::new(),

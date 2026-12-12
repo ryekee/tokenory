@@ -1,5 +1,5 @@
 // [INPUT]: Validated filters, the effective ledger view, and local Codex/Antigravity title indexes including Insiders.
-// [OUTPUT]: Compact live totals for the HUD and menu bar, effective usage, paginated record rows, tool/model and subagent breakdowns, archived day totals with matched request-volume samples, searchable conversations, revision-cached insight history, and system-local hourly activity.
+// [OUTPUT]: Compact live totals, effective rows in shared order for detail pages and price previews, tool/model and subagent breakdowns, archived day totals with matched request-volume samples, searchable conversations, revision-cached insight history, and system-local hourly activity.
 // [POS]: Read-only aggregation boundary; never aggregate paginated details.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -78,6 +78,13 @@ impl Filter {
         if self.to.is_some() { fallback.push_str(" AND date<=?2"); }
         format!(
             " WHERE ((json_extract(body,'$.timestampMs') IS NOT NULL AND json_extract(body,'$.timestampMs')>=?7 AND json_extract(body,'$.timestampMs')<?8 AND coalesce(json_extract(body,'$.metadata.granularity')!='day',1)) OR ({fallback})) AND (?3 IS NULL OR client=?3) AND (?4 IS NULL OR provider=?4) AND (?5 IS NULL OR model=?5) AND (?6 IS NULL OR source=?6) AND (?9 IS NULL OR client=?9 AND json_extract(body, '$.sessionId')=?10)"
+        )
+    }
+
+    pub(crate) fn detail_sql(&self) -> String {
+        format!(
+            "SELECT source,batch_id,body FROM effective_usage{} ORDER BY date DESC,client,source,batch_id,item_key",
+            self.indexed_where()
         )
     }
 
@@ -778,8 +785,7 @@ pub(crate) fn overview_with_claude_paths(
 
 fn detail_rows(connection: &Connection, f: &Filter) -> Result<Vec<Detail>> {
     let rows = {
-        let predicate = f.indexed_where();
-        let mut stmt=connection.prepare(&format!("SELECT source,batch_id,body FROM effective_usage{predicate} ORDER BY date DESC,client,source,batch_id,item_key LIMIT ?11 OFFSET ?12"))?;
+        let mut stmt = connection.prepare(&format!("{} LIMIT ?11 OFFSET ?12", f.detail_sql()))?;
         let limit = f.limit.unwrap_or(200);
         let params = f.sql_parameters().into_iter().chain([&limit as &dyn ToSql, &f.offset]);
         let rows = stmt

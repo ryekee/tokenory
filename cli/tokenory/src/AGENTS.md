@@ -17,19 +17,19 @@ db.rs: 维护 SQLite schema、记录和备份；恢复后修订号大于恢复�
 device_snapshot.rs: 从单一 SQLite 读事务导出有效历史，包含按工具、来源、供应商、模型汇总的用量和可筛选的 Codex、Antigravity 和 Claude 子代理计数。新快照标记请求数的完整性。支持读取旧版设备快照，原始对话与日志路径留在本机。云端与本机展开明细共用日期规则，精确事件按北京时间归日，按日导入和近似时间保留原日期。
 设备快照的 `agentWorkDays` 按北京时间拆分已完成回合，先合并同一工具与会话的重叠区间，再按日、工具累加工时。空数组表示已知无工时。快照汇总同时携带缓存净节省和已计价的缓存 token 数，完整计价的分组另附净额。
 import.rs: 识别历史文件格式，预览、提交和撤销历史导入。
-ipc.rs: 每次开始扫描时读取系统时区。增量采集中收到手动扫描请求时返回排队状态，在增量批次后启动一次全量扫描。向原生应用提供 worker JSON 协议、默认采集路径、有效账本的已用模型、对话目录、按会话查标题、总览子代理卡及 codexTurns / turnAnalytics / agentWorkTime 查询。列表用的 turnAnalytics 可附按工具和会话分组的本地标题，供速度页搜索。时间戳窗口查询省略标题。`dailySourceUsage` 接受空对象，一次返回全部日期的有效用量，每行仅有 date、client、source、tokens。 `deviceUsageSnapshot` 接受 `stream: true`，按同一请求 ID 返回有序 UTF-8 分块及完成帧。旧单帧请求超过 64 MiB 时返回可恢复错误。
+ipc.rs: `recordPricing` 接收一条明细并复用最近解析的快照，`priceSnapshot` 返回完整目录。每次开始扫描时读取系统时区。增量采集中收到手动扫描请求时返回排队状态，在增量批次后启动一次全量扫描。向原生应用提供 worker JSON 协议、默认采集路径、有效账本的已用模型、对话目录、按会话查标题、总览子代理卡及 codexTurns / turnAnalytics / agentWorkTime 查询。列表用的 turnAnalytics 可附按工具和会话分组的本地标题，供速度页搜索。时间戳窗口查询省略标题。`dailySourceUsage` 接受空对象，一次返回全部日期的有效用量，每行仅有 date、client、source、tokens。 `deviceUsageSnapshot` 接受 `stream: true`，按同一请求 ID 返回有序 UTF-8 分块及完成帧。旧单帧请求超过 64 MiB 时返回可恢复错误。
 lib.rs: 导出账本引擎模块。
 main.rs: 提供 CLI 命令和单写者锁；compact 回收空闲页。
-remote_pricing.rs: 拉取并校验官方远程费率表，保留最近一次有效修订。
-price_coverage.rs: 从缓存扩展模型覆盖，为未计价记录生成首次估算候选；用 OpenClaw 原生事件键核验请求时间，保留文件时间回退与按日聚合的边界。
+remote_pricing.rs: 独立拉取并校验兼容表和分档表，拒绝空表、跨渠道版本及无效起算点。两份表分别保留最近一次有效修订。
+price_coverage.rs: 扩展模型和别名的归档费率，含 Muse 原厂归属与分档规则。首次扫描由 IPC 先合并官方表和缓存，再补齐待计价记录。用 OpenClaw 原生事件键核验请求时间，保留文件时间回退与按日聚合的边界。
 cache_savings.rs: 按记录的归档价目分批计算历史缓存净节省金额，保存进度。历史结果全部就绪时递增一次账本修订，日期筛选读取同一版汇总。 重新扫描仅修正会话或子代理归属时保留原缓存节省金额。升级前保存的导入和重估预览按原价格快照补齐净额。
-pricing.rs: 保存价格快照，计算估算并重估历史。Antigravity 的 Opus 5.5 和 Sonnet 5.5 推理档位从有效基础费率派生，升级时补齐待估价记录。Codex 自动审批用固定参考价。小米 Token Plan 使用对应 MiMo API 美元参考价，MiMo v2 Pro 的计价依据标明是否应用长上下文费率。OpenRouter 已验证的 Step 3.5 Flash 免费路由为零。GPT-6.2 支持长上下文、Fast 和按快照日期确定的 Ultrafast 优惠。
-queries.rs: liveUsage 供 HUD 与菜单栏读取同一事务内的合计和工具分组。 当日用量支持时间戳半开区间，按设备本地午夜查询。按有效来源、筛选和对话查询用量与 Fast tokens、已知估算费用。总览按工具与模型交叉聚合。对话目录按工具与会话 ID 汇总，实时读取 Codex 本地标题索引以及 Antigravity App、Insiders 和 CLI 的 `conversation_summaries.db`。insightContext 返回同一账本修订下截至选区末日的日汇总和选区内 24 小时分布。仅在全部记录具备请求数时提供请求合计。当请求或价格覆盖无法从合计还原时，另外提供请求数大于零的记录对应的 Tokens、请求数和完整费用（含零 Token 请求缺价），供单次请求体量使用。activity 聚合归档日期、工具、模型及按系统时区分配的小时用量。daily_source_usage 按账本日期、工具与选中来源汇总 Tokens。
+pricing.rs: 保存价格快照，计算估算并重估历史。重估预览按明细顺序一次读取筛选范围内的全部有效记录，保留原始 JSON 供确认时核对。按归档快照复算分项费用，合计与账本一致时才返回有效单价。Antigravity 的 Opus 5.5 和 Sonnet 5.5 推理档位从有效基础费率派生，升级时补齐待估价记录。Codex 自动审批用固定参考价。小米 Token Plan 使用对应 MiMo API 美元参考价，MiMo v2 Pro 的计价依据标明是否应用长上下文费率。OpenRouter 已验证的 Step 3.5 Flash 免费路由为零。GPT-6.2 支持长上下文、Fast 和按快照日期确定的 Ultrafast 优惠。
+queries.rs: 明细分页与历史重估共用筛选条件和排序。liveUsage 供 HUD 与菜单栏读取同一事务内的合计和工具分组。 当日用量支持时间戳半开区间，按设备本地午夜查询。按有效来源、筛选和对话查询用量与 Fast tokens、已知估算费用。总览按工具与模型交叉聚合。对话目录按工具与会话 ID 汇总，实时读取 Codex 本地标题索引以及 Antigravity App、Insiders 和 CLI 的 `conversation_summaries.db`。insightContext 返回同一账本修订下截至选区末日的日汇总和选区内 24 小时分布。仅在全部记录具备请求数时提供请求合计。当请求或价格覆盖无法从合计还原时，另外提供请求数大于零的记录对应的 Tokens、请求数和完整费用（含零 Token 请求缺价），供单次请求体量使用。activity 聚合归档日期、工具、模型及按系统时区分配的小时用量。daily_source_usage 按账本日期、工具与选中来源汇总 Tokens。
 usage.rs: 定义用量记录和 token 分类。
 
 
 设置页的 prices 请求只传输非空费率和展示字段。普通 prices 请求保留完整快照与历史。明细 detailPage 在同一数据库快照中读取页记录与账本版本。
 
-price_catalog.rs: 合并全量离线目录、价格缓存和当前规则；只供费率展示。
+price_catalog.rs: 合并全量离线目录、价格缓存和当前规则。分档模型展示标准价，设置 IPC 另传切档起点和长上下文费率供分组。
 
 [PROTOCOL]: Update this header on change, then check AGENTS.md

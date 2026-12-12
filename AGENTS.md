@@ -11,7 +11,7 @@ Swift 6 + AppKit + Rust + SQLite + Sparkle 2.10.1
 - `assets/line/`：菜单栏弹窗和 Liquid Glass 工具栏使用 Kubai 单色轮廓图标，模板跟随控件前景色。
 - `assets/duotone/`：与移动端共用图形的 Kubai 双色功能图标，由 `script/generate_duotone_icons.mjs` 生成桌面主题的明暗素材。
 - `assets/brand/`：产品图标和原生品牌资源的生成源；providers 为生成的全量供应商品牌源。
-- `script/`：构建、资源生成、签名和发布入口。
+- `script/`：构建、资源生成、签名和发布入口。`sync_pricing.py` 由 `.github/workflows/pricing.yml` 定时执行，独立维护两份在线费率表。
 - `DESIGN.md`：UI/UX 设计规范与验收清单。
 - `site/`：双语官网、交互式 HUD 演示和正式发布记录。
 - `local-data/design-assets/`：本地设计原型、草图和审阅记录。
@@ -67,7 +67,9 @@ Swift 6 + AppKit + Rust + SQLite + Sparkle 2.10.1
 ## 计价维护
 
 - **需要修改计价逻辑**：在 App 端修复对应逻辑，包括 Rust worker。模型归属、请求时间、token 类别或计费规则错误属于此类。
-- **模型已正确识别，仅缺少费率**：更新 `cli/tokenory/data/remote-pricing.json`，保留仍有效的条目并递增 `revision`。用 `script/publish_pricing.py` 独立发布到 GitHub `updates` 分支的 `pricing.json`，并验证已发布版本的 App 刷新费率后能回填待计价记录。
+- **模型已正确识别，仅缺少费率**：默认分支每 6 小时核对 OpenAI、Anthropic、Google、xAI 和 Meta 的官方价格。模型 ID、价格和分档与 models.dev 对照通过后，自动更新 `updates`。规则不明时保留已发布条目，检查 [同步任务](https://github.com/ryekee/tokenory/actions/workflows/pricing.yml) 的 Review 日志。用 `python3 script/sync_pricing.py <updates 检出目录>` 本地预演，用 `python3 -m unittest discover -s script/tests -p 'test_*pricing*.py'` 验证。
+- `updates/pricing.json` 兼容 0.2.10，长上下文从第 272001 个输入 token 起按整次请求计价。`updates/pricing-tiers.json` 单独分发各模型的起算点 `longContextFrom`（含该值）。两份表独立递增修订号，不能把同一个模型放入两份表。验收时用隔离账本检查旧版回填、新版切档两侧、缓存升级及已有金额不变。
+- 人工补发兼容表时，先把最新 `updates/pricing.json` 同步到 `cli/tokenory/data/remote-pricing.json`，保留有效条目并递增 `revision`。用已发布的 worker 校验后通过 `script/publish_pricing.py --validator <worker>` 发布。不要从过期的本地副本直接发布。
 
 ## Git 提交
 
