@@ -1,6 +1,6 @@
 // [INPUT]: A native anchor, selected mark and pointer in anchor coordinates.
 // [OUTPUT]: A non-interactive readout hosted above the window content.
-// [POS]: Shared dwell, content measurement and pointer placement for dashboard readouts.
+// [POS]: Shared dwell, compact estimate measurement and pointer placement for dashboard readouts.
 import AppKit
 import Observation
 
@@ -113,7 +113,7 @@ enum CursorTooltipLayout {
 
     static func summaryWidth(names: [String], tokens: Int64, cost: Double?, partial: Bool) -> CGFloat {
         let tokensWidth = max(textWidth("Tokens"), textWidth(tokens.formatted(.number.locale(Localization.locale))))
-        let costWidth = max(textWidth("USD"), textWidth((partial ? "≈ " : "") + usd(cost)))
+        let costWidth = max(textWidth("USD"), textWidth((partial ? "≈" : "") + usd(cost)))
         if names.isEmpty {
             let label = max(textWidth(L("cost.estimate")), textWidth(L("cost.known")))
             return max(146, label + max(tokensWidth, costWidth) + 10)

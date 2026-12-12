@@ -1,5 +1,5 @@
 // [INPUT]: Today-only usage, weighted turn speed, collection state, Sparkle update availability and persisted HUD visibility.
-// [OUTPUT]: A dark-to-frosted feathered Liquid Glass menu bar panel with top-right relative refresh trigger, centered Maple metrics, inset breakdown card and compact single-row action bar.
+// [OUTPUT]: Liquid Glass menu bar panel and shared collection status for the menu and dashboard.
 // [POS]: Status item lifecycle and native menu content. The global store owns clock and timezone changes.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -217,7 +217,7 @@ final class MenuBarSurface: NSView {
             if reduceTransparency {
                 let solid = NSBox(frame: bounds)
                 solid.boxType = .custom
-                solid.borderType = .noBorder
+                solid.borderWidth = 0
                 solid.contentViewMargins = .zero
                 solid.fillColor = NSColor(srgbRed: 0.075, green: 0.075, blue: 0.09, alpha: 1.0)
                 backdrop = solid
@@ -511,7 +511,43 @@ enum MenuRelativeTime {
     }
 }
 
-/// Top-right clickable status pill: displays glowing dot (or spinner) + relative update time; clicking triggers scan/reconnect.
+/// Both refresh buttons prioritize partial collection over recency, with the time still available on hover and to VoiceOver.
+@MainActor
+struct CollectionStatusPresentation {
+    let text: String
+    let dotColor: NSColor
+    let spinning: Bool
+    let showsRelativeTime: Bool
+    let toolTip: String
+    let accessibilityLabel: String
+
+    init(store: UsageStore, healthy: NSColor, warning: NSColor, stopped: NSColor) {
+        spinning = store.connected && store.scanInProgress
+        let scan = store.connected && !spinning ? store.status?.lastScan : nil
+        let updated = scan.flatMap { MenuRelativeTime.finishedDate(for: $0) }.map { MenuRelativeTime.label(from: $0) }
+        showsRelativeTime = updated != nil
+        let partial = scan?.sources.contains { $0.status == "partial" } == true
+        if !store.connected {
+            text = L("status.stopped")
+            dotColor = stopped
+        } else if spinning {
+            text = L("status.scanning")
+            dotColor = warning
+        } else if partial {
+            text = L("status.partial_short")
+            dotColor = warning
+        } else {
+            text = scan == nil ? L("status.waiting") : updated ?? L("status.updated")
+            dotColor = healthy
+        }
+        let action = L(store.connected ? "action.scan" : "action.reconnect")
+        let hint = partial ? [L("status.partial"), updated, action].compactMap { $0 }.joined(separator: " · ") : action
+        toolTip = hint
+        accessibilityLabel = "\(text), \(hint)"
+    }
+}
+
+/// Top-right clickable status pill with scan and reconnect actions.
 private final class MenuStatusPill: ActionButton {
     private var area: NSTrackingArea?
     private var hovered = false
@@ -680,11 +716,8 @@ final class MenuBarView: TopView {
         quit.keyEquivalent = "q"
         for button in [stats, settings, quit] { button.keyEquivalentModifierMask = .command }
 
-        updater.$canCheckForUpdates.sink { [weak self] _ in
-            self?.syncUpdateButton()
-        }.store(in: &updateSubscriptions)
-        updater.$inlineStatus.sink { [weak self] _ in
-            self?.syncUpdateButton()
+        updater.$inlineStatus.combineLatest(updater.$canCheckInline).sink { [weak self] status, enabled in
+            self?.syncUpdateButton(status: status, enabled: enabled)
         }.store(in: &updateSubscriptions)
         NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: .init("TokenoryLanguageChanged"), object: nil)
         refresh()
@@ -747,36 +780,15 @@ final class MenuBarView: TopView {
     }
 
     private func renderStatusStrip() {
-        let scanning = store.connected && store.scanInProgress
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let text: String
-        let dotColor: NSColor
-        if !store.connected {
-            text = L("status.stopped")
-            dotColor = MenuGlassTokens.coral
-        } else if scanning {
-            text = L("status.scanning")
-            dotColor = MenuGlassTokens.amber
-        } else if let scan = store.status?.lastScan {
-            let partial = scan.sources.contains(where: { $0.status == "partial" })
-            dotColor = partial ? MenuGlassTokens.amber : MenuGlassTokens.emerald
-            if let finished = MenuRelativeTime.finishedDate(for: scan) {
-                text = MenuRelativeTime.label(from: finished)
-            } else {
-                text = partial ? L("status.partial") : L("menubar.updated_just_now")
-            }
-        } else {
-            text = L("status.waiting")
-            dotColor = MenuGlassTokens.emerald
-        }
-
-        statusButton.configure(text: text, dotColor: dotColor, spinning: scanning, reduceMotion: reduceMotion)
+        let status = CollectionStatusPresentation(
+            store: store, healthy: MenuGlassTokens.emerald, warning: MenuGlassTokens.amber, stopped: MenuGlassTokens.coral)
+        statusButton.configure(text: status.text, dotColor: status.dotColor, spinning: status.spinning,
+                               reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         let pillWidth = statusButton.preferredWidth
         let rightEdge = Self.panelWidth - Self.horizontalInset + 8
         statusButton.frame = NSRect(x: rightEdge - pillWidth, y: 11, width: pillWidth, height: 20)
-        let actionHint = L(store.connected ? "action.scan" : "action.reconnect")
-        statusButton.setAccessibilityLabel("\(text), \(actionHint)")
-        statusButton.toolTip = actionHint
+        statusButton.setAccessibilityLabel(status.accessibilityLabel)
+        statusButton.toolTip = status.toolTip
 
         let stopped = !store.connected && store.error != nil
         warning.isHidden = store.today == nil || !(stopped || store.todayUsageError != nil)
@@ -811,7 +823,7 @@ final class MenuBarView: TopView {
         hudButton.toolTip = L(hud.enabled ? "hud.hide" : "hud.show")
 
         updateButton.frame = NSRect(x: hudButton.frame.maxX + gap, y: actionRowY, width: iconSize, height: iconSize)
-        syncUpdateButton()
+        syncUpdateButton(status: updater.inlineStatus, enabled: updater.canCheckInline)
 
         settings.frame = NSRect(x: updateButton.frame.maxX + gap, y: actionRowY, width: iconSize, height: iconSize)
         settings.setAccessibilityLabel(L("settings.title"))
@@ -822,12 +834,7 @@ final class MenuBarView: TopView {
         quit.toolTip = L("action.quit")
     }
 
-    private func syncUpdateButton() {
-        let status = updater.inlineStatus
-        let enabled = updater.canCheckForUpdates || {
-            if case .available = status { return true }
-            return false
-        }()
+    private func syncUpdateButton(status: UpdateChecker.InlineStatus, enabled: Bool) {
         updateButton.isEnabled = enabled
         updateButton.apply(status: status, reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         let tip: String

@@ -1,5 +1,5 @@
 // [INPUT]: Native requests and the bundled worker's JSON lines.
-// [OUTPUT]: Typed results, complete device snapshots, events and operation-specific timeout diagnostics.
+// [OUTPUT]: Typed results, per-record rates, complete device snapshots, events and operation-specific timeout diagnostics.
 // [POS]: Process and request lifecycle at the native IPC boundary.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -75,6 +75,11 @@ actor EngineClient {
 
     func request<Result: Decodable & Sendable>(_ operation: String, payload: JSONValue = .object([:]), as type: Result.Type) async throws -> Result {
         try await request(operation, payload: payload).decode(type)
+    }
+
+    func recordPricing(for record: UsageDetail) async throws -> RecordPricing {
+        try Task.checkCancellation()
+        return try await request("recordPricing", payload: .encode(record), as: RecordPricing.self)
     }
 
     nonisolated func deviceUsageSnapshot() async throws -> DeviceUsageSnapshot {

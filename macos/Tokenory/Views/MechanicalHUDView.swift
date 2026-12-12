@@ -1,5 +1,5 @@
 // [INPUT]: Today's ledger, persisted HUD preferences, panel visibility and native pointer events.
-// [OUTPUT]: A nonactivating mechanical counter with direct metric/sound controls and interruptible multi-click handling.
+// [OUTPUT]: A nonactivating counter with matching visual and spoken estimate prefixes, metric and sound controls and interruptible multi-click handling.
 // [POS]: Owns the AppKit HUD surface. The controller positions the panel, HUDDrumView renders the rolling readout.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -125,7 +125,7 @@ final class MechanicalHUDView: NSView {
         window?.title = L("hud.title")
         readout.toolTip = help
         readout.setAccessibilityLabel(L(reading.metric == .tokens ? "hud.today_tokens" : "hud.today_cost"))
-        readout.setAccessibilityValue((reading.partial ? "≈ " : "") + reading.formatted)
+        readout.setAccessibilityValue((reading.partial ? "≈" : "") + reading.formatted)
         readout.setAccessibilityHelp(help)
         var actions = [NSAccessibilityCustomAction(name: L("action.open_stats")) { [weak self] in
             self?.openStatistics()

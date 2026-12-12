@@ -1,5 +1,5 @@
 // [INPUT]: 接收导入预览、采集状态和来源覆盖记录。
-// [OUTPUT]: 自动识别导入格式，提交或撤销后只刷新批次和来源；在卡片内展示结果，按设备展示来源、提供单色图标触发扫描和 JSON 或 CSV 导出。
+// [OUTPUT]: 自动识别导入格式，在卡片内展示结果和可展开的导入历史。按设备展示来源，支持扫描和 JSON 或 CSV 导出。
 // [POS]: 数据与同步页提供历史导入，采集与来源页共用一次来源读取并按设备展示用量。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -206,7 +206,7 @@ extension PrefSession {
         }
         let batches = store.sources["batches"].array
         if !batches.isEmpty {
-            rows += [Pref.divider(), Pref.disclosure(L("import.batches"), open: showBatches, chevron: false) { [self] in
+            rows += [Pref.divider(), Pref.disclosure(L("import.batches"), open: showBatches) { [self] in
                 showBatches.toggle()
             }]
             if showBatches {

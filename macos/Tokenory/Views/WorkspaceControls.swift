@@ -1,5 +1,5 @@
 // [INPUT]: AppKit controls with closures, choices, native views and localized strings.
-// [OUTPUT]: Shared layout, selection, popover, status and error controls.
+// [OUTPUT]: Shared layout, selection, popover, Fast indicator, status and error controls.
 // [POS]: Stateless building blocks for workspaces. Controllers own data and tasks.
 import AppKit
 import Observation
@@ -154,6 +154,19 @@ class NativeCard: TopView {
         path.lineWidth = 0.5
         path.stroke()
     }
+}
+
+final class FastMark: NSImageView {
+    init(_ id: String) {
+        super.init(frame: .zero)
+        image = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+        contentTintColor = WorkspaceStyle.fastUsage
+        identifier = .init(id)
+        setAccessibilityRole(.image)
+        setAccessibilityLabel(L("fast.title"))
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 }
 
 class ActionButton: NSButton {

@@ -1,5 +1,5 @@
 // [INPUT]: Typed turn fixtures and IPC-shaped JSON.
-// [OUTPUT]: Verifies summary definitions, search, pagination, speed-chart alignment and compact turn detail layout.
+// [OUTPUT]: Verifies summaries, search control spacing, Fast indicators, pagination, chart and detail layout.
 // [POS]: Native turn analytics contract; no synthetic observations in gaps.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -7,6 +7,51 @@ import XCTest
 @testable import Tokenory
 
 final class TurnAnalyticsTests: XCTestCase {
+    @MainActor
+    func testSearchAndSortLabelAndChevronStayTogether() throws {
+        let defaults = UserDefaults.standard
+        let original = defaults.object(forKey: "appLanguage")
+        defer { defaults.set(original, forKey: "appLanguage") }
+        for language in ["zh-Hans", "en"] {
+            defaults.set(language, forKey: "appLanguage")
+            let picker = TurnPickerButton(action: {})
+            let label = try XCTUnwrap(picker.subviews.compactMap { $0 as? NSTextField }.first)
+            let arrow = try XCTUnwrap(picker.subviews.compactMap { $0 as? NSImageView }.first)
+            let width = picker.preferredWidth
+            picker.frame.size = .init(width: width, height: 24)
+            for title in [L("turns.search_sort"), "QA", String(repeating: "Long search ", count: 8)] {
+                picker.displayText = title
+                picker.layoutSubtreeIfNeeded()
+                XCTAssertEqual(picker.preferredWidth, width)
+                XCTAssertEqual(arrow.frame.minX - label.frame.maxX, 6, accuracy: 0.5)
+                XCTAssertEqual(label.frame.minX, picker.bounds.maxX - arrow.frame.maxX, accuracy: 1)
+                XCTAssertGreaterThanOrEqual(label.frame.minX, 9)
+                if title == L("turns.search_sort") || title == "QA" {
+                    let textWidth = ceil(label.attributedStringValue.size().width)
+                    XCTAssertGreaterThanOrEqual(label.frame.width - 4, textWidth)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testFastSymbolHugsTheTitleAndSurvivesTruncation() throws {
+        for name in ["样式优化", String(repeating: "Layout review ", count: 10)] {
+            let row = OVBox(frame: .init(x: 0, y: 0, width: 150, height: 20))
+            let title = row.turnTitle(name, speed: .init(speed: "fast", source: "reported"),
+                                      in: row.bounds, size: 12, weight: .medium)
+            let mark = try XCTUnwrap(row.subviews.compactMap { $0 as? FastMark }.first)
+            XCTAssertEqual(title.stringValue, name)
+            XCTAssertLessThanOrEqual(mark.frame.maxX, row.bounds.maxX)
+            XCTAssertEqual(mark.frame.midY, row.bounds.midY)
+            XCTAssertEqual(mark.frame.minX, min(134, OVText.width(name, 12, weight: .medium)) + 4)
+            XCTAssertNotNil(mark.toolTip)
+        }
+        let row = OVBox(frame: .init(x: 0, y: 0, width: 150, height: 20))
+        row.turnTitle("Standard", speed: nil, in: row.bounds, size: 12, weight: .medium)
+        XCTAssertFalse(row.subviews.contains { $0 is FastMark })
+    }
+
     @MainActor
     func testSpeedPageKeepsTheTrendCardForASuccessfulEmptyResult() throws {
         let store = UsageStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))

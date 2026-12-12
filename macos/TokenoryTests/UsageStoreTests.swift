@@ -1,5 +1,5 @@
 // [INPUT]: 使用真实 helper、临时源日志和 UsageStore。
-// [OUTPUT]: 验证账本状态更新、筛选请求、客户端目录和超时恢复。
+// [OUTPUT]: 验证账本状态更新、筛选请求、客户端目录、费率刷新与预览的独立结果和超时恢复。
 // [POS]: 跨 Rust 和 Swift 的集成测试边界。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -8,6 +8,39 @@ import XCTest
 
 @MainActor
 final class UsageStoreTests: XCTestCase {
+    func testPreviewFailureAfterRefreshKeepsTheNewRates() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = root.appending(path: "worker.py")
+        try #"""
+        #!/usr/bin/python3
+        import json, sys
+        for line in sys.stdin:
+            req = json.loads(line)
+            reply = dict(version=1, id=req['id'])
+            if req['operation'] == 'refreshPrices':
+                reply['result'] = dict(id='new')
+            elif req['operation'] == 'prices':
+                reply['result'] = dict(current=dict(id='new'), catalog=[])
+            else:
+                reply['error'] = dict(code='fixture', message=req['operation'])
+            print(json.dumps(reply), flush=True)
+        """#.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        let engine = EngineClient(helper: helper, directory: root)
+        let session = PrefSession(store: UsageStore(engine: engine, directory: root))
+        try await engine.start()
+        session.refreshPricesAndPreview()
+        for _ in 0..<200 where session.pricingBusy { try await Task.sleep(for: .milliseconds(10)) }
+        await engine.stop()
+        XCTAssertFalse(session.pricingBusy)
+        XCTAssertNil(session.priceReview)
+        XCTAssertEqual(session.store.priceCatalog?.snapshotID, "new")
+        XCTAssertEqual(session.priceFailure?.title, L("price.preview_failed"))
+        XCTAssertEqual(session.priceFailure?.detail, "repricePreview")
+    }
+
     func testRecordPagesReuseSummaryOnlyForTheSameLedgerRevision() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "Tokenory-page-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

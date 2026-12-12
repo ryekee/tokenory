@@ -2552,6 +2552,13 @@
         }
       }
     },
+    "status.partial_short": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Partial scan" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "部分采集" } }
+      }
+    },
     "status.partial": {
       "comment": "Tokenory UI: status.partial. Keep product names and technical IDs unchanged.",
       "extractionState": "manual",
@@ -6901,13 +6908,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Matched rate"
+            "value": "Rate model"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "匹配费率"
+            "value": "计价模型"
           }
         }
       }
@@ -6935,15 +6942,29 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No rate entry for this model in the snapshot."
+            "value": "The saved estimate can’t be traced to per-token rates."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "该快照未包含此模型的费率条目。"
+            "value": "无法从快照还原这笔估算的单价。"
           }
         }
+      }
+    },
+    "record.output_reasoning": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Output + reasoning" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "输出（含推理）" } }
+      }
+    },
+    "record.snapshot_retry_copy": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Retry copy" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "重新复制" } }
       }
     },
     "record.snapshot_copy_json": {
@@ -7018,8 +7039,8 @@
     "record.basis_speed": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%@× speed" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@× 加速" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Speed tier ×%@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "加速费率 ×%@" } }
       }
     },
     "record.basis_long_context": {
@@ -8779,6 +8800,13 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Couldn’t refresh rates" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法刷新费率" } }
+      }
+    },
+    "price.preview_failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Rates updated. Couldn’t preview changes to existing estimates." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "费率已更新，无法预览重估结果。" } }
       }
     },
     "price.apply_failed": {

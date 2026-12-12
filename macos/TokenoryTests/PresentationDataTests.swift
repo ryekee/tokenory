@@ -1,9 +1,42 @@
+// [INPUT]: AppKit windows, fixture reports, collection states and native assets.
+// [OUTPUT]: Verify labels, disclosure alignment, layout, theme colors and interaction state across the desktop UI.
+// [POS]: Native presentation and window lifecycle regressions.
 import AppKit
 import CoreText
 import XCTest
 @testable import Tokenory
 
 final class PresentationDataTests: XCTestCase {
+    @MainActor func testImportHistoryAlignsWithHeadingAndTogglesFromTheWholeRow() throws {
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let session = PrefSession(store: store)
+        store.sources = .object(["batches": .array([.object([
+            "active": .bool(true), "id": .string("demo"),
+            "preview": .object(["source": .string("codex"), "start": .string("2026-12-01"),
+                                "end": .string("2026-12-02"), "tokens": .integer(100)])
+        ])])])
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        for expanded in [false, true] {
+            let card = session.importCard().sized(500)
+            card.frame.size = card.fittingSize
+            card.layoutSubtreeIfNeeded()
+            let controls = descendants(card)
+            let labels = controls.compactMap { $0 as? NSTextField }
+            let heading = try XCTUnwrap(labels.first { $0.stringValue == L("nav.imports") })
+            let history = try XCTUnwrap(labels.first { $0.stringValue == L("import.batches") })
+            XCTAssertEqual(history.convert(history.bounds, to: card).minX,
+                           heading.convert(heading.bounds, to: card).minX, accuracy: 0.5)
+            let buttons = controls.compactMap { $0 as? PrefButton }
+            XCTAssertEqual(buttons.contains { $0.title == L("import.undo") }, expanded)
+            let toggle = try XCTUnwrap(buttons.first { $0.accessibilityLabel() == L("import.batches") })
+            let arrow = try XCTUnwrap(descendants(toggle).compactMap { $0 as? NSImageView }.first)
+            XCTAssertNotNil(arrow.image)
+            XCTAssertGreaterThan(arrow.convert(arrow.bounds, to: card).minX, card.bounds.width - 48)
+            toggle.performClick(nil)
+            XCTAssertEqual(session.showBatches, !expanded)
+        }
+    }
+
     @MainActor func testAboutCardGivesTheAppNameEnoughWidth() throws {
         let defaults = UserDefaults.standard
         let previousLanguage = defaults.object(forKey: "appLanguage")
@@ -17,6 +50,8 @@ final class PresentationDataTests: XCTestCase {
         defer { window.close() }
         window.contentViewController = controller
         window.orderBack(nil)
+        let scroll = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? NSScrollView }.first)
+        let document = try XCTUnwrap(scroll.documentView)
 
         func fields(in view: NSView) -> [NSTextField] {
             ((view as? NSTextField).map { [$0] } ?? []) + view.subviews.flatMap { fields(in: $0) }
@@ -30,6 +65,8 @@ final class PresentationDataTests: XCTestCase {
             for width: CGFloat in [880, 780, 1100] {
                 window.setContentSize(.init(width: width, height: 610))
                 controller.view.layoutSubtreeIfNeeded()
+                XCTAssertGreaterThan(scroll.contentView.bounds.width, 0)
+                XCTAssertEqual(document.frame.width, scroll.contentView.bounds.width, accuracy: 0.5)
                 let title = try XCTUnwrap(fields(in: controller.view).first { $0.stringValue == "Tokenory" })
                 XCTAssertGreaterThanOrEqual(title.bounds.width + 0.5, title.intrinsicContentSize.width,
                                             "\(language) at \(width) pt")
@@ -63,6 +100,77 @@ final class PresentationDataTests: XCTestCase {
         XCTAssertEqual(size().height, opening.height, accuracy: 1)
         store.today = nil
         XCTAssertEqual(size().height, opening.height, accuracy: 1)
+    }
+
+    @MainActor func testPartialCollectionAndResumeInMenuAndNarrowSidebar() async throws {
+        let suite = "Tokenory.ScanStatus.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let originalLanguage = UserDefaults.standard.object(forKey: "appLanguage")
+        defer {
+            UserDefaults.standard.set(originalLanguage, forKey: "appLanguage")
+            defaults.removePersistentDomain(forName: suite)
+        }
+        defaults.set(160, forKey: "dashboard.sidebarWidth")
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory.appending(path: suite))
+        store.connected = true
+        store.reportFilter = store.filter
+        store.report = UsageReport(revision: 1, summary: summary(100, cost: 1), daily: [], clients: [], providers: [],
+                                   models: [], details: [], hourly: nil)
+        func scan(_ result: String) -> EngineStatus {
+            let source = SourceStatus(client: "codex", status: result, files: 1, records: 1, errors: [])
+            let last = ScanResult(startedAt: Date.now.addingTimeInterval(-150).ISO8601Format(), durationMs: 100,
+                                  changed: 1, revision: 1, sources: [source])
+            return EngineStatus(scanning: false, lastScan: last, dataDirectory: "", revision: 1, refreshingPrices: false)
+        }
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap { descendants($0) } }
+        for (language, appearance) in [("en", NSAppearance.Name.aqua), ("zh-Hans", .darkAqua)] {
+            UserDefaults.standard.set(language, forKey: "appLanguage")
+            store.status = scan("partial")
+            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 800, height: 560),
+                                  styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.appearance = NSAppearance(named: appearance)
+            let dashboard = DashboardView(store: store, defaults: defaults)
+            dashboard.frame = try XCTUnwrap(window.contentView).bounds
+            dashboard.layoutSubtreeIfNeeded()
+            window.contentView = dashboard
+            let overview = try XCTUnwrap(descendants(dashboard).compactMap { $0 as? OverviewView }.first)
+            XCTAssertEqual(overview.frame.width, dashboard.bounds.width - 160)
+            window.orderBack(nil)
+            dashboard.layoutSubtreeIfNeeded()
+            XCTAssertTrue(dashboard.updatesStatusTime)
+            let menu = MenuBarView(store: store)
+            menu.layoutSubtreeIfNeeded()
+            let age = LF("menubar.updated_minutes_ago", Int64(2))
+            let partial = L("status.partial_short")
+            for parent in [dashboard, menu] as [NSView] {
+                let field = try XCTUnwrap(descendants(parent).compactMap { $0 as? NSTextField }.first { $0.stringValue == partial })
+                let button = try XCTUnwrap(field.superview as? NSButton)
+                XCTAssertGreaterThanOrEqual(field.bounds.width + 0.5, field.intrinsicContentSize.width)
+                XCTAssertTrue(button.accessibilityLabel()?.contains(partial) == true)
+                for hint in [age, L("action.scan")] {
+                    XCTAssertTrue(button.accessibilityLabel()?.contains(hint) == true)
+                    XCTAssertTrue(button.toolTip?.contains(hint) == true)
+                }
+            }
+            dashboard.show(.details)
+            window.setContentSize(.init(width: 1200, height: 710))
+            dashboard.layoutSubtreeIfNeeded()
+            dashboard.show(.overview)
+            let scroll = try XCTUnwrap(overview.subviews.compactMap { $0 as? NSScrollView }.first)
+            XCTAssertEqual(scroll.frame.width, dashboard.bounds.width - 160)
+            store.dashboardIsVisible = false
+            for _ in 0..<100 where dashboard.updatesStatusTime { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertFalse(dashboard.updatesStatusTime)
+            store.status = scan("complete")
+            store.dashboardIsVisible = true
+            for _ in 0..<100 where !dashboard.updatesStatusTime { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertTrue(dashboard.updatesStatusTime)
+            XCTAssertTrue(descendants(dashboard).compactMap { $0 as? NSTextField }.contains { $0.stringValue == age })
+            window.contentView = nil
+            XCTAssertFalse(dashboard.updatesStatusTime)
+        }
     }
 
     @MainActor func testWarningPopoverFitsShortErrorsAndScrollsLongOrConcurrentErrors() {
@@ -136,6 +244,8 @@ final class PresentationDataTests: XCTestCase {
         XCTAssertEqual(filterLabel.blueComponent, 110 / 255, accuracy: 0.001)
         for (scheme, expected) in roles {
             NSAppearance(named: scheme)!.performAsCurrentDrawingAppearance {
+            let accent = NSColor(named: "AccentColor", bundle: .main)?.usingColorSpace(.sRGB)
+            XCTAssertEqual(accent, WorkspaceStyle.selection.usingColorSpace(.sRGB))
             let colors = [WorkspaceStyle.canvas, WorkspaceStyle.surface,
                           WorkspaceStyle.text, WorkspaceStyle.subtext, WorkspaceStyle.localUsage,
                           WorkspaceStyle.otherDevices, WorkspaceStyle.costColor,

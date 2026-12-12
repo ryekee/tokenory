@@ -1,6 +1,6 @@
 // [INPUT]: Observable ledger, device scope, dashboard visibility and toolbar actions.
 // [OUTPUT]: Retained AppKit pages, a unified native toolbar and a resizable sidebar.
-// [POS]: Pauses hidden page queries, defers remote projections and signals overview readiness to cloud diagnostics.
+// [POS]: Sizes pages before their first report and pauses queries and sidebar time updates while hidden.
 import AppKit
 import Observation
 
@@ -282,6 +282,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
     private let settings = ActionButton("", action: { openSettings() })
     private let warning = ActionButton("", action: {})
     private var statusTimer: Task<Void, Never>?
+    var updatesStatusTime: Bool { statusTimer != nil }
     private let spacer = NSView()
     private var spacerWidth: NSLayoutConstraint!
     private var toolbar: NSToolbar?
@@ -385,22 +386,29 @@ final class DashboardView: TopView, NSToolbarDelegate {
             remoteTask?.cancel()
             reportTask?.cancel()
             progressTask?.cancel()
-            statusTimer?.cancel()
-            statusTimer = nil
+            setStatusTimer(active: false)
             return
         }
         if toolbar == nil { installToolbar(window) }
         store.recordsAreActive = section == .details
         observing = true
-        statusTimer?.cancel()
+        refresh()
+    }
+
+    private func setStatusTimer(active: Bool) {
+        guard active != updatesStatusTime else { return }
+        guard active else {
+            statusTimer?.cancel()
+            statusTimer = nil
+            return
+        }
         statusTimer = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(10))
-                guard !Task.isCancelled else { break }
-                self?.updateSidebarStatus()
+                guard !Task.isCancelled, let self else { return }
+                self.updateSidebarStatus()
             }
         }
-        refresh()
     }
 
     private func installToolbar(_ window: NSWindow) {
@@ -521,6 +529,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
     private func render() {
         let visible = store.dashboardIsVisible
         if !visible {
+            setStatusTimer(active: false)
             if let report = retainedOverview { overview?.update(report: report, scope: scope, isActive: false) }
             turns?.pause()
             remoteTask?.cancel()
@@ -659,31 +668,16 @@ final class DashboardView: TopView, NSToolbarDelegate {
         }
     }
     private func updateSidebarStatus() {
-        let scanning = store.connected && store.scanInProgress
-        let text: String
-        let dotColor: NSColor
-        if !store.connected {
-            text = L("status.stopped")
-            dotColor = WorkspaceStyle.costColor
-        } else if scanning {
-            text = L("status.scanning")
-            dotColor = WorkspaceStyle.fastUsage
-        } else if let scan = store.status?.lastScan {
-            let partial = scan.sources.contains(where: { $0.status == "partial" })
-            dotColor = partial ? WorkspaceStyle.fastUsage : WorkspaceStyle.outputTokens
-            if let finished = MenuRelativeTime.finishedDate(for: scan) {
-                text = MenuRelativeTime.label(from: finished)
-            } else {
-                text = partial ? L("status.partial") : L("menubar.updated_just_now")
-            }
-        } else {
-            text = L("status.waiting")
-            dotColor = WorkspaceStyle.outputTokens
+        guard store.dashboardIsVisible, !statusTrigger.isHidden else {
+            setStatusTimer(active: false)
+            return
         }
-        statusTrigger.configure(text: text, dotColor: dotColor, spinning: scanning)
-        let actionHint = L(store.connected ? "action.scan" : "action.reconnect")
-        statusTrigger.setAccessibilityLabel("\(text), \(actionHint)")
-        statusTrigger.toolTip = actionHint
+        let status = CollectionStatusPresentation(
+            store: store, healthy: WorkspaceStyle.outputTokens, warning: WorkspaceStyle.fastUsage, stopped: WorkspaceStyle.costColor)
+        statusTrigger.configure(text: status.text, dotColor: status.dotColor, spinning: status.spinning)
+        statusTrigger.setAccessibilityLabel(status.accessibilityLabel)
+        statusTrigger.toolTip = status.toolTip
+        setStatusTimer(active: status.showsRelativeTime)
     }
 
     private func setProgress(_ value: Bool, first: Bool) {
@@ -723,15 +717,16 @@ final class DashboardView: TopView, NSToolbarDelegate {
         fallbackView = nil
         currentPage = page
         if let page {
+            page.frame = pageFrame(for: page)
             if page.superview == nil { detail.addSubview(page) }
             page.isHidden = false
-            page.frame = detail.bounds
+            // A retained overview may have missed a resize. Resolve its width before update rebuilds the report.
+            if page === overview { page.layoutSubtreeIfNeeded() }
         }
         needsLayout = true
     }
     override func layout() {
         super.layout()
-        let top = max(38, window.map { $0.frame.height - $0.contentLayoutRect.height } ?? 52)
         background.frame = bounds
         detail.frame = bounds
         let shellInset: CGFloat = 10
@@ -743,7 +738,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
         handle.setAccessibilityValue(sidebarWidth)
         spacerWidth.constant = max(0, sidebarWidth - 74)
 
-        let navTop = max(44, top - shellInset + 6)
+        let navTop = max(44, toolbarHeight - shellInset + 6)
         let tabInset: CGFloat = 8
         for (index, item) in DashboardSection.allCases.enumerated() {
             tabs[item]?.frame = NSRect(x: tabInset, y: navTop + CGFloat(index) * 42, width: shellWidth - tabInset * 2, height: 38)
@@ -755,21 +750,25 @@ final class DashboardView: TopView, NSToolbarDelegate {
         statusTrigger.frame = NSRect(x: tabInset, y: footerY + 2, width: max(40, shellWidth - 48), height: 26)
         warning.frame = NSRect(x: tabInset + 2, y: footerY + 1, width: max(40, shellWidth - 48), height: 28)
 
-        let detailX = sidebarWidth
-        let detailW = max(0, bounds.width - detailX)
-        let area = NSRect(x: detailX, y: top, width: detailW, height: max(0, bounds.height - top))
-        overview?.frame = area
-        turns?.frame = area
-        records?.frame = .init(x: detailX + 22, y: top, width: max(0, detailW - 44), height: max(0, area.height - 22))
-        if let fallbackView {
-            let size = fallbackView.fittingSize
-            if fallbackView is NSProgressIndicator {
-                fallbackView.frame = NSRect(x: area.midX - 8, y: area.midY - 8, width: 16, height: 16)
-            } else {
-                fallbackView.frame = NSRect(
-                    x: detailX + 22, y: top + 4, width: max(0, detailW - 44),
-                    height: max(44, size.height, fallbackView.intrinsicContentSize.height))
-            }
+        if let currentPage { currentPage.frame = pageFrame(for: currentPage) }
+    }
+
+    private var toolbarHeight: CGFloat {
+        max(38, window.map { $0.frame.height - $0.contentLayoutRect.height } ?? 52)
+    }
+
+    private func pageFrame(for page: NSView) -> NSRect {
+        let top = toolbarHeight
+        let area = NSRect(x: sidebarWidth, y: top, width: max(0, bounds.width - sidebarWidth), height: max(0, bounds.height - top))
+        if page === overview || page === turns { return area }
+        if page is NSProgressIndicator {
+            return NSRect(x: area.midX - 8, y: area.midY - 8, width: 16, height: 16)
         }
+        let insetWidth = max(0, area.width - 44)
+        if page === records {
+            return NSRect(x: area.minX + 22, y: top, width: insetWidth, height: max(0, area.height - 22))
+        }
+        return NSRect(x: area.minX + 22, y: top + 4, width: insetWidth,
+                      height: max(44, page.fittingSize.height, page.intrinsicContentSize.height))
     }
 }

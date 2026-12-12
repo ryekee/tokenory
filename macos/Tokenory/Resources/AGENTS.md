@@ -6,7 +6,7 @@ Fonts/: 统计界面从 App 内加载 Maple Mono NF CN SemiBold，HUD 启动时�
 Kubai-Icons-LICENSE.txt: Duo Tone 功能图标的 Kubai MIT 许可证。
 Kubai-Icons-Skill-LICENSE.txt: 本次 Kubai Line 菜单与工具栏图标、三枚速度页 Kubai 双色图标使用的原始授权。
 LobeHub-Icons-LICENSE.txt: 图标生成器复制的 LobeHub 许可证。
-Assets.xcassets/: 生成的品牌素材、单色模板、双色功能图标、应用图标，以及独立维护的 Tokyo Neon 深浅选中颜色。HUDDrumClick.dataset 包含一个 44.1 kHz 单声道的机械点击声样本。
+Assets.xcassets/: 生成的品牌素材、单色模板、双色功能图标、应用图标，以及与 WorkspaceStyle.selection 同步的原生深浅蓝色强调色。HUDDrumClick.dataset 包含一个 44.1 kHz 单声道的机械点击声样本。
 AppIcon.icon/: Icon Composer 应用图标源。
 
 

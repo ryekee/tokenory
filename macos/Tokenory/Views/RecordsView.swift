@@ -1,6 +1,6 @@
 // [INPUT]: Paged records, filter identity, selected record and archived time zone.
-// [OUTPUT]: Reusable AppKit rows, exact totals, footer and a revision-aware inspector.
-// [POS]: Render the visible page and scope price snapshot requests to the selected record.
+// [OUTPUT]: Reusable AppKit rows with the shared Fast mark, exact totals, footer and a revision-aware inspector.
+// [POS]: Display effective rates for the selected row. Fetch the full archived catalog only for Copy JSON.
 import AppKit
 import Observation
 
@@ -42,24 +42,11 @@ private struct RecordColumns {
     }
 }
 
-private final class RecordFastMark: NSImageView {
-    init() {
-        super.init(frame: .zero)
-        image = NSImage(systemSymbolName: "bolt.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
-        contentTintColor = WorkspaceStyle.fastUsage
-        identifier = .init("Tokenory.record.fast")
-        setAccessibilityRole(.image)
-        setAccessibilityLabel(L("fast.title"))
-    }
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-}
-
 private final class RecordRow: NSTableCellView {
     private var strings: [String] = []
     private let tool = NSImageView()
     private let model = NSImageView()
-    private let fast = RecordFastMark()
+    private let fast = FastMark("Tokenory.record.fast")
     private var modelTextFrame = CGRect.zero
     private var truncatedModel: String?
     private var toolName: String?
@@ -794,6 +781,7 @@ final class RecordWorkspace: TopView {
             sheet.sheetParent?.endSheet(sheet)
             self.sheet = nil
         }
+        inspector?.cancelRequests()
         inspector?.removeFromSuperview()
         inspector = nil
         list.update(report, active: active, selected: next?.id, inspector: wide && next != nil)
@@ -892,7 +880,7 @@ private final class RecordInsetRow: NSView {
     private var area: NSTrackingArea?
     private weak var valueField: NSTextField?
 
-    init(label labelText: String, dotColor: NSColor? = nil, valueView: NSView, valueField: NSTextField? = nil) {
+    init(label labelText: String, dotColor: NSColor?, valueField: NSTextField, numeric: Bool) {
         self.valueField = valueField
         super.init(frame: .zero)
         wantsLayer = true
@@ -915,11 +903,16 @@ private final class RecordInsetRow: NSView {
             dot.sized(6, 6)
             leading.append(dot)
         }
-        let title = UI.label(labelText, 12.5, .regular, WorkspaceStyle.subtext)
-        title.setContentCompressionResistancePriority(.required, for: .horizontal)
+        // Keep the value and its unit together. Longer localized labels can wrap.
+        let title = UI.label(labelText, 12.5, .regular, WorkspaceStyle.subtext, wrap: numeric)
+        if numeric {
+            valueField.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        } else {
+            title.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
         leading.append(title)
         let leftGroup = UI.row(leading, gap: 8)
-        let row = UI.row([leftGroup, UI.gap(), valueView], gap: 12)
+        let row = UI.row([leftGroup, UI.gap(), valueField], gap: numeric ? 6 : 12)
         row.edgeInsets = .init(top: 10, left: 12, bottom: 10, right: 12)
         row.pin(to: self)
     }
@@ -1022,7 +1015,9 @@ struct ParsedCostBasis: Sendable, Equatable {
         let prefix = String(trimmed[..<speedRange.lowerBound])
         let speedString = String(trimmed[speedRange.upperBound..<contextRange.lowerBound])
             .trimmingCharacters(in: .whitespaces)
-        let speedFactor = Double(speedString) ?? 1.0
+        guard let speedFactor = Double(speedString), speedFactor.isFinite else {
+            return ParsedCostBasis(kind: .note(trimmed))
+        }
 
         let suffix = String(trimmed[contextRange.upperBound...])
         let longContext: Bool
@@ -1131,10 +1126,8 @@ struct ParsedCostBasis: Sendable, Equatable {
             tags.append(period)
         }
 
-        if abs(speedFactor - 1.0) > 0.001 {
-            let factorText = speedFactor.truncatingRemainder(dividingBy: 1) == 0
-                ? String(Int(speedFactor))
-                : String(format: "%.1f", speedFactor)
+        if speedFactor != 1 {
+            let factorText = speedFactor.formatted(.number.grouping(.never).precision(.significantDigits(1...10)).locale(Localization.locale))
             tags.append(LF("record.basis_speed", factorText))
         }
         if longContext {
@@ -1158,61 +1151,11 @@ struct ParsedCostBasis: Sendable, Equatable {
     }
 }
 
-private struct ParsedPriceSnapshot: Sendable {
-    let createdAt: String?
-    let entryCount: Int
-    let matchedModel: String?
-    let inputPerMillion: Double?
-    let outputPerMillion: Double?
-    let cacheReadPerMillion: Double?
-    let cacheWritePerMillion: Double?
-    let assumption: String?
-    let rawJSON: String
-
-    static func parse(_ value: JSONValue, rawJSON: String, provider: String, model: String) -> ParsedPriceSnapshot {
-        let createdAt = value["createdAt"].string ?? value["created_at"].string
-        let entries = value["entries"].array ?? []
-        let targetModel = model.lowercased()
-        let targetProvider = provider.lowercased()
-        let exact = entries.first {
-            ($0["model"].string?.lowercased() == targetModel || $0["matchedKey"].string?.lowercased() == targetModel)
-                && ($0["provider"].string?.lowercased() == targetProvider)
-        }
-        let fallback = exact ?? entries.first {
-            $0["model"].string?.lowercased() == targetModel || $0["matchedKey"].string?.lowercased() == targetModel
-        }
-        func perMillion(_ rates: JSONValue, _ keys: [String]) -> Double? {
-            for key in keys {
-                if let v = rates[key].double { return v * 1_000_000 }
-            }
-            return nil
-        }
-        if let entry = fallback {
-            let rates = entry["rates"]
-            return ParsedPriceSnapshot(
-                createdAt: createdAt,
-                entryCount: entries.count,
-                matchedModel: entry["model"].string ?? entry["matchedKey"].string,
-                inputPerMillion: perMillion(rates, ["input_cost_per_token", "inputCostPerToken"]),
-                outputPerMillion: perMillion(rates, ["output_cost_per_token", "outputCostPerToken"]),
-                cacheReadPerMillion: perMillion(rates, ["cache_read_input_token_cost", "cacheReadInputTokenCost"]),
-                cacheWritePerMillion: perMillion(rates, ["cache_creation_input_token_cost", "cacheCreationInputTokenCost"]),
-                assumption: entry["assumption"].string,
-                rawJSON: rawJSON
-            )
-        }
-        return ParsedPriceSnapshot(
-            createdAt: createdAt, entryCount: entries.count, matchedModel: nil,
-            inputPerMillion: nil, outputPerMillion: nil, cacheReadPerMillion: nil, cacheWritePerMillion: nil,
-            assumption: nil, rawJSON: rawJSON
-        )
-    }
-}
-
 private final class RecordInspector: NativeCard {
-    private var snapshot: Task<Void, Never>?
-    private var cachedSnapshot: ParsedPriceSnapshot?
-    private var snapshotError: String?
+    private var pricingTask: Task<Void, Never>?
+    private var copyTask: Task<Void, Never>?
+    private var pricing: RecordPricing?
+    private var pricingError: String?
     private let pricingContainer = UI.column([], gap: 2)
     private let store: UsageStore
     private var detail: UsageDetail
@@ -1239,23 +1182,19 @@ private final class RecordInspector: NativeCard {
         wrapper.pin(to: self, inset: sheet ? 22 : 16)
         updateHeader()
         updateBody()
-        if detail.priceSnapshotId != nil { loadSnapshot() }
+        loadPricing()
     }
 
     func update(_ next: UsageDetail) {
         guard detail != next else { return }
-        let headerChanged = detail.model != next.model || detail.inferenceSpeed != next.inferenceSpeed
-            || detail.date != next.date || detail.client != next.client || detail.provider != next.provider
-        let snapshotChanged = detail.priceSnapshotId != next.priceSnapshotId
-        if snapshotChanged {
-            cancelSnapshot()
-            cachedSnapshot = nil
-            snapshotError = nil
-        }
+        // The same catalog can yield different rates as usage, time or speed changes.
+        cancelRequests()
+        pricing = nil
+        pricingError = nil
         detail = next
-        if headerChanged { updateHeader() }
+        updateHeader()
         updateBody()
-        if snapshotChanged, detail.priceSnapshotId != nil { loadSnapshot() }
+        loadPricing()
     }
 
     private func updateHeader() {
@@ -1264,7 +1203,7 @@ private final class RecordInspector: NativeCard {
         titleRow.addArrangedSubview(BrandIcon(name: detail.model, kind: .model, size: 22))
         titleRow.addArrangedSubview(RecordModelTitle(detail.model))
         if let mode = detail.inferenceSpeed, mode.isFast {
-            let fast = RecordFastMark()
+            let fast = FastMark("Tokenory.record.fast")
             fast.toolTip = mode.fastHelp
             titleRow.addArrangedSubview(fast.sized(14, 14))
         }
@@ -1300,7 +1239,7 @@ private final class RecordInspector: NativeCard {
         }
         field.isSelectable = true
         field.preferredMaxLayoutWidth = sheet ? 350 : 150
-        let row = RecordInsetRow(label: L(nameKey), dotColor: dotColor, valueView: field, valueField: field)
+        let row = RecordInsetRow(label: L(nameKey), dotColor: dotColor, valueField: field, numeric: numeric)
         if let tooltip { row.toolTip = tooltip }
         return row
     }
@@ -1392,67 +1331,55 @@ private final class RecordInspector: NativeCard {
         }
 
         if detail.priceSnapshotId != nil {
-            if let parsed = cachedSnapshot {
-                if let created = parsed.createdAt {
-                    let displayTime = MenuRelativeTime.parseRFC3339(created).map { TurnFormat.timestamp($0) } ?? created
-                    rows.append(makeRow("record.snapshot_time", displayTime))
-                }
-                if let matched = parsed.matchedModel {
-                    rows.append(makeRow("record.snapshot_matched_model", matched))
+            if let pricing {
+                let captured = MenuRelativeTime.parseRFC3339(pricing.createdAt).map { TurnFormat.timestamp($0) }
+                rows.append(makeRow("record.snapshot_time", captured ?? pricing.createdAt))
+                if let rates = pricing.rates {
+                    rows.append(makeRow("record.snapshot_matched_model", rates.matchedModel))
                     func rateRow(_ key: String, _ value: Double?, _ color: NSColor) {
                         guard let value else { return }
                         let formatted = value.formatted(.number.precision(.fractionLength(2...4)).locale(Locale(identifier: "en_US")))
                         rows.append(makeRow(key, LF("record.rate_per_million", formatted), dotColor: color, numeric: true))
                     }
-                    rateRow("token.input", parsed.inputPerMillion, WorkspaceStyle.localUsage)
-                    rateRow("token.output", parsed.outputPerMillion, WorkspaceStyle.outputTokens)
-                    rateRow("token.cache_read", parsed.cacheReadPerMillion, WorkspaceStyle.cacheRead)
-                    rateRow("token.cache_write", parsed.cacheWritePerMillion, WorkspaceStyle.cacheWrite)
-                } else {
+                    rateRow("token.input", rates.input, WorkspaceStyle.localUsage)
+                    let outputKey = detail.tokens.reasoning > 0 ? "record.output_reasoning" : "token.output"
+                    rateRow(outputKey, rates.output, WorkspaceStyle.outputTokens)
+                    rateRow("token.cache_read", rates.cacheRead, WorkspaceStyle.cacheRead)
+                    rateRow("token.cache_write", rates.cacheWrite, WorkspaceStyle.cacheWrite)
+                } else if detail.estimatedCostUsd != nil {
                     let note = UI.label(L("record.snapshot_no_match"), 12, .regular, WorkspaceStyle.subtext, wrap: true)
                     note.preferredMaxLayoutWidth = sheet ? 490 : 230
                     let wrap = UI.row([note])
                     wrap.edgeInsets = .init(top: 8, left: 12, bottom: 8, right: 12)
                     rows.append(wrap)
                 }
-                let snapshotNote = parsed.assumption?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let footnote = (snapshotNote?.isEmpty == false ? snapshotNote : nil) ?? basisAssumption
-                if let footnote {
-                    let label = UI.label(footnote, 11, .regular, WorkspaceStyle.subtext.withAlphaComponent(0.78), wrap: true)
-                    label.isSelectable = true
-                    label.preferredMaxLayoutWidth = sheet ? 490 : 230
-                    let noteWrap = UI.row([label])
-                    noteWrap.edgeInsets = .init(top: 6, left: 12, bottom: 4, right: 12)
-                    rows.append(noteWrap)
-                }
+                if let basisAssumption { rows.append(pricingNote(basisAssumption)) }
                 let copyButton = ActionButton(L("record.snapshot_copy_json"), action: {})
                 copyButton.isBordered = false
                 copyButton.font = .systemFont(ofSize: 11, weight: .medium)
                 copyButton.contentTintColor = WorkspaceStyle.selection
                 copyButton.hoverCornerRadius = 6
                 copyButton.setAccessibilityIdentifier("record-copy-snapshot-json")
-                copyButton.invoke = { [weak copyButton] in
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(parsed.rawJSON, forType: .string)
-                    copyButton?.title = L("record.snapshot_copied")
-                    Task { @MainActor [weak copyButton] in
-                        try? await Task.sleep(for: .seconds(1.8))
-                        copyButton?.title = L("record.snapshot_copy_json")
-                    }
+                copyButton.invoke = { [weak self, weak copyButton] in
+                    guard let copyButton else { return }
+                    self?.copySnapshot(using: copyButton)
                 }
                 let footerRow = UI.row([
-                    UI.label("\(L("record.snapshot_entries")) \(parsed.entryCount.formatted(.number.locale(Localization.locale)))",
+                    UI.label("\(L("record.snapshot_entries")) \(pricing.entryCount.formatted(.number.locale(Localization.locale)))",
                              11, .regular, WorkspaceStyle.subtext.withAlphaComponent(0.7)),
                     UI.gap(),
                     copyButton,
                 ])
                 footerRow.edgeInsets = .init(top: 6, left: 12, bottom: 6, right: 8)
                 rows.append(footerRow)
-            } else if let err = snapshotError {
+            } else if let err = pricingError {
                 let label = UI.label(L("record.snapshot_failed") + "\n" + err, 12, .regular, WorkspaceStyle.warning, wrap: true)
                 label.isSelectable = true
                 label.preferredMaxLayoutWidth = sheet ? 490 : 230
-                let wrap = UI.row([label])
+                let retry = ActionButton(L("action.retry")) { [weak self] in
+                    self?.loadPricing()
+                }
+                let wrap = UI.row([label, UI.gap(), retry])
                 wrap.edgeInsets = .init(top: 8, left: 12, bottom: 8, right: 12)
                 rows.append(wrap)
             } else {
@@ -1463,12 +1390,7 @@ private final class RecordInspector: NativeCard {
                 rows.append(loadingRow)
             }
         } else if let basisAssumption {
-            let label = UI.label(basisAssumption, 11, .regular, WorkspaceStyle.subtext.withAlphaComponent(0.78), wrap: true)
-            label.isSelectable = true
-            label.preferredMaxLayoutWidth = sheet ? 490 : 230
-            let noteWrap = UI.row([label])
-            noteWrap.edgeInsets = .init(top: 6, left: 12, bottom: 4, right: 12)
-            rows.append(noteWrap)
+            rows.append(pricingNote(basisAssumption))
         }
 
         for (index, row) in rows.enumerated() {
@@ -1485,43 +1407,81 @@ private final class RecordInspector: NativeCard {
         }
     }
 
-    private func loadSnapshot() {
-        guard let id = detail.priceSnapshotId, cachedSnapshot == nil, snapshot == nil else { return }
-        snapshotError = nil
-        renderPricingSection()
-        let provider = detail.provider
-        let model = detail.model
-        snapshot = Task { [weak self, store] in
+    private func pricingNote(_ text: String) -> NSView {
+        let label = UI.label(text, 11, .regular, WorkspaceStyle.subtext.withAlphaComponent(0.78), wrap: true)
+        label.isSelectable = true
+        label.preferredMaxLayoutWidth = sheet ? 490 : 230
+        let wrap = UI.row([label])
+        wrap.edgeInsets = .init(top: 6, left: 12, bottom: 4, right: 12)
+        return wrap
+    }
+
+    private func loadPricing() {
+        guard detail.priceSnapshotId != nil, pricing == nil, pricingTask == nil else { return }
+        if pricingError != nil {
+            pricingError = nil
+            renderPricingSection()
+        }
+        pricingTask = Task { [weak self, engine = store.engine, detail] in
             do {
-                let value = try await store.perform("priceSnapshot", payload: .object(["id": .string(id)]))
-                let raw = try await Self.format(value)
-                let parsed = ParsedPriceSnapshot.parse(value, rawJSON: raw, provider: provider, model: model)
-                guard let self, !Task.isCancelled, self.detail.priceSnapshotId == id else { return }
-                snapshot = nil
-                cachedSnapshot = parsed
+                let result = try await engine.recordPricing(for: detail)
+                guard let self, !Task.isCancelled, self.detail == detail else { return }
+                pricingTask = nil
+                pricing = result
                 renderPricingSection()
             } catch {
-                guard let self, !Task.isCancelled, self.detail.priceSnapshotId == id else { return }
-                snapshot = nil
-                snapshotError = error.localizedDescription
+                guard let self, !Task.isCancelled, self.detail == detail else { return }
+                pricingTask = nil
+                pricingError = error.localizedDescription
                 renderPricingSection()
             }
         }
     }
 
-    private func cancelSnapshot() {
-        snapshot?.cancel()
-        snapshot = nil
+    private func copySnapshot(using button: ActionButton) {
+        guard let id = detail.priceSnapshotId else { return }
+        copyTask?.cancel()
+        button.isEnabled = false
+        button.toolTip = nil
+        button.title = L("usage.loading")
+        copyTask = Task { [weak self, weak button, engine = store.engine] in
+            do {
+                try Task.checkCancellation()
+                let value = try await engine.request("priceSnapshot", payload: .object(["id": .string(id)]))
+                let raw = try await Self.format(value)
+                guard !Task.isCancelled, self?.detail.priceSnapshotId == id, let button else { return }
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                let copied = pasteboard.setString(raw, forType: .string)
+                button.title = L(copied ? "record.snapshot_copied" : "record.snapshot_retry_copy")
+                button.isEnabled = true
+                guard copied else { return }
+                try await Task.sleep(for: .seconds(1.8))
+                button.title = L("record.snapshot_copy_json")
+            } catch {
+                guard !Task.isCancelled else { return }
+                button?.isEnabled = true
+                button?.title = L("record.snapshot_retry_copy")
+                button?.toolTip = error.localizedDescription
+            }
+        }
+    }
+
+    func cancelRequests() {
+        pricingTask?.cancel()
+        pricingTask = nil
+        copyTask?.cancel()
+        copyTask = nil
     }
 
     override func viewWillMove(toWindow window: NSWindow?) {
-        if window == nil { cancelSnapshot() }
+        if window == nil { cancelRequests() }
         super.viewWillMove(toWindow: window)
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil, detail.priceSnapshotId != nil, cachedSnapshot == nil { loadSnapshot() }
+        if window != nil { loadPricing() }
     }
 
     @concurrent private static func format(_ value: JSONValue) async throws -> String {

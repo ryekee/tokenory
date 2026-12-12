@@ -1,5 +1,5 @@
 // [INPUT]: Ledger values, device breakdowns and range selections.
-// [OUTPUT]: Shared formatting, native device readouts and partitioned ranking bars.
+// [OUTPUT]: Compact estimate prefixes, native device readouts and partitioned ranking bars.
 // [POS]: AppKit presentation helpers shared by dashboard and status item.
 import AppKit
 
@@ -56,7 +56,7 @@ struct OverviewDeviceRow: Identifiable {
         guard let summary, summary.tokens != 0 || summary.knownEstimatedCostUsd != nil || summary.unpricedTokens > 0 else {
             return usd(0)
         }
-        return (summary.unpricedTokens > 0 && summary.knownEstimatedCostUsd != nil ? "≈ " : "")
+        return (summary.unpricedTokens > 0 && summary.knownEstimatedCostUsd != nil ? "≈" : "")
             + usd(summary.knownEstimatedCostUsd)
     }
 }

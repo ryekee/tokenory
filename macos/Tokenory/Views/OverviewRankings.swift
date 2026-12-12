@@ -1,5 +1,5 @@
 // [INPUT]: Selected tool/model totals and attributed local/remote subagent metrics.
-// [OUTPUT]: Rankings and nested conversation detail with clipped disclosure and per-device and Fast segments.
+// [OUTPUT]: Rankings and nested conversation detail with clipped disclosure and per-device segments and a Fast bolt legend.
 // [POS]: A row change resizes its own section, without reloading the overview.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -447,7 +447,7 @@ private struct RankingColumn {
                 return a == b ? $0.key < $1.key : a > b
             }) {
                 let partial = metric == .cost && model.summary.costStatus == "partial"
-                let text = metric == .tokens ? compactTokens(model.summary.tokens) : (partial ? "≈ " : "") + usd(metric.amount(in: model.summary))
+                let text = metric == .tokens ? compactTokens(model.summary.tokens) : (partial ? "≈" : "") + usd(metric.amount(in: model.summary))
                 box.place(BrandIcon(name: model.key, kind: .model, size: 14), x + 18, top + 1, 14, 14)
                 box.label(model.key, x + 38, top, width - 46 - OVText.width(text, 11))
                 box.label(text, x, top, width, align: .right)
@@ -551,13 +551,21 @@ final class OVRankings: OVDisclosureSection {
             self?.populate()
         }
         box.place(segment, 18, 18, segment.frame.width, segment.frame.height)
-        var entries: [(String, NSColor, CGFloat)] = []
-        if multi {
-            entries = [(L("cloud.overview.local"), WorkspaceStyle.localUsage, 8),
-                       (L("cloud.overview.others"), WorkspaceStyle.otherDevices, 8)]
+        var trailing = box.bounds.width - 18
+        if state.metric.fastAmount(in: report.summary) > 0 {
+            let name = L("fast.title")
+            let width = OVText.width(name, 11)
+            box.label(name, trailing - width, 19, width)
+            let bolt = FastMark("Tokenory.ranking.fast")
+            bolt.setAccessibilityElement(false)
+            box.place(bolt, trailing - width - 15, 21, 12, 12)
+            trailing -= width + 28
         }
-        if state.metric.fastAmount(in: report.summary) > 0 { entries.append((L("fast.title"), WorkspaceStyle.fastUsage, 3)) }
-        box.legend(entries, trailing: box.bounds.width - 18, y: 19)
+        if multi {
+            box.legend([(L("cloud.overview.local"), WorkspaceStyle.localUsage, 8),
+                        (L("cloud.overview.others"), WorkspaceStyle.otherDevices, 8)],
+                       trailing: trailing, y: 19)
+        }
         box.separator(at: 58)
         let tools = RankingColumn(groups: report.clients, remoteGroups: Dictionary(grouping: remote.values.flatMap(\.clients), by: \.key),
                                   kind: .tool, metric: state.metric, childModels: report.clientModels ?? [:], toolReport: report)

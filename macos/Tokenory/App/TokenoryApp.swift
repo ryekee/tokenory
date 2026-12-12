@@ -1,5 +1,5 @@
 // [INPUT]: AppKit window controllers and native window lifecycle events.
-// [OUTPUT]: Present the retained dashboard and the resizable Settings scene.
+// [OUTPUT]: Present the retained dashboard and Settings window with native unified title bars.
 import AppKit
 import Combine
 
@@ -189,6 +189,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 title: L("settings.window"), identifier: "settings", size: .init(width: 880, height: 610),
                 minimum: .init(width: 780, height: 520))
             let size = window.frame.size
+            // The unified toolbar gives the system window buttons the same inset as the dashboard.
+            let toolbar = NSToolbar(identifier: "Tokenory.settings")
+            toolbar.displayMode = .iconOnly
+            toolbar.allowsUserCustomization = false
+            window.toolbar = toolbar
             window.contentViewController = SettingsView(store: .shared)
             window.setFrame(.init(origin: window.frame.origin, size: size), display: false)
             preferences = window

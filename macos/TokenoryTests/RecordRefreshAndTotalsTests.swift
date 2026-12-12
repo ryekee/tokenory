@@ -1,5 +1,5 @@
-// [INPUT]: Synthetic records and a worker that can pause a price snapshot request.
-// [OUTPUT]: Checks same-record refresh, stale snapshot handling and exact totals in narrow windows.
+// [INPUT]: Synthetic records and a worker that can pause a per-record quote.
+// [OUTPUT]: Checks same-record refresh, stale rates, on-demand JSON requests and exact totals in narrow windows.
 // [POS]: Native presentation regressions for the Records workspace.
 import AppKit
 import XCTest
@@ -10,7 +10,7 @@ final class RecordRefreshAndTotalsTests: XCTestCase {
     private func record(cost: Double, basis: String, snapshot: String?) -> UsageDetail {
         UsageDetail(source: "fixture", batchId: "batch", key: "record", client: "codex", provider: "openai",
                     model: "gpt-5-codex", date: "2026-01-02", timezone: nil, sessionId: nil, timestampMs: nil,
-                    tokens: .init(input: 20, output: 80, cacheRead: 0, cacheWrite: 0, reasoning: 0), requests: 1,
+                    tokens: .init(input: 20, output: 70, cacheRead: 0, cacheWrite: 0, reasoning: 10), requests: 1,
                     sourceCostUsd: nil, estimatedCostUsd: cost, costBasis: basis, priceSnapshotId: snapshot,
                     metadata: .null)
     }
@@ -45,14 +45,22 @@ final class RecordRefreshAndTotalsTests: XCTestCase {
         root = pathlib.Path(sys.argv[2])
         for line in sys.stdin:
             request = json.loads(line)
-            snapshot = request["payload"]["id"]
+            operation = request["operation"]
+            payload = request["payload"]
+            snapshot = payload.get("priceSnapshotId", payload.get("id"))
             with (root / "requests").open("a") as log:
-                print(snapshot, file=log)
+                print(operation, snapshot, file=log)
+            if operation == "priceSnapshot":
+                error = {"code": "fixture", "message": "Copy failed"}
+                print(json.dumps(dict(version=1, id=request["id"], error=error)), flush=True)
+                continue
             if snapshot == "old":
                 (root / "waiting").touch()
                 while not (root / "release").exists():
                     time.sleep(.01)
-            print(json.dumps(dict(version=1, id=request["id"], result={"snapshot": snapshot})), flush=True)
+            rates = dict(matchedModel=snapshot, input=32 if payload["estimatedCostUsd"] == 4.25 else 16, output=123.4567)
+            result = dict(createdAt="2026-11-18T12:00:00Z", entryCount=57, rates=rates)
+            print(json.dumps(dict(version=1, id=request["id"], result=result)), flush=True)
         """#.write(to: helper, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
         let engine = EngineClient(helper: helper, directory: root)
@@ -62,9 +70,18 @@ final class RecordRefreshAndTotalsTests: XCTestCase {
             try? Data().write(to: root.appending(path: "release"))
             Task { await engine.stop() }
         }
+        let defaults = UserDefaults.standard
+        let previous = defaults.string(forKey: "appLanguage")
+        defaults.set("en", forKey: "appLanguage")
+        defer { defaults.set(previous, forKey: "appLanguage") }
         let original = record(cost: 1.68, basis: "Original rate", snapshot: "old")
         let workspace = RecordWorkspace(store: store, report: report(original, revision: 1), openDatePicker: {})
-        workspace.frame = .init(x: 0, y: 0, width: 1000, height: 520)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 936, height: 520),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = workspace
+        workspace.layoutSubtreeIfNeeded()
         workspace.select(original)
         let inspector = try XCTUnwrap(workspace.subviews.last)
         let waiting = try await waitFor {
@@ -81,16 +98,35 @@ final class RecordRefreshAndTotalsTests: XCTestCase {
         XCTAssertTrue(fields.contains { $0.stringValue == "Updated rate" && !$0.isHidden })
 
         try Data().write(to: root.appending(path: "release"))
-        let loaded = try await waitFor {
-            descendants(inspector).compactMap { $0 as? ActionButton }.contains { $0.accessibilityIdentifier() == "record-copy-snapshot-json" }
+        func shows(_ text: String) -> Bool {
+            descendants(inspector).compactMap { $0 as? NSTextField }.contains { $0.stringValue == text }
         }
+        let loaded = try await waitFor { shows("new") && shows(LF("record.rate_per_million", "32.00")) }
         XCTAssertTrue(loaded)
+        XCTAssertFalse(shows("old"))
 
         workspace.update(report: report(replacement, revision: 3), active: true)
-        XCTAssertTrue(descendants(inspector).compactMap { $0 as? ActionButton }.contains { $0.accessibilityIdentifier() == "record-copy-snapshot-json" })
+        XCTAssertTrue(shows("new"))
+        let changed = record(cost: 2.125, basis: "Standard speed", snapshot: "new")
+        workspace.update(report: report(changed, revision: 4), active: true)
+        XCTAssertFalse(shows(LF("record.rate_per_million", "32.00")))
+        let refreshed = try await waitFor { shows(LF("record.rate_per_million", "16.00")) }
+        XCTAssertTrue(refreshed)
+        workspace.layoutSubtreeIfNeeded()
+        let rate = try XCTUnwrap(descendants(inspector).compactMap { $0 as? NSTextField }.first {
+            $0.stringValue == LF("record.rate_per_million", "123.4567")
+        })
+        XCTAssertGreaterThanOrEqual(rate.bounds.width, rate.intrinsicContentSize.width)
+        let copy = try XCTUnwrap(descendants(inspector).compactMap { $0 as? ActionButton }.first {
+            $0.accessibilityIdentifier() == "record-copy-snapshot-json"
+        })
+        copy.invoke()
+        let canRetry = try await waitFor { copy.isEnabled && copy.title == L("record.snapshot_retry_copy") }
+        XCTAssertTrue(canRetry)
         await engine.stop()
         let requests = try String(contentsOf: root.appending(path: "requests"), encoding: .utf8)
-        XCTAssertEqual(requests.split(separator: "\n"), ["old", "new"])
+        XCTAssertEqual(requests.split(separator: "\n"),
+                       ["recordPricing old", "recordPricing new", "recordPricing new", "priceSnapshot new"])
     }
 
     func testNarrowTableFitsPreciseTokenAndCostTotals() throws {
@@ -152,5 +188,7 @@ final class RecordRefreshAndTotalsTests: XCTestCase {
 
         let note = ParsedCostBasis.parse("no verified price for this provider/model")
         XCTAssertEqual(note.kind, .note("no verified price for this provider/model"))
+        let fractional = ParsedCostBasis.friendlyRule(period: "fixed rate", speedFactor: 1.25, longContext: false, aggregate: false)
+        XCTAssertTrue(fractional.contains(LF("record.basis_speed", "1.25")))
     }
 }

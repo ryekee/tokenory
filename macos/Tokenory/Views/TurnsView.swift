@@ -1,5 +1,5 @@
 // [INPUT]: Whole-range turn presentation, active query, bucket, ordering and selected ID.
-// [OUTPUT]: Speed summary, timeline, six-row list and turn details sized to their content.
+// [OUTPUT]: Compact speed estimates, timeline, compact search and sort control, and turn titles with a trailing Fast symbol.
 // [POS]: The page owns cancellation and selection. Filtering and sorting stay in TurnListOrdering.
 import AppKit
 
@@ -71,38 +71,70 @@ final class AgentCoveragePopover: OVBox {
     }
 }
 
-private final class TurnPickerButton: ActionButton {
+final class TurnPickerButton: ActionButton {
     private let label = UI.label("", 12, .regular, .labelColor)
     private let chevron = NSImageView(image: NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)!)
 
     init(action: @escaping () -> Void) {
         super.init("", action: action)
-        label.alignment = .center
         label.lineBreakMode = .byTruncatingTail
         label.setAccessibilityElement(false)
-        label.translatesAutoresizingMaskIntoConstraints = false
         chevron.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
         chevron.contentTintColor = .secondaryLabelColor
         chevron.setAccessibilityElement(false)
-        chevron.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
         addSubview(chevron)
-        NSLayoutConstraint.activate([
-            chevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            chevron.centerYAnchor.constraint(equalTo: centerYAnchor),
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            label.trailingAnchor.constraint(equalTo: chevron.leadingAnchor, constant: -6),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
+    }
+
+    private let inset: CGFloat = 10
+    private let gap: CGFloat = 6
+    private let arrowWidth: CGFloat = 10
+
+    private func captionWidth(_ text: String) -> CGFloat {
+        // NSTextField draws with 2 pt of padding on each side, like OVBox.label.
+        OVText.width(text, 12) + 4
+    }
+
+    // Keep the popover anchor steady as the user types.
+    var preferredWidth: CGFloat {
+        captionWidth(L("turns.search_sort")) + inset * 2 + gap + arrowWidth
+    }
+
+    override func layout() {
+        super.layout()
+        let height = label.intrinsicContentSize.height
+        let width = min(captionWidth(displayText), max(0, bounds.width - inset * 2 - gap - arrowWidth))
+        let x = round((bounds.width - width - gap - arrowWidth) / 2)
+        label.frame = .init(x: x, y: round(bounds.midY - height / 2), width: width, height: height)
+        chevron.frame = .init(x: label.frame.maxX + gap, y: bounds.midY - 6, width: arrowWidth, height: 12)
     }
 
     var displayText: String {
         get { label.stringValue }
         set {
             label.stringValue = newValue
+            needsLayout = true
             toolTip = newValue
             setAccessibilityValue(newValue)
         }
+    }
+}
+
+extension OVBox {
+    @discardableResult
+    func turnTitle(_ title: String, speed: InferenceSpeed?, in rect: CGRect,
+                   size: CGFloat, weight: NSFont.Weight) -> NSTextField {
+        let fast = speed?.isFast == true
+        let available = max(0, rect.width - (fast ? 16 : 0))
+        let width = fast ? min(available, OVText.width(title, size, weight: weight)) : available
+        let field = label(title, rect.minX, rect.minY, width, rect.height, size: size,
+                          weight: weight, color: WorkspaceStyle.text)
+        if fast {
+            let mark = FastMark("Tokenory.turn.fast")
+            mark.toolTip = speed?.fastHelp
+            place(mark, rect.minX + width + 4, rect.midY - 6, 12, 12)
+        }
+        return field
     }
 }
 
@@ -267,7 +299,7 @@ final class TurnsView: TopView {
         let metrics: [(String, String, String)] = [
             (
                 "turns.average_speed",
-                data.averageSpeed.map { (data.containsEstimates ? "≈ " : "") + TurnFormat.number($0) } ?? "—",
+                data.averageSpeed.map { (data.containsEstimates ? "≈" : "") + TurnFormat.number($0) } ?? "—",
                 data.averageSpeed == nil ? "" : "tok/s"
             ),
             (
@@ -405,7 +437,7 @@ final class TurnsView: TopView {
             for child in list.subviews where child !== picker { child.removeFromSuperview() }
             let name = LF("turns.count", sorted.count)
             list.place(DesktopSymbol(.turnList, size: 22), 0, 1, 22, 22)
-            let pickerWidth = min(182, max(146, width * 0.34))
+            let pickerWidth = min(picker.preferredWidth, width - 120)
             let titleWidth = width - pickerWidth - 38
             if let bucketStart, let t = data.speedTimeline, let b = t.bucket(at: bucketStart) {
                 list.label(
@@ -445,14 +477,14 @@ final class TurnsView: TopView {
                 row.corner = 10
                 let name = data.displayName(for: turn)
                 row.place(BrandIcon(name: turn.client, kind: .tool), rowBleed + 5, 10, 14, 14)
-                row.label(
-                    name + (turn.inferenceSpeed?.isFast == true ? " ⚡︎" : ""), rowBleed + 24, 9, widths[0] - 19, 16, size: 12,
-                    weight: .medium, color: WorkspaceStyle.text)
+                row.turnTitle(name, speed: turn.inferenceSpeed,
+                              in: .init(x: rowBleed + 24, y: 9, width: widths[0] - 19, height: 16),
+                              size: 12, weight: .medium)
                 let subtitle =
                     data.matchingSubtitle(for: turn, search: selection.search)
                     ?? TurnFormat.timestamp(turn.start, timeZone: store.systemTimeZone)
                 row.label(subtitle, rowBleed + 5, 28, widths[0], 14, size: 10)
-                let prefix = turn.durationEstimated ? "≈ " : ""
+                let prefix = turn.durationEstimated ? "≈" : ""
                 let strings = [
                     prefix + TurnFormat.clockDuration(turn.durationMs), turn.reasoningTokens.map { compactTokens($0) } ?? "—",
                     prefix + TurnFormat.number(turn.speed),
@@ -471,8 +503,12 @@ final class TurnsView: TopView {
                 button.isBordered = false
                 button.hoverCornerRadius = 10
                 button.isEnabled = ordering.rows(for: selection) != nil
-                if let inference = turn.inferenceSpeed, inference.isFast { button.toolTip = inference.fastHelp }
-                button.setAccessibilityLabel(([name, subtitle] + strings).joined(separator: ", "))
+                var spoken = [name]
+                if let inference = turn.inferenceSpeed, inference.isFast {
+                    button.toolTip = inference.fastHelp
+                    spoken.append(L("fast.title"))
+                }
+                button.setAccessibilityLabel((spoken + [subtitle] + strings).joined(separator: ", "))
                 row.place(button, 0, 0, rowWidth, 52)
             }
             if pages > 1 {
@@ -543,8 +579,9 @@ final class TurnsView: TopView {
     private func showDetail(_ t: AgentTurn, data: TurnPresentation) {
         let width = inspector.bounds.width
         inspector.place(DesktopSymbol(.turnDetail, size: 22), 0, 1, 22, 22)
-        let title = inspector.label(
-            data.displayName(for: t), 30, 0, width - 30, 24, size: 14, weight: .semibold, color: WorkspaceStyle.text)
+        let title = inspector.turnTitle(data.displayName(for: t), speed: t.inferenceSpeed,
+                                        in: .init(x: 30, y: 0, width: width - 30, height: 24),
+                                        size: 14, weight: .semibold)
         title.isSelectable = true
         let sideBySide = inspector.frame.minY == list.frame.minY
         let card = TurnDetailCard(turn: t, width: width, minHeight: sideBySide ? 416 : 0)
@@ -588,12 +625,12 @@ final class TurnDetailCard: OVBox {
         label("·", dotX, contextY, 8, 18, size: 12, color: WorkspaceStyle.subtext, align: .center)
         let modelIconX = dotX + 14
         place(BrandIcon(name: t.model, kind: .model), modelIconX, contextY + 2, 14, 14)
-        let model = [t.model, t.inferenceSpeed?.isFast == true ? L("fast.title") : nil, t.effort].compactMap { $0 }.joined(
+        let model = [t.model, t.effort].compactMap { $0 }.joined(
             separator: " · ")
         label(model, modelIconX + 20, contextY, max(20, width - inset - (modelIconX + 20)), 18, size: 12, color: WorkspaceStyle.subtext)
 
         // Hero duration with clear separation below the tool/model identity row
-        let prefix = t.durationEstimated ? "≈ " : ""
+        let prefix = t.durationEstimated ? "≈" : ""
         let durationText = (prefix + TurnFormat.duration(t.durationMs), "")
         let durationSize = fittingMetricSize([durationText], preferred: 30, width: w)
         let duration = metricValue(durationText, size: durationSize)

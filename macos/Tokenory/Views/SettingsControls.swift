@@ -1,5 +1,5 @@
 // [INPUT]: Native controls and the current workspace palette.
-// [OUTPUT]: Resizable settings cards, disclosures, value rows and cancellable native alerts.
+// [OUTPUT]: Settings cards, edge-aligned disclosure headers, value rows and cancellable native alerts.
 // [POS]: Shared presentation helpers for the five preference panes.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -302,7 +302,7 @@ enum Pref {
     }
 
     static func disclosure(_ title: String, label: NSView? = nil, open: Bool, chevron: Bool = true,
-                           change: @escaping () -> Void) -> PrefButton {
+                           change: @escaping () -> Void) -> NSView {
         let button = PrefButton("") { _ in change() }
         button.hover = true
         button.isBordered = false
@@ -310,11 +310,15 @@ enum Pref {
         button.setAccessibilityValue(L(open ? "state.expanded" : "state.collapsed"))
         var elements: [NSView] = [label ?? text(title, size: 12, weight: .semibold)]
         if chevron { elements += [space(), symbol(open ? "chevron.down" : "chevron.right", size: 10)] }
-        pin(row(elements), in: button, x: 10, y: chevron ? 6 : 10)
-        button.heightAnchor.constraint(greaterThanOrEqualToConstant: chevron ? 34 : 40).isActive = true
+        pin(row(elements), in: button, x: 10, y: chevron ? 4 : 10)
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: chevron ? 28 : 40).isActive = true
         button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         button.setContentHuggingPriority(.init(1), for: .horizontal)
-        return button
+        guard chevron else { return button }
+        // Extend the hover and hit area into the card padding, keeping the text on the card grid.
+        let header = NSView()
+        pin(button, in: header, x: -10)
+        return header
     }
 
     static func reveal(_ view: NSView) {

@@ -1,6 +1,6 @@
 // [INPUT]: 接收用量存储、更新服务及系统登录项状态。
-// [OUTPUT]: 可调宽的设置窗口侧栏底部显示待处理错误，切换分区时从首张卡片的顶边距开始显示。采集及来源共用读取，价格目录按分区加载。
-// [POS]: 设置窗口入口；价格目录交给 PriceCatalogView 展示。
+// [OUTPUT]: 设置侧栏显示待处理错误，切换分区时从首张卡片的顶边距开始显示。价格目录按分区加载，区分费率刷新失败和重估预览失败。
+// [POS]: 设置窗口按就绪的滚动区域宽度布局卡片，价格目录交给 PriceCatalogView 展示。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import Combine
@@ -274,12 +274,14 @@ final class PrefSession {
         priceFailure = nil
         Task {
             defer { pricingBusy = false }
+            var ratesUpdated = false
             do {
                 struct RefreshedPrice: Decodable { let id: String }
                 let snapshotId: String
                 var refreshError: Error?
                 do {
                     snapshotId = try await store.perform("refreshPrices").decode(RefreshedPrice.self).id
+                    ratesUpdated = true
                     await store.loadManagement(.prices, notifyOnFailure: false)
                 } catch {
                     guard let savedId = store.priceCatalog?.snapshotID else { throw error }
@@ -295,7 +297,10 @@ final class PrefSession {
                 } else {
                     priceNotice = L("price.refreshed")
                 }
-            } catch { priceFailure = (L("price.refresh_failed"), error.localizedDescription) }
+            } catch {
+                let title = ratesUpdated ? L("price.preview_failed") : L("price.refresh_failed")
+                priceFailure = (title, error.localizedDescription)
+            }
         }
     }
     func applyReprice(_ p: RepricePreview) {
@@ -359,20 +364,26 @@ private final class PrefScrollView: NSScrollView {
     func install(_ document: NSView) {
         document.translatesAutoresizingMaskIntoConstraints = false
         documentView = document
-        let width = document.widthAnchor.constraint(equalToConstant: contentView.bounds.width)
-        documentWidth = width
+        documentWidth = document.widthAnchor.constraint(equalToConstant: contentView.bounds.width)
         NSLayoutConstraint.activate([
             document.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            document.topAnchor.constraint(equalTo: contentView.topAnchor),
-            width
+            document.topAnchor.constraint(equalTo: contentView.topAnchor)
         ])
+        updateDocumentWidth()
     }
 
     override func tile() {
         super.tile()
-        if let documentWidth, documentWidth.constant != contentView.bounds.width {
+        updateDocumentWidth()
+    }
+
+    private func updateDocumentWidth() {
+        // The clip view starts at zero before the first tile. Cards already have required insets.
+        guard let documentWidth, contentView.bounds.width > 0 else { return }
+        if documentWidth.constant != contentView.bounds.width {
             documentWidth.constant = contentView.bounds.width
         }
+        if !documentWidth.isActive { documentWidth.isActive = true }
     }
 }
 

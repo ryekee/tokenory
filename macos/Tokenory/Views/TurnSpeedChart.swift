@@ -1,6 +1,6 @@
 // [INPUT]: Prepared timeline, selected turn and selected bucket.
-// [OUTPUT]: Native speed distribution plot with pointer, keyboard and VoiceOver inspection and pinning.
-// [POS]: AppKit owns the shared target actions and exposes accessible marks on demand.
+// [OUTPUT]: Native speed distribution plot and compact estimates with pointer, keyboard and VoiceOver inspection and pinning.
+// [POS]: AppKit exposes accessible chart marks. Fast titles share the turn list's icon and layout.
 import AppKit
 
 final class TurnSpeedChart: TopView {
@@ -90,7 +90,7 @@ final class TurnSpeedChart: TopView {
                 mark.setAccessibilityParent(self)
                 mark.setAccessibilityRole(.button)
                 mark.setAccessibilityElement(true)
-                let lines = readoutLines(for: target, accessible: true)
+                let lines = spokenLines(readoutLines(for: target), for: target)
                 mark.setAccessibilityLabel(lines.first)
                 mark.setAccessibilityValue(lines.dropFirst().joined(separator: ", "))
                 mark.screenFrame = { [weak self] in
@@ -323,12 +323,19 @@ final class TurnSpeedChart: TopView {
         return markFrame(target)
     }
 
-    private func readoutLines(for target: Target, accessible: Bool = false) -> [String] {
+    private func spokenLines(_ lines: [String], for target: Target) -> [String] {
+        guard !lines.isEmpty, case .turn(let turn) = target, turn.inferenceSpeed?.isFast == true else { return lines }
+        var spoken = lines
+        spoken[0] += " · " + L("fast.title")
+        return spoken
+    }
+
+    private func readoutLines(for target: Target) -> [String] {
         guard let timeline = data.speedTimeline else { return [] }
         switch target {
         case .bucket(let start, _):
             guard let b = timeline.bucket(at: start), let stats = b.distribution else { return [] }
-            let prefix = b.containsEstimates ? "≈ " : ""
+            let prefix = b.containsEstimates ? "≈" : ""
             return [
                 TurnFormat.speedBucket(b, granularity: timeline.granularity), LF("turns.count", b.turns.count),
                 LF(
@@ -337,12 +344,11 @@ final class TurnSpeedChart: TopView {
                 LF("turns.chart_typical", prefix + TurnFormat.number(stats.median)),
             ]
         case .turn(let t):
-            let fast = t.inferenceSpeed?.isFast == true ? (accessible ? " · " + L("fast.title") : " ⚡︎") : ""
             return [
-                clientName(t.client) + " · " + data.displayName(for: t) + fast,
+                clientName(t.client) + " · " + data.displayName(for: t),
                 TurnFormat.timestamp(t.start),
                 L("turns.speed") + "  "
-                    + LF("turns.speed_value", (t.durationEstimated ? "≈ " : "") + TurnFormat.number(t.speed)),
+                    + LF("turns.speed_value", (t.durationEstimated ? "≈" : "") + TurnFormat.number(t.speed)),
                 L("turns.ttft") + "  "
                     + (t.ttftMs.map { LF("turns.seconds_value", TurnFormat.number(Double($0) / 1000)) } ?? "—"),
                 L("token.reasoning") + "  " + (t.reasoningTokens?.formatted(.number.locale(Localization.locale)) ?? "—"),
@@ -354,9 +360,17 @@ final class TurnSpeedChart: TopView {
         let text = readoutLines(for: target)
         guard !text.isEmpty else { return }
         let content = UI.column([], gap: 5).sized(188)
-        for (i, line) in text.enumerated() { content.addWide(UI.label(line, 11, i == 0 ? .semibold : .regular)) }
+        for (i, line) in text.enumerated() {
+            if i == 0, case .turn(let turn) = target, turn.inferenceSpeed?.isFast == true {
+                let heading = OVBox(frame: .init(x: 0, y: 0, width: 188, height: 16))
+                heading.turnTitle(line, speed: turn.inferenceSpeed, in: heading.bounds, size: 11, weight: .semibold)
+                content.addWide(heading)
+            } else {
+                content.addWide(UI.label(line, 11, i == 0 ? .semibold : .regular))
+            }
+        }
         visibleTip = true
-        setAccessibilityValue(text.joined(separator: ", "))
+        setAccessibilityValue(spokenLines(text, for: target).joined(separator: ", "))
         tooltip.show(content, in: self, at: pointer, avoiding: markFrame(target))
     }
     override func keyDown(with event: NSEvent) {
