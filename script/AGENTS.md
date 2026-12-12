@@ -12,6 +12,8 @@ package_release.sh: 校验双语更新说明，核对 Developer ID 与 Productio
 sign_cloudkit_app.sh: 本地试用及发布共用，从内到外签名并严格验证签名和 CloudKit 权限。
 cloudkit_release_profile.py: 匹配 Hiko 的签名证书、正式 App ID 与 iCloud 容器，提取 XML 并核对签名权限。可用 TOKENORY_DEVELOPER_ID_PROFILE 指定描述文件；本地启动也可从保留的试用包及发布包匹配。
 publish_pricing.py: 校验并独立发布 updates/pricing.json。
+sync_pricing.py: 从 updates 当前版本生成标准与分档两份价格表。仅写入官网可核实且与 models.dev 原厂记录一致的变更。由 .github/workflows/pricing.yml 定时检查和发布，规则变化或缺证时报告异常。
+pricing_openai.py、pricing_google_anthropic.py、pricing_xai_meta.py: 解析五家原厂文本 API 价格、速度和按请求计价的上下文分档。测试位于 tests/test_*pricing*.py。
 publish_release.py: 核对草稿附件和公开下载地址，发布双语版本说明及三份 Sparkle 更新清单。
 release_notes.py: 校验更新说明 JSON，生成 GitHub Markdown 和 Sparkle 本地化说明。
 tests/: 发布脚本和 QA 应用清理范围的测试。
