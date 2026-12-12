@@ -1,0 +1,66 @@
+name: Sync official pricing
+
+on:
+  schedule:
+    - cron: '23 1,7,13,19 * * *'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish verified changes to the updates branch
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tokenory-official-pricing
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'ryekee/tokenory' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test provider parsers and publication safeguards
+        run: python3 -m unittest discover -s script/tests -p 'test_*pricing*.py'
+      - uses: actions/checkout@v7
+        with:
+          ref: updates
+          path: published
+      - name: Check official prices and compare to the first-party catalog
+        id: pricing
+        shell: bash
+        run: |
+          status=0
+          python3 script/sync_pricing.py published --write || status=$?
+          if [[ "$status" == 3 ]]; then
+            echo "review=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$status" != 0 ]]; then
+            exit "$status"
+          fi
+      - name: Publish verified changes together
+        if: github.event_name == 'schedule' || inputs.publish
+        working-directory: published
+        shell: bash
+        run: |
+          git add -- pricing.json
+          if [[ -f pricing-tiers.json ]]; then
+            git add -- pricing-tiers.json
+          fi
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'chore(pricing): sync verified official token rates'
+          git push origin HEAD:refs/heads/updates
+      - name: Flag exceptions without replacing unverified prices
+        if: steps.pricing.outputs.review == 'true'
+        run: |
+          echo '::error::One or more prices need review. See the Review lines in the provider check.'
+          exit 1
