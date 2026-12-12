@@ -1,5 +1,5 @@
 // [INPUT]: Insight charts and revision-scoped queries hosted in a native window.
-// [OUTPUT]: Verifies the insight reading position, fixed slots, chart focus and revision-scoped query behavior.
+// [OUTPUT]: Verifies cost card order, comparison captions, calendar slots, request bars, Fast legend, focus and queries.
 // [POS]: Protects the overview's compact insight chart against clipping and focus overlays.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -128,21 +128,117 @@ final class InsightMarkRenderingTests: XCTestCase {
         func height(wide: Bool, usage: OverviewQueryState<DesktopUsageInsights>?,
                     work: OverviewQueryState<AgentWorkReport>) -> CGFloat {
             let grid = DesktopInsightsView(wide: wide, insights: usage, work: work, deviceName: "Test Mac")
+            if usage != nil {
+                let ids = grid.subviews.compactMap { ($0 as? OVInsightTile)?.accessibilityIdentifier() }
+                XCTAssertEqual(Array(ids.prefix(3)), ["insight.streak", "insight.monthly_pace", "insight.next_month"])
+            }
             return grid.fittingSize.height
         }
 
         let oneRow = height(wide: true, usage: nil, work: .loading)
         let fourRows = height(wide: true, usage: .loading, work: .loading)
-        let fiveRows = height(wide: false, usage: .loading, work: .loading)
-        let rowStep = fiveRows - fourRows
-        XCTAssertGreaterThan(rowStep, 180)
+        let sixRows = height(wide: false, usage: .loading, work: .loading)
+        let rowStep = (sixRows - fourRows) / 2
+        XCTAssertEqual(rowStep, 212, accuracy: 1)
         XCTAssertEqual(fourRows - oneRow, 3 * rowStep, accuracy: 1)
+        XCTAssertEqual(DesktopInsightsView.height(wide: false, usage: true, work: false), sixRows - rowStep)
         for wide in [true, false] {
-            let expected = wide ? fourRows : fiveRows
+            let expected = wide ? fourRows : sixRows
             XCTAssertEqual(height(wide: wide, usage: .loading, work: .loaded(manyTools)), expected, accuracy: 1)
             XCTAssertEqual(height(wide: wide, usage: .loaded(insights), work: .loading), expected, accuracy: 1)
             XCTAssertEqual(height(wide: wide, usage: .loaded(insights), work: .loaded(manyTools)), expected, accuracy: 1)
             XCTAssertEqual(height(wide: wide, usage: .failed("Reload", retry: {}), work: .loading), expected, accuracy: 1)
+        }
+    }
+
+    func testDailyMarkFormatsOnlyForSustainedHoverOrVoiceOver() async throws {
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 220, height: 120),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let card = OVInsightSurface(frame: window.contentView!.bounds)
+        window.contentView = card
+        defer { card.leave(); window.close() }
+        var readings = [String]()
+        for (index, day) in ["2027-01-01", "2027-01-02"].enumerated() {
+            card.addDayMark(.init(x: 10 + CGFloat(index) * 25, y: 20, width: 20, height: 50),
+                            day: day, color: .systemBlue, projected: true) {
+                readings.append(day)
+                return "10 Tokens"
+            }
+        }
+        window.displayIfNeeded()
+        card.track(.init(x: 15, y: 25))
+        XCTAssertEqual(card.focused, "2027-01-01")
+        card.track(.init(x: 40, y: 25))
+        XCTAssertEqual(card.focused, "2027-01-02")
+        XCTAssertTrue(readings.isEmpty)
+        try await Task.sleep(for: .milliseconds(260))
+        XCTAssertEqual(readings, ["2027-01-02"])
+        card.leave()
+        XCTAssertNil(card.focused)
+        _ = card.accessibilityChildren()
+        XCTAssertEqual(readings.suffix(2), ["2027-01-01", "2027-01-02"])
+    }
+
+    func testNextMonthCardFillsThePlotAndReadsTheRealCalendarDates() throws {
+        var calendar = Localization.reportingCalendar
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Pacific/Kiritimati"))
+        let summary = UsageSummary(tokens: 200, tokenBreakdown: .init(input: 180, output: 20, cacheRead: 0, cacheWrite: 0, reasoning: 0),
+                                   knownEstimatedCostUsd: 1, unpricedTokens: 0, costStatus: "complete",
+                                   recordCount: 1, activeDays: 1, partialDays: 0, requests: 2)
+        let report = UsageReport(revision: 1, summary: summary, daily: [], clients: [], providers: [], models: [], details: [], hourly: nil)
+        for (month, count) in [("2024-01", 29), ("2024-12", 31)] {
+            let days = (10...17).map { UsageGroup(key: month + "-\($0)", summary: summary) }
+            let end = month + "-17"
+            let insights = DesktopUsageInsights(report: report, filter: .init(from: end, to: end), calendar: calendar,
+                                               history: days, hourlyTokens: [],
+                                               now: try XCTUnwrap(Localization.date(end, timeZone: calendar.timeZone)))
+            let grid = DesktopInsightsView(wide: false, insights: .loaded(insights), work: nil, deviceName: nil, width: 502)
+            let card = try XCTUnwrap(grid.subviews.first { $0.accessibilityIdentifier() == "insight.next_month" })
+            let title = try XCTUnwrap(card.accessibilityLabel())
+            XCTAssertTrue(title.contains(count == 29 ? "2024" : "2025"))
+            let group = try XCTUnwrap(card.accessibilityChildren()?.compactMap { $0 as? NSAccessibilityElement }.first {
+                $0.accessibilityLabel() == L("insight.forecast_tokens")
+            })
+            let marks = try XCTUnwrap(group.accessibilityChildren() as? [NSAccessibilityElement])
+            XCTAssertEqual(marks.count, count)
+            let last = count == 29 ? "2024-02-29" : "2025-01-31"
+            XCTAssertEqual(marks.last?.accessibilityLabel(), LF("insight.projected_cost_day", Localization.day(last)))
+            XCTAssertEqual(marks.last?.accessibilityValue() as? String, usd(1) + " · 200 Tokens")
+            let labels = card.subviews.compactMap { $0 as? NSTextField }.sorted { $0.frame.minY < $1.frame.minY }
+            XCTAssertEqual(labels.map(\.stringValue), [usd(Double(count)), compactTokens(Int64(count * 200)) + " Tokens"])
+            let amount = try XCTUnwrap(labels.first?.font)
+            let tokens = try XCTUnwrap(labels.last?.font)
+            XCTAssertGreaterThan(amount.pointSize, tokens.pointSize)
+        }
+    }
+
+    func testNextMonthComparesCostsBelowTokensAndExposesTheBaseline() throws {
+        var calendar = Localization.reportingCalendar
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Pacific/Kiritimati"))
+        func sample(_ cost: Double) -> UsageSummary {
+            UsageSummary(tokens: 200, tokenBreakdown: .init(input: 180, output: 20, cacheRead: 0, cacheWrite: 0, reasoning: 0),
+                         knownEstimatedCostUsd: cost, unpricedTokens: 0, costStatus: "complete",
+                         recordCount: 1, activeDays: 1, partialDays: 0, requests: 2)
+        }
+        let report = UsageReport(revision: 1, summary: sample(1), daily: [], clients: [], providers: [], models: [], details: [], hourly: nil)
+        let recent = (2...29).map { UsageGroup(key: String(format: "2026-12-%02d", $0), summary: sample(1)) }
+        let now = try XCTUnwrap(Localization.date("2026-12-30", timeZone: calendar.timeZone))
+        let month = try XCTUnwrap(Localization.date("2026-11-01", timeZone: calendar.timeZone))
+            .formatted(Date.FormatStyle(locale: Localization.locale, timeZone: calendar.timeZone).year().month(.abbreviated))
+        for (base, delta) in [(62.0, "↓ 50%"), (15.5, "↑ 100%"), (31, "0%"), (0, "")] {
+            let history = [UsageGroup(key: "2026-11-01", summary: sample(base))] + recent
+            let insights = DesktopUsageInsights(report: report, filter: .init(from: "2026-12-29", to: "2026-12-29"),
+                                               calendar: calendar, history: history, hourlyTokens: [], now: now)
+            let grid = DesktopInsightsView(wide: false, insights: .loaded(insights), work: nil, deviceName: nil, width: 480)
+            let card = try XCTUnwrap(grid.subviews.first { $0.accessibilityIdentifier() == "insight.next_month" })
+            let labels = card.subviews.compactMap { $0 as? NSTextField }.sorted { $0.frame.minY < $1.frame.minY }
+            let amount = LF("insight.forecast_month_cost", month, usd(base))
+            let line = base == 0 ? amount : LF("insight.forecast_month_change", delta, month)
+            XCTAssertEqual(labels.map(\.stringValue), [usd(31), compactTokens(6_200) + " Tokens", line])
+            if base > 0 { XCTAssertTrue(try XCTUnwrap(card.accessibilityHelp()).contains(amount)) }
+            let caption = try XCTUnwrap(labels.last)
+            XCTAssertLessThanOrEqual(caption.attributedStringValue.size().width, caption.frame.width)
         }
     }
 
@@ -162,10 +258,51 @@ final class InsightMarkRenderingTests: XCTestCase {
                               ("insight.daily_cost", usd(1)), ("insight.daily_request_average", "50 Tokens")] {
             let group = try XCTUnwrap(groups.first { $0.accessibilityLabel() == L(name) }, name)
             let marks = try XCTUnwrap(group.accessibilityChildren() as? [NSAccessibilityElement])
-            XCTAssertEqual(marks.count, days.count)
+            XCTAssertEqual(marks.count, name == "insight.daily_cost" ? 30 : days.count)
             XCTAssertEqual(marks.first?.accessibilityLabel(), Localization.day(days[0].key))
             XCTAssertEqual(marks.first?.accessibilityValue() as? String, value)
+            if name == "insight.daily_cost" {
+                XCTAssertEqual(marks[2].accessibilityLabel(), LF("insight.projected_cost_day", Localization.day("2025-01-03")))
+                XCTAssertEqual(marks[2].accessibilityValue() as? String, usd(0.5))
+            }
         }
+    }
+
+    func testHourlyRequestReadingsAndFastLegendUseTheSelectedReport() throws {
+        var calendar = Localization.reportingCalendar
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+        let summary = UsageSummary(tokens: 100, tokenBreakdown: .init(input: 80, output: 20, cacheRead: 0, cacheWrite: 0, reasoning: 0),
+                                   knownEstimatedCostUsd: 1, unpricedTokens: 0, costStatus: "complete",
+                                   recordCount: 1, activeDays: 1, partialDays: 0, requests: 2, fastTokens: 20)
+        let day = "2025-01-02"
+        let hours = HourlyUsage(buckets: [.init(key: day + "T09:00:00+08:00", summary: summary)], unallocated: summary)
+        let report = UsageReport(revision: 1, summary: summary, daily: [], clients: [], providers: [], models: [],
+                                 details: [], hourly: hours)
+        let insights = DesktopUsageInsights(report: report, filter: .init(from: day, to: day), calendar: calendar,
+                                           history: [.init(key: day, summary: summary)], hourlyTokens: [])
+        let grid = DesktopInsightsView(wide: false, insights: .loaded(insights), work: nil, deviceName: nil)
+        let tile = try XCTUnwrap(grid.subviews.first { $0.accessibilityIdentifier() == "insight.per_request" })
+        let group = try XCTUnwrap(tile.accessibilityChildren()?.compactMap { $0 as? NSAccessibilityElement }.first {
+            $0.accessibilityLabel() == L("insight.hourly_request_average")
+        })
+        let marks = try XCTUnwrap(group.accessibilityChildren() as? [NSAccessibilityElement])
+        XCTAssertEqual(marks.count, 1)
+        XCTAssertEqual(marks.first?.accessibilityLabel(), "09:00")
+        XCTAssertEqual(marks.first?.accessibilityValue() as? String, "50 Tokens")
+        let ticks = tile.subviews.compactMap { $0 as? NSTextField }.filter { $0.frame.minY > 165 }
+        XCTAssertEqual(ticks.map(\.stringValue), ["00", "06", "12", "18", "23"])
+        for tick in ticks {
+            XCTAssertGreaterThanOrEqual(tick.frame.width - 4, ceil(tick.attributedStringValue.size().width))
+        }
+        let state = OVRankingState()
+        let panel = OVRankings(width: 560, report: report, local: report, remote: [:],
+                               multi: true, state: state, sideBySide: false, range: nil)
+        func bolts() -> [FastMark] { panel.subviews.flatMap { $0.subviews.compactMap { $0 as? FastMark } } }
+        XCTAssertEqual(bolts().count, 1)
+        XCTAssertNotNil(bolts().first?.image)
+        state.metric = .cost
+        panel.populate()
+        XCTAssertTrue(bolts().isEmpty)
     }
 
     func testOverviewQueryWaitsForDemandAndReplacesOldRevisions() async throws {

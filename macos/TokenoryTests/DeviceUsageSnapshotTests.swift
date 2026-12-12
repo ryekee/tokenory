@@ -1,5 +1,5 @@
 // [INPUT]: Versioned aggregate snapshots for two devices.
-// [OUTPUT]: Checks replacement, additive totals, mixed-generation request samples, scoped model and subagent totals, and unique day/model counts.
+// [OUTPUT]: Checks replacement, additive totals, mixed-generation forecasts and samples, scoped model and subagent totals, and unique day/model counts.
 // [POS]: Snapshot wire format and shared Overview calculations.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import XCTest
@@ -11,11 +11,11 @@ final class DeviceUsageSnapshotTests: XCTestCase {
 
     private func bucket(_ date: String, hour: Int?, tokens: Int64, cost: Double?,
                         client: String = "codex", child: Bool = false, requests: Int64? = nil,
-                        records: Int64 = 1) -> DeviceUsageSnapshot.Bucket {
+                        records: Int64 = 1, partialDays: Int64 = 1) -> DeviceUsageSnapshot.Bucket {
         let breakdown = TokenBreakdown(input: tokens - 1, output: 1, cacheRead: 0, cacheWrite: 0, reasoning: 0)
         let summary = UsageSummary(tokens: tokens, tokenBreakdown: breakdown, knownEstimatedCostUsd: cost,
                                    unpricedTokens: cost == nil ? tokens : 0, costStatus: cost == nil ? "unknown" : "complete",
-                                   recordCount: records, activeDays: 1, partialDays: 1, requests: requests,
+                                   recordCount: records, activeDays: 1, partialDays: partialDays, requests: requests,
                                    fastTokens: child ? tokens : nil, fastEstimatedCostUsd: child ? cost : nil)
         return .init(date: date, hour: hour, client: client, provider: "provider", model: "model",
                      source: hour == nil ? "tokens-ci" : "local", isSubagent: child, summary: summary)
@@ -44,6 +44,33 @@ final class DeviceUsageSnapshotTests: XCTestCase {
         XCTAssertEqual(DeviceUsageSnapshot.overview(devices: ["a": roundTrip], filter: filter).summary.requests, 2)
         XCTAssertNil(DeviceUsageSnapshot.overview(devices: ["a": roundTrip, "b": other],
                                                   filter: UsageFilter(from: secondDay, to: secondDay)).summary.requests)
+    }
+
+    func testForecastRespectsDeviceAndToolScopeAndFallsBackForLegacyCounts() throws {
+        let dates = (10...17).map { "2026-11-\($0)" }
+        let local = snapshot(dates.map { bucket($0, hour: 9, tokens: 100, cost: 1, requests: 1, partialDays: 0) })
+        var other = snapshot(dates.flatMap { day in [
+            bucket(day, hour: 10, tokens: 300, cost: 2, requests: 2, records: 2, partialDays: 0),
+            bucket(day, hour: 11, tokens: 800, cost: 8, client: "claude", partialDays: 0)
+        ] })
+        let filter = UsageFilter(from: "2026-11-17", to: "2026-11-17", client: "codex")
+        let now = try XCTUnwrap(Localization.date("2026-11-18"))
+        func forecast(_ devices: [String: DeviceUsageSnapshot]) throws -> NextMonthForecast {
+            let context = DeviceUsageSnapshot.insightContext(devices: devices, filter: filter)
+            let report = DeviceUsageSnapshot.overview(devices: devices, filter: filter)
+            return try XCTUnwrap(DesktopUsageInsights(report: report, filter: filter, calendar: Localization.reportingCalendar,
+                history: context.history, hourlyTokens: context.hourlyTokens, now: now).nextMonthForecast)
+        }
+        XCTAssertEqual(try forecast(["a": local]).requests, 31)
+        let legacy = try forecast(["a": local, "b": other])
+        XCTAssertNil(legacy.requests)
+        XCTAssertEqual(legacy.tokens, 12_400)
+        XCTAssertEqual(legacy.cost, 93)
+        other.completeRequestCountsOnly = true
+        let current = try forecast(["a": local, "b": other])
+        XCTAssertEqual(current.requests, 93)
+        XCTAssertEqual(current.tokens, legacy.tokens)
+        XCTAssertEqual(current.cost, legacy.cost)
     }
 
     func testRequestVolumeCombinesOnlyMatchedRecordsAcrossSnapshotGenerations() throws {

@@ -1,4 +1,4 @@
-// [INPUT]: Functional icon roles used by the desktop workspace.
+// [INPUT]: Desktop workspace roles, including the next-month outlook.
 // [OUTPUT]: Original-color, appearance-aware Kubai Duo Tone assets at the requested size.
 // [POS]: Shared workspace icon mapping; tool and provider brands use BrandIcon.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -7,6 +7,7 @@ import AppKit
 enum DesktopGlyph: String, CaseIterable {
     case streak = "streak-flame"
     case monthlyPace = "banknote"
+    case nextMonth = "telescope"
     case datePicker = "calendar"
     case weekRhythm = "calendar-week"
     case speed = "gauge"

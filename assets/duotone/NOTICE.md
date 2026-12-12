@@ -9,7 +9,7 @@ exported from the Kubai Duo Tone examples.
 Kubai Icons are Copyright (c) 2026 Kubai087 and the Kubai Icons contributors.
 The MIT license is bundled in `macos/Tokenory/Resources/Kubai-Icons-LICENSE.txt`.
 
-The speed chart-candlestick, turn list and turn detail clipboard are exported
+The speed chart-candlestick, turn list, turn detail clipboard and forecast telescope are exported
 from the Kubai Duo Tone skill examples and are used under the Kubai Icons
 License, which permits use of its example icons in a product.
 

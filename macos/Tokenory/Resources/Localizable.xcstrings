@@ -134,6 +134,13 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "全选" } }
       }
     },
+    "insight.pace_basis_month": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Total for the selected 30 days" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "所选 30 天的费用合计" } }
+      }
+    },
     "insight.pace_basis_one": {
       "extractionState": "manual",
       "localizations": {
@@ -197,6 +204,13 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "每日费用" } }
       }
     },
+    "insight.projected_cost_day": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ · Projected" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ · 预测" } }
+      }
+    },
     "insight.unavailable_day_cost": {
       "extractionState": "manual",
       "localizations": {
@@ -214,8 +228,78 @@
     "insight.monthly_pace_help": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Selected cost divided by calendar days and projected to 30 days. The bars show actual daily estimates for up to 30 days." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按所选范围的日均费用折算为 30 天。柱形显示范围内最近 30 天各日的估算费用。" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Selected daily average × 30. Today counts at its cost so far. Dashed bars distribute the remaining cost using up to 12 weeks of weekday and weekend patterns. Without history, the split is even." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "选区日均费用 × 30。今天按已发生的费用计算。虚线柱参考最近 12 周的工作日、周末和星期规律分配剩余金额。没有足够历史时均分。" } }
+      }
+    },
+    "insight.next_month": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Next month" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "下月预测" } }
+      }
+    },
+    "insight.next_month_help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The forecast needs seven full days of history with some usage in the past week. Today is excluded." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "需要至少 7 天完整的历史记录，且最近 7 天有用量。今天尚未结束，不参与预测。" } }
+      }
+    },
+    "insight.forecast_request_help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Based on data through %@. The forecast gives equal weight to request rates over the last 7 and %lld days and uses the last 7 days’ average cost and tokens per request." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "截至 %@，近 7 天和近 %lld 天的请求频率各占一半。每次请求的费用和用量取近 7 天的平均值。" } }
+      }
+    },
+    "insight.forecast_week_help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Only one full week is available through %@. The forecast uses that week’s daily averages." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "截至 %@，只有 7 天完整记录，按这一周的日均值推算整月。" } }
+      }
+    },
+    "insight.forecast_month_change": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ vs %@ cost" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 相比 %@费用" } }
+      }
+    },
+    "insight.forecast_month_cost": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ cost · %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@费用 · %@" } }
+      }
+    },
+    "insight.forecast_tokens": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Projected daily tokens" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "每日预测用量" } }
+      }
+    },
+    "insight.forecast_daily_help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Through %@, request counts are incomplete. The forecast averages daily tokens and costs over the last 7 and %lld days." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "截至 %@，请求数不完整。按近 7 天和 %lld 天的日均用量与费用分别取平均，推算整月。" } }
+      }
+    },
+    "insight.forecast_insufficient": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Not enough recent usage" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "近期用量不足，暂无法预测" } }
+      }
+    },
+    "insight.forecast_unpriced": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Missing prices for cost forecast" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "计价不完整，暂无费用预测" } }
       }
     },
     "insight.active_day_help": {
@@ -277,15 +361,15 @@
     "insight.per_request_help": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Average tokens per request across records with a known request count. Hover over a bar for the daily average." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按有请求数的记录计算每次请求的平均 Tokens。悬停在柱上可查看当天均值。" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Average tokens per request for records with a known request count. A single day shows hourly averages when timestamps are available. Longer ranges show daily averages." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅统计有请求数的记录。选一天时按小时显示单次请求均值，只有日汇总时显示全天均值。选多天时按天显示。" } }
       }
     },
     "insight.week_rhythm_help": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Average daily tokens on weekdays divided by the weekend average, including days with zero usage." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "工作日日均用量除以周末日均用量，均计入零用量日期。" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Weekday average divided by the weekend average over the seven days ending on the selected date. Includes days with no usage." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按截至所选末日的 7 天计算，含当天。工作日日均用量除以周末日均用量，计入零用量日期。" } }
       }
     },
     "insight.cached_input_help": {
@@ -730,6 +814,13 @@
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "所选时段暂无可计数的请求" } }
       }
     },
+    "insight.hourly_request_average": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Hourly average per request" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "每小时单次请求均值" } }
+      }
+    },
     "insight.daily_request_average": {
       "extractionState": "manual",
       "localizations": {
@@ -828,7 +919,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Weekday daily average"
+            "value": "Weekday avg."
           }
         },
         "zh-Hans": {
@@ -845,7 +936,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Weekend daily average"
+            "value": "Weekend avg."
           }
         },
         "zh-Hans": {

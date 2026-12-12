@@ -1,5 +1,5 @@
 // [INPUT]: A card explanation, exact shape geometry and per-mark readings.
-// [OUTPUT]: A single hit surface with linked legends, immediate focus and delayed readouts.
+// [OUTPUT]: Solid and dashed marks with immediate focus and on-demand date readings for hover and VoiceOver.
 // [POS]: Insight cards and local work-time distribution share this renderer.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -33,17 +33,23 @@ class OVInsightSurface: OVTrackingView {
         let rect: CGRect
         let radius: CGFloat
         let color: NSColor
-        let reading: InsightReading?
+        let key: String?
+        let reading: (() -> InsightReading)?
         let hit: CGRect
         let group: String?
+        let dashed: Bool
+
+        func matches(_ focus: String?) -> Bool {
+            guard let focus else { return false }
+            return key == focus || group == focus
+        }
     }
     private var marks: [Mark] = []
     var explanation: InsightReading?
     var focused: String? {
         didSet {
             guard focused != oldValue else { return }
-            for mark in marks where mark.reading?.key == focused || mark.reading?.key == oldValue ||
-                mark.group == focused || mark.group == oldValue {
+            for mark in marks where mark.matches(focused) || mark.matches(oldValue) {
                 setNeedsDisplay(mark.rect.insetBy(dx: -1, dy: -1))
             }
         }
@@ -54,8 +60,19 @@ class OVInsightSurface: OVTrackingView {
     var ignore: CGRect = .null
 
     func addMark(_ rect: CGRect, color: NSColor, radius: CGFloat = 2, reading: InsightReading? = nil,
-                 hit: CGRect? = nil, group: String? = nil) {
-        marks.append(Mark(rect: rect, radius: radius, color: color, reading: reading, hit: hit ?? rect, group: group))
+                 hit: CGRect? = nil, group: String? = nil, dashed: Bool = false) {
+        marks.append(Mark(rect: rect, radius: radius, color: color, key: reading?.key,
+                          reading: reading.map { value in { value } }, hit: hit ?? rect, group: group, dashed: dashed))
+    }
+
+    // Only geometry and the stable day key are needed during layout and pointer movement.
+    func addDayMark(_ rect: CGRect, day: String, color: NSColor, radius: CGFloat = 2, hit: CGRect? = nil,
+                    projected: Bool = false, value: @escaping () -> String) {
+        marks.append(Mark(rect: rect, radius: radius, color: color, key: day, reading: {
+            let date = Localization.day(day)
+            let title = projected ? LF("insight.projected_cost_day", date) : date
+            return InsightReading(title: title, value: value(), markID: day)
+        }, hit: hit ?? rect, group: nil, dashed: projected))
     }
 
     func resetMarks() { marks.removeAll(keepingCapacity: true) }
@@ -86,11 +103,22 @@ class OVInsightSurface: OVTrackingView {
         super.draw(dirtyRect)
         for mark in marks where mark.rect.intersects(dirtyRect) {
             var fill = mark.color
-            if let focused, mark.reading?.key == focused || mark.group == focused {
+            if mark.matches(focused) {
                 fill = mark.color.usingColorSpace(.sRGB)?.blended(withFraction: 0.24, of: dark ? .white : .black) ?? mark.color
             }
-            fill.setFill()
-            NSBezierPath(roundedRect: mark.rect, xRadius: mark.radius, yRadius: mark.radius).fill()
+            let rect = mark.dashed ? mark.rect.insetBy(dx: 0.5, dy: 0.5) : mark.rect
+            let path = NSBezierPath(roundedRect: rect, xRadius: mark.radius, yRadius: mark.radius)
+            if mark.dashed {
+                fill.withAlphaComponent(mark.matches(focused) ? 0.28 : 0.10).setFill()
+                path.fill()
+                fill.setStroke()
+                path.lineWidth = 1
+                path.setLineDash([2, 2], count: 2, phase: 0)
+                path.stroke()
+            } else {
+                fill.setFill()
+                path.fill()
+            }
         }
         if let line = dashedAverage {
             OVText.line(from: .init(x: line.minX, y: line.minY), to: .init(x: line.maxX, y: line.minY),
@@ -100,9 +128,10 @@ class OVInsightSurface: OVTrackingView {
 
     override func track(_ point: CGPoint) {
         guard !ignore.contains(point) else { leave(); return }
-        if let mark = marks.first(where: { $0.hit.contains(point) && $0.reading != nil }), let reading = mark.reading {
-            focused = reading.key
-            showTip(key: reading.key, point: point, mark: mark.hit) { InsightTooltipReadout(reading: reading) }
+        if let mark = marks.first(where: { $0.hit.contains(point) && $0.key != nil }),
+           let key = mark.key, let reading = mark.reading {
+            focused = key
+            showTip(key: key, point: point, mark: mark.hit) { InsightTooltipReadout(reading: reading()) }
         } else if let explanation {
             focused = nil
             showTip(key: "explanation", point: point, mark: nil, delay: .milliseconds(500)) {
@@ -140,7 +169,7 @@ class OVInsightSurface: OVTrackingView {
             items.append(item)
         }
         for mark in marks {
-            guard let reading = mark.reading, seen.insert(reading.key).inserted else { continue }
+            guard let key = mark.key, seen.insert(key).inserted, let reading = mark.reading?() else { continue }
             append(reading.title, reading.value, mark.hit)
         }
         if let dashedAverage, let averageReading {
