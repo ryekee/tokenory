@@ -3,17 +3,23 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.2.10</title>
-            <pubDate>Fri, 11 Dec 2026 01:21:19 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.2.10</link>
-            <sparkle:version>36</sparkle:version>
-            <sparkle:shortVersionString>0.2.10</sparkle:shortVersionString>
+            <title>0.2.11</title>
+            <pubDate>Sat, 12 Dec 2026 17:59:38 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.2.11</link>
+            <sparkle:version>37</sparkle:version>
+            <sparkle:shortVersionString>0.2.11</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.2.10/Tokenory-0.2.10-macOS-arm64.zip" length="20979098" type="application/octet-stream" sparkle:edSignature="0Dcxx9JDs0YBcv2l8One3MEUdzPEXB8WQx3iOtkzBDrIRSeIIZlEO//OLPO/8O0CKv0UYsrYE0iFiWjvz7VgBg==" />
-        <description xml:lang="zh-Hans" sparkle:format="markdown">## 修复
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.2.11/Tokenory-0.2.11-macOS-arm64.zip" length="21107934" type="application/octet-stream" sparkle:edSignature="dy20yr6flOtUJUtEQsBMDi1W9M4N+JhmrgiTndJ86epylTRzFY3LzX0u9gS3ZN6wWR+pVaT6p73zLbCKipRJBg==" />
+        <description xml:lang="zh-Hans" sparkle:format="markdown">## 新功能
 
-- 修复了一些问题。
+- 「下月预测」估算费用和 Tokens 用量，还能对比上月费用。至少有 7 天完整记录，且近一周有用量时即可查看。
+- 新模型费率核验后自动更新，长上下文按各模型的起算点计价。
+- 主窗口和「设置」换上悬浮侧栏。滚动菜单栏弹窗时，底部按钮保持原位。
+
+## 修复
+
+- 只选一天时，「周节律」也会统计截至当天的 7 天。修复了「单次请求体量」图表偶尔空白的问题。
 </description></item>
     </channel>
 </rss>

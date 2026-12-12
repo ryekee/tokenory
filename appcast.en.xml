@@ -3,17 +3,23 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.2.10</title>
-            <pubDate>Fri, 11 Dec 2026 01:21:19 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.2.10</link>
-            <sparkle:version>36</sparkle:version>
-            <sparkle:shortVersionString>0.2.10</sparkle:shortVersionString>
+            <title>0.2.11</title>
+            <pubDate>Sat, 12 Dec 2026 17:59:38 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.2.11</link>
+            <sparkle:version>37</sparkle:version>
+            <sparkle:shortVersionString>0.2.11</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.2.10/Tokenory-0.2.10-macOS-arm64.zip" length="20979098" type="application/octet-stream" sparkle:edSignature="0Dcxx9JDs0YBcv2l8One3MEUdzPEXB8WQx3iOtkzBDrIRSeIIZlEO//OLPO/8O0CKv0UYsrYE0iFiWjvz7VgBg==" />
-        <description xml:lang="en" sparkle:format="markdown">## Fixes
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.2.11/Tokenory-0.2.11-macOS-arm64.zip" length="21107934" type="application/octet-stream" sparkle:edSignature="dy20yr6flOtUJUtEQsBMDi1W9M4N+JhmrgiTndJ86epylTRzFY3LzX0u9gS3ZN6wWR+pVaT6p73zLbCKipRJBg==" />
+        <description xml:lang="en" sparkle:format="markdown">## New Features
 
-- Fixed some issues.
+- The Next month card forecasts API costs and token usage and compares costs with last month. You’ll need seven full days of history and some usage in the past week.
+- Verified rates for new models update automatically. Long-context pricing now follows each model’s threshold.
+- The main window and Settings now have floating sidebars. Menu bar controls stay put as you scroll.
+
+## Fixes
+
+- When you select one day, Week rhythm now covers the seven days ending on that date. We also fixed a blank chart in Avg per request.
 </description></item>
     </channel>
 </rss>
