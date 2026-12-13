@@ -103,9 +103,9 @@ private final class ToolSegment: ActionButton {
         if color == WorkspaceStyle.reasoningTokens {
             // Stable across launches even for tools without a chart palette entry.
             let hue = key.utf8.reduce(0) { ($0 * 31 + Int($1)) % 360 }
-            tint = NSColor(calibratedHue: CGFloat(hue) / 360, saturation: 0.34, brightness: 0.86, alpha: 1)
+            tint = NSColor(calibratedHue: CGFloat(hue) / 360, saturation: 0.52, brightness: 0.94, alpha: 1)
         } else {
-            tint = color.blended(withFraction: 0.28, of: .init(white: 0.78, alpha: 1)) ?? color
+            tint = color.blended(withFraction: 0.12, of: .white) ?? color
         }
         super.init("", action: action)
         wantsLayer = true
@@ -193,18 +193,18 @@ private final class ToolSegment: ActionButton {
             ctx.fill(bounds)
         }
 
-        // 2. Soft radial glow localized behind the tool icon, fading cleanly to transparent.
+        // 2. Luminous radial glow localized behind the tool icon, fading cleanly to transparent.
         let center = CGPoint(x: mark.frame.midX, y: mark.frame.midY)
-        let glowRadius = min(max(bounds.width * 0.42, 28), 68)
-        let coreAlpha: CGFloat = expanded ? 0.32 : isHighlighted ? 0.26 : hovered ? 0.22 : 0.14
-        let midAlpha: CGFloat = expanded ? 0.11 : hovered ? 0.07 : 0.035
+        let glowRadius = min(max(bounds.width * 0.52, 38), 88)
+        let coreAlpha: CGFloat = expanded ? 0.52 : isHighlighted ? 0.46 : hovered ? 0.42 : 0.30
+        let midAlpha: CGFloat = expanded ? 0.24 : hovered ? 0.18 : 0.12
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let glowColors = [
             tint.withAlphaComponent(coreAlpha).cgColor,
             tint.withAlphaComponent(midAlpha).cgColor,
             tint.withAlphaComponent(0.0).cgColor,
         ] as CFArray
-        let glowLocations: [CGFloat] = [0.0, 0.55, 1.0]
+        let glowLocations: [CGFloat] = [0.0, 0.50, 1.0]
         if let glow = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: glowLocations) {
             ctx.drawRadialGradient(
                 glow,

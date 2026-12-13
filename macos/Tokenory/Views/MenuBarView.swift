@@ -797,9 +797,78 @@ struct CollectionStatusPresentation {
     }
 }
 
+/// Pure Core Animation icon layer whose anchorPoint is permanently (0.5, 0.5) so Z-axis spins stay dead-center.
+private final class CenteredSpinIconLayer: CALayer {
+    private let maskLayer = CALayer()
+    private var sourceImage: NSImage?
+    private var iconSize: CGFloat = 15
+
+    override init() {
+        super.init()
+        isGeometryFlipped = false
+        anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        maskLayer.contentsGravity = .resizeAspect
+        mask = maskLayer
+    }
+
+    override init(layer: Any) {
+        super.init(layer: layer)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    func setIcon(_ image: NSImage?, size: CGFloat, scale: CGFloat) {
+        sourceImage = image
+        iconSize = size
+        updateContents(scale: scale)
+    }
+
+    func updateContents(scale: CGFloat) {
+        let s = max(1, scale)
+        contentsScale = s
+        maskLayer.contentsScale = s
+        guard let sourceImage else {
+            maskLayer.contents = nil
+            return
+        }
+        var rect = NSRect(origin: .zero, size: NSSize(width: iconSize, height: iconSize))
+        if let cg = sourceImage.cgImage(forProposedRect: &rect, context: nil, hints: [.ctm: AffineTransform(scale: s)]) {
+            maskLayer.contents = cg
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bounds = CGRect(x: 0, y: 0, width: iconSize, height: iconSize)
+        maskLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    func setTint(_ color: NSColor) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        backgroundColor = color.cgColor
+        CATransaction.commit()
+    }
+
+    func setSpinning(_ spinning: Bool, key: String, reduceMotion: Bool) {
+        if spinning, !reduceMotion {
+            if animation(forKey: key) == nil {
+                let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+                spin.fromValue = 0
+                spin.toValue = -CGFloat.pi * 2
+                spin.duration = 0.9
+                spin.repeatCount = .infinity
+                spin.isRemovedOnCompletion = false
+                add(spin, forKey: key)
+            }
+        } else {
+            removeAnimation(forKey: key)
+        }
+    }
+}
+
 /// Bottom-bar refresh button that triggers scan/reconnect and displays live collection status via a glowing indicator dot.
 private final class MenuRefreshButton: ActionButton {
-    private let iconView = NSImageView()
+    private let iconLayer = CenteredSpinIconLayer()
     private let dot = NSView()
     private var area: NSTrackingArea?
     private var hovered = false
@@ -814,11 +883,8 @@ private final class MenuRefreshButton: ActionButton {
         isBordered = false
         focusRingType = .none
         wantsLayer = true
-        iconView.image = UI.line(.refresh, size: 15)
-        iconView.imageScaling = .scaleNone
-        iconView.wantsLayer = true
-        iconView.setAccessibilityElement(false)
-        addSubview(iconView)
+        layer?.addSublayer(iconLayer)
+        iconLayer.setIcon(UI.line(.refresh, size: 15), size: 15, scale: NSScreen.main?.backingScaleFactor ?? 2)
         dot.wantsLayer = true
         dot.layer?.cornerRadius = 3
         dot.layer?.masksToBounds = false
@@ -852,13 +918,18 @@ private final class MenuRefreshButton: ActionButton {
         needsDisplay = true
     }
 
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        iconLayer.updateContents(scale: window?.backingScaleFactor ?? 2)
+    }
+
     override func layout() {
         super.layout()
-        iconView.frame = bounds
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        iconLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        CATransaction.commit()
         dot.frame = NSRect(x: bounds.width - 9, y: 5, width: 6, height: 6)
-        if spinning, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            updateSpinAnimation(spinning: true, reduceMotion: false, restart: true)
-        }
     }
 
     func configure(status: CollectionStatusPresentation, connected: Bool, reduceMotion: Bool) {
@@ -885,7 +956,7 @@ private final class MenuRefreshButton: ActionButton {
             }
         }
         updateIconTint()
-        updateSpinAnimation(spinning: status.spinning, reduceMotion: reduceMotion)
+        iconLayer.setSpinning(status.spinning, key: "tokenory.refresh.spin", reduceMotion: reduceMotion)
         let tip = status.text == status.toolTip ? status.text : "\(status.text) · \(status.toolTip)"
         toolTip = tip
         setAccessibilityLabel(status.accessibilityLabel)
@@ -896,44 +967,14 @@ private final class MenuRefreshButton: ActionButton {
     private func updateIconTint() {
         switch statusKind {
         case .healthy:
-            iconView.contentTintColor = NSColor.white.withAlphaComponent(hovered ? 1.0 : 0.86)
+            iconLayer.setTint(NSColor.white.withAlphaComponent(hovered ? 1.0 : 0.86))
         case .scanning:
-            iconView.contentTintColor = MenuGlassTokens.blue
+            iconLayer.setTint(MenuGlassTokens.blue)
         case .warning:
-            iconView.contentTintColor = MenuGlassTokens.amber
+            iconLayer.setTint(MenuGlassTokens.amber)
         case .stopped:
-            iconView.contentTintColor = MenuGlassTokens.coral
+            iconLayer.setTint(MenuGlassTokens.coral)
         }
-    }
-
-    private func updateSpinAnimation(spinning: Bool, reduceMotion: Bool, restart: Bool = false) {
-        guard let layer = iconView.layer else { return }
-        if spinning, !reduceMotion, bounds.width > 0, bounds.height > 0 {
-            if restart { layer.removeAnimation(forKey: "tokenory.refresh.spin") }
-            if layer.animation(forKey: "tokenory.refresh.spin") == nil {
-                layer.add(Self.centeredSpinAnimation(center: CGPoint(x: bounds.midX, y: bounds.midY)),
-                          forKey: "tokenory.refresh.spin")
-            }
-        } else {
-            layer.removeAnimation(forKey: "tokenory.refresh.spin")
-        }
-    }
-
-    static func centeredSpinAnimation(center: CGPoint) -> CAKeyframeAnimation {
-        let angles: [CGFloat] = [0, -.pi / 2, -.pi, -3 * .pi / 2, -2 * .pi]
-        let anim = CAKeyframeAnimation(keyPath: "transform")
-        anim.values = angles.map { angle in
-            var t = CATransform3DIdentity
-            t = CATransform3DTranslate(t, center.x, center.y, 0)
-            t = CATransform3DRotate(t, angle, 0, 0, 1)
-            t = CATransform3DTranslate(t, -center.x, -center.y, 0)
-            return NSValue(caTransform3D: t)
-        }
-        anim.keyTimes = [0, 0.25, 0.5, 0.75, 1]
-        anim.duration = 0.9
-        anim.repeatCount = .infinity
-        anim.isRemovedOnCompletion = false
-        return anim
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1578,7 +1619,7 @@ private final class MenuAction: ActionButton {
 
 /// Inline Sparkle update button that animates checking, up-to-date, available and failed states inside the menubar panel.
 private final class MenuUpdateButton: ActionButton {
-    private let iconView = NSImageView()
+    private let iconLayer = CenteredSpinIconLayer()
     private let badge = NSView()
     private var area: NSTrackingArea?
     private var hovered = false
@@ -1589,10 +1630,7 @@ private final class MenuUpdateButton: ActionButton {
         isBordered = false
         focusRingType = .none
         wantsLayer = true
-        iconView.imageScaling = .scaleNone
-        iconView.wantsLayer = true
-        iconView.setAccessibilityElement(false)
-        addSubview(iconView)
+        layer?.addSublayer(iconLayer)
         badge.wantsLayer = true
         badge.layer?.cornerRadius = 3
         badge.layer?.backgroundColor = MenuGlassTokens.emerald.cgColor
@@ -1630,13 +1668,18 @@ private final class MenuUpdateButton: ActionButton {
         needsDisplay = true
     }
 
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        iconLayer.updateContents(scale: window?.backingScaleFactor ?? 2)
+    }
+
     override func layout() {
         super.layout()
-        iconView.frame = bounds
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        iconLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        CATransaction.commit()
         badge.frame = NSRect(x: bounds.width - 9, y: 5, width: 6, height: 6)
-        if currentStatus == .checking, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            updateSpinAnimation(spinning: true, reduceMotion: false, restart: true)
-        }
     }
 
     func apply(status: UpdateChecker.InlineStatus, reduceMotion: Bool) {
@@ -1655,42 +1698,32 @@ private final class MenuUpdateButton: ActionButton {
             .withSymbolConfiguration(config)
         img?.isTemplate = true
         if changed, !reduceMotion, window != nil {
-            UI.fade(iconView, duration: 0.16)
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.16
+            iconLayer.add(fade, forKey: "icon-fade")
         }
-        iconView.image = img
+        iconLayer.setIcon(img, size: 17, scale: window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
         if case .available = status {
             badge.isHidden = false
         } else {
             badge.isHidden = true
         }
         updateIconTint()
-        updateSpinAnimation(spinning: status == .checking, reduceMotion: reduceMotion)
+        iconLayer.setSpinning(status == .checking, key: "tokenory.spin", reduceMotion: reduceMotion)
         needsDisplay = true
     }
 
     private func updateIconTint() {
         switch currentStatus {
         case .idle:
-            iconView.contentTintColor = NSColor.white.withAlphaComponent(isEnabled ? (hovered ? 1.0 : 0.86) : 0.36)
+            iconLayer.setTint(NSColor.white.withAlphaComponent(isEnabled ? (hovered ? 1.0 : 0.86) : 0.36))
         case .checking, .available:
-            iconView.contentTintColor = MenuGlassTokens.blue
+            iconLayer.setTint(MenuGlassTokens.blue)
         case .upToDate:
-            iconView.contentTintColor = MenuGlassTokens.emerald
+            iconLayer.setTint(MenuGlassTokens.emerald)
         case .failed:
-            iconView.contentTintColor = MenuGlassTokens.amber
-        }
-    }
-
-    private func updateSpinAnimation(spinning: Bool, reduceMotion: Bool, restart: Bool = false) {
-        guard let layer = iconView.layer else { return }
-        if spinning, !reduceMotion, bounds.width > 0, bounds.height > 0 {
-            if restart { layer.removeAnimation(forKey: "tokenory.spin") }
-            if layer.animation(forKey: "tokenory.spin") == nil {
-                layer.add(MenuRefreshButton.centeredSpinAnimation(center: CGPoint(x: bounds.midX, y: bounds.midY)),
-                          forKey: "tokenory.spin")
-            }
-        } else {
-            layer.removeAnimation(forKey: "tokenory.spin")
+            iconLayer.setTint(MenuGlassTokens.amber)
         }
     }
 
