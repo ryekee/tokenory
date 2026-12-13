@@ -1,4 +1,4 @@
-// [INPUT]: Visible dashboard scope, menu visibility and worker collection notifications.
+// [INPUT]: Visible dashboard scope, tool and session selection, menu visibility and worker collection notifications.
 // [OUTPUT]: Independent, cancellable reads for the menu and the visible conversation, with tool-scoped selection and separate paging for records and timing.
 // [POS]: No dashboard polling. Only the inactivity deadline schedules a read without an event.
 import Foundation
@@ -96,8 +96,8 @@ final class ConversationStore {
         navigate(debounce: true)
     }
 
-    func open(_ id: String?, client: String = "codex") {
-        threadID = id.map { UsageConversation.ID(client: client, sessionId: $0) }
+    func open(_ id: UsageConversation.ID?) {
+        threadID = id
         turnID = nil
         showingTimings = false
         requestOffset = 0

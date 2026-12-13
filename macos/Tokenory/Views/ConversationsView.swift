@@ -1,4 +1,4 @@
-// [INPUT]: Local conversations, effective records, independent timing samples and Codex turn links.
+// [INPUT]: Tool-scoped live and recent conversations, effective records, completed timing samples and Codex turn links.
 // [OUTPUT]: Aligned conversation and turn columns, inline elapsed time and a summary with a copyable session ID.
 // [POS]: The visible page changes when its data arrives. Only elapsed time ticks between samples.
 import AppKit
@@ -264,7 +264,7 @@ final class ConversationsView: TopView {
                                         detail: .conversation(client: thread.client, time: time))
                 return Row(id: thread.rowID, title: thread.name, metadata: metadata,
                            values: [amount(thread), thread.costText, thread.speedText], active: active,
-                           action: { [weak self] in self?.state.open(thread.id, client: thread.client) })
+                           action: { [weak self] in self?.state.open(thread.conversationID) })
             }
             if !items.isEmpty {
                 rows(items, heading: L(active ? "conversation.active" : "conversation.recent"),
@@ -285,13 +285,17 @@ final class ConversationsView: TopView {
                         codex ? LF("conversation.turns", Int64(thread.turnCount)) : nil,
                         thread.requests.map { LF("conversation.requests", $0) }].compactMap { $0 }.joined(separator: "  ·  ")
         let work = summary(thread, subtitle: subtitle, tokens: thread.records > 0 ? thread.tokens : nil,
-                           cost: thread.costText, speed: ConversationText.speed(thread.averageSpeed),
+                           cost: thread.costText, speed: thread.averageSpeedText,
                            canShowTimings: !codex && thread.turnCount > 0)
         if thread.durationMs > 0 {
             work.stringValue = LF("conversation.work", TurnFormat.clockDuration(thread.durationMs))
         }
         guard codex else {
-            records(report.details, heading: L("conversation.usage_rows"))
+            if thread.active && thread.records == 0 {
+                message(L("conversation.waiting"))
+            } else {
+                records(report.details, heading: L("conversation.usage_rows"))
+            }
             pagination(thread.records)
             return
         }
@@ -367,8 +371,8 @@ final class ConversationsView: TopView {
     private func timingPage(_ thread: ConversationSummary, report: ConversationReport) {
         let subtitle = [thread.title == nil ? nil : clientName(thread.client), LF("conversation.turns", Int64(thread.turnCount))]
             .compactMap { $0 }.joined(separator: "  ·  ")
-        let clock = summary(thread, subtitle: subtitle, tokens: thread.tokens, cost: thread.costText,
-                            speed: thread.speedText)
+        let clock = summary(thread, subtitle: subtitle, tokens: thread.records > 0 ? thread.tokens : nil,
+                            cost: thread.costText, speed: thread.averageSpeedText)
         clock.stringValue = LF("conversation.work", TurnFormat.clockDuration(thread.durationMs))
         let items = report.timings.map { timing in
             let metadata = Metadata(model: timing.model, requests: timing.requests, detail: .timing)
@@ -401,7 +405,8 @@ final class ConversationsView: TopView {
         let clock = UI.label("", 11, .regular, WorkspaceStyle.subtext)
         clock.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         clock.alignment = .right
-        let clockWidth: CGFloat = turn ? 72 : (thread.active || thread.durationMs > 0 ? 126 : 0)
+        let showsWork = thread.durationMs > 0 || (thread.client == "codex" && thread.active)
+        let clockWidth: CGFloat = turn ? 72 : (showsWork ? 126 : 0)
         clock.frame = NSRect(x: contentWidth - 18 - clockWidth, y: 37, width: clockWidth, height: 17)
         card.addSubview(clock)
         let context = UI.label(subtitle, 11, .regular, WorkspaceStyle.subtext)

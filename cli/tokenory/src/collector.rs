@@ -1,5 +1,5 @@
 // [INPUT]: 读取各客户端日志和当前价格快照。
-// [OUTPUT]: 全量或变更 Codex/Antigravity 文件增量采集，生成规范化用量、完成回合、Codex 代理活动、Claude 子代理归因与诊断。
+// [OUTPUT]: 全量或按变更来源采集，生成规范化用量、主回合活动、完成回合、代理归因与诊断。
 // [POS]: 采集与账本边界；同轮解析关联来源，按已确认的事件消除 Devin 重复项，并在写入成功后缓存输入。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -16,7 +16,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::File,
     hash::{Hash, Hasher},
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     time::{Instant, SystemTime},
 };
@@ -116,6 +116,7 @@ pub struct ScanBatch {
     covered_devin_keys: HashSet<String>,
     pub codex_turns: Vec<crate::codex_turns::CodexTurn>,
     codex_activity: Vec<crate::codex_subagents::ThreadActivity>,
+    other_activity: crate::conversations::ActivityBatch,
     antigravity_spawns: Vec<crate::antigravity_subagents::ClientSpawn>,
     pub invalidated_turn_ids: Vec<String>,
     pub timezone: String,
@@ -224,11 +225,60 @@ pub async fn collect_once(config: &Config, cache: &mut DiagnosticCache) -> Resul
     collect(config, cache, CLIENTS, None).await
 }
 
-pub const LIVE_CLIENTS: &[tokens_core::ClientId] = &[
-    tokens_core::ClientId::Codex,
-    tokens_core::ClientId::Antigravity,
-    tokens_core::ClientId::AntigravityCli,
-];
+pub(crate) fn live_clients() -> Vec<tokens_core::ClientId> {
+    std::iter::once(tokens_core::ClientId::Codex)
+        .chain(crate::turn_analytics::COLLECTED_CLIENTS.iter().copied())
+        .collect()
+}
+
+fn live_scan_clients() -> Vec<tokens_core::ClientId> {
+    // The CLI can supersede Desktop records even when a watcher requests recovery.
+    let mut clients = live_clients();
+    clients.push(tokens_core::ClientId::DevinDesktop);
+    clients
+}
+
+// OpenClaw can drive Codex in the user's own home. In that case the scan also
+// needs OpenClaw's mirrors. Never infer ownership from a project's directory.
+fn openclaw_rollout(path: &Path) -> bool {
+    if !path
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("rollout-"))
+        || !path
+            .extension()
+            .is_some_and(|extension| extension == "jsonl")
+    {
+        return false;
+    }
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    let mut header = Vec::new();
+    if BufReader::new(file)
+        .take(512 * 1024)
+        .read_until(b'\n', &mut header)
+        .is_err()
+    {
+        return false;
+    }
+    #[derive(Deserialize)]
+    struct Header {
+        r#type: String,
+        payload: Origin,
+    }
+    #[derive(Deserialize)]
+    struct Origin {
+        originator: String,
+    }
+    serde_json::from_slice::<Header>(&header).is_ok_and(|event| {
+        event.r#type == "session_meta"
+            && event
+                .payload
+                .originator
+                .trim()
+                .eq_ignore_ascii_case("openclaw")
+    })
+}
 
 pub async fn collect_codex_changes(
     config: &Config,
@@ -247,7 +297,7 @@ pub async fn collect_live_changes(
     paths: Option<Vec<PathBuf>>,
 ) -> Result<ScanBatch> {
     let Some(paths) = paths else {
-        return collect(config, cache, LIVE_CLIENTS, None).await;
+        return collect(config, cache, &live_scan_clients(), None).await;
     };
     // Exec captures are superseded by matching rollouts in other files. Keep that
     // cross-file lookup when a capture changes, or it could be charged twice.
@@ -261,9 +311,6 @@ pub async fn collect_live_changes(
             .iter()
             .any(|root| path.starts_with(root.canonicalize().unwrap_or_else(|_| root.clone())))
     });
-    if capture_changed {
-        return collect(config, cache, LIVE_CLIENTS, None).await;
-    }
     let watch = crate::codex_watch::WatchRoots::from_config(config);
     let mut scan = tokens_core::scanner::ScanResult::default();
     let mut selected = Vec::new();
@@ -276,7 +323,14 @@ pub async fn collect_live_changes(
         match watch.classify_file(&path) {
             Some((tokens_core::ClientId::Codex, target)) => {
                 add_client(tokens_core::ClientId::Codex);
+                if openclaw_rollout(&target) {
+                    add_client(tokens_core::ClientId::OpenClaw);
+                }
                 scan.get_mut(tokens_core::ClientId::Codex).push(target);
+            }
+            Some((tokens_core::ClientId::Claude, target)) => {
+                add_client(tokens_core::ClientId::Claude);
+                scan.get_mut(tokens_core::ClientId::Claude).push(target);
             }
             Some((tokens_core::ClientId::Antigravity, target)) => {
                 add_client(tokens_core::ClientId::Antigravity);
@@ -292,7 +346,13 @@ pub async fn collect_live_changes(
                 scan.get_mut(tokens_core::ClientId::AntigravityCli)
                     .push(target);
             }
-            _ => {
+            Some((client, _)) => {
+                add_client(client);
+                if client == tokens_core::ClientId::DevinCli {
+                    add_client(tokens_core::ClientId::DevinDesktop);
+                }
+            }
+            None => {
                 // Allow direct Codex paths passed by tests outside default watch roots.
                 if path.extension().and_then(|s| s.to_str()) == Some("jsonl")
                     || tokens_core::sessions::codex::is_rollout_archive(&path)
@@ -304,11 +364,23 @@ pub async fn collect_live_changes(
         }
     }
     if selected.is_empty() {
-        return collect(config, cache, LIVE_CLIENTS, None).await;
+        return collect(config, cache, &live_scan_clients(), None).await;
     }
-    // A legacy notification supplies only the JSONL path. Reconcile the complete
-    // selected sources so SQLite keeps its precedence for sessions and response IDs.
-    if !scan.get(tokens_core::ClientId::Antigravity).is_empty() {
+    // Directly ingest append-only logs and individual Antigravity databases. Other
+    // tools can split or mirror a single snapshot across files. Reconcile those
+    // tools with their existing scanner, without scanning unrelated clients.
+    if capture_changed
+        || !scan.get(tokens_core::ClientId::Antigravity).is_empty()
+        || selected.iter().any(|client| {
+            !matches!(
+                client,
+                tokens_core::ClientId::Codex
+                    | tokens_core::ClientId::Claude
+                    | tokens_core::ClientId::Antigravity
+                    | tokens_core::ClientId::AntigravityCli
+            )
+        })
+    {
         return collect(config, cache, &selected, None).await;
     }
     let db_clients: Vec<_> = selected
@@ -415,6 +487,7 @@ async fn collect(
             covered_devin_keys: HashSet::new(),
             codex_turns: Vec::new(),
             codex_activity: Vec::new(),
+            other_activity: Default::default(),
             antigravity_spawns: crate::antigravity_subagents::collect_spawns(
                 &config.home_dir,
                 selected,
@@ -451,6 +524,7 @@ async fn collect(
         .collect();
     let mut codex_turns = Vec::new();
     let mut codex_activity = Vec::new();
+    let mut other_activity = crate::conversations::ActivityBatch::new();
     let mut invalidated_turn_ids = Vec::new();
     let mut analytics_errors = Vec::new();
     if active_selected.contains(&tokens_core::ClientId::Codex) {
@@ -476,6 +550,7 @@ async fn collect(
         if !active_selected.contains(&client) {
             continue;
         }
+        let activity = other_activity.entry(client.as_str()).or_default();
         for path in source_paths(&scan, client) {
             if client == tokens_core::ClientId::OpenCode
                 && !matches!(
@@ -487,6 +562,9 @@ async fn collect(
             }
             match cache.other_turns.read(client.as_str(), &path) {
                 Ok(outcome) => {
+                    for (session, observation) in outcome.activity {
+                        activity.observe(&session, observation);
+                    }
                     if client == tokens_core::ClientId::OpenCode {
                         open_code_sqlite_ids.extend(outcome.covered_ids);
                     }
@@ -504,6 +582,13 @@ async fn collect(
     if active_selected.contains(&tokens_core::ClientId::OpenCode) && !open_code_legacy.is_empty() {
         match crate::turn_analytics::parse_opencode_legacy(open_code_legacy) {
             Ok(outcome) => {
+                let activity = other_activity.entry("opencode").or_default();
+                for (session, observation) in outcome.activity {
+                    let key = serde_json::to_string(&("opencode", &session, &observation.turn_id))?;
+                    if !open_code_sqlite_ids.contains(&key) {
+                        activity.observe(&session, observation);
+                    }
+                }
                 codex_turns.extend(
                     outcome
                         .turns
@@ -808,6 +893,7 @@ async fn collect(
         covered_devin_keys,
         codex_turns,
         codex_activity,
+        other_activity,
         antigravity_spawns: crate::antigravity_subagents::collect_spawns(
             &config.home_dir,
             selected,
@@ -1305,6 +1391,8 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
     }
     tx.commit()?;
     db.conversations.record(&batch.codex_activity);
+    db.conversations
+        .record_other(batch.other_activity, batch.is_live, &batch.result.sources);
     record_cache.revision = batch.result.revision;
     db.persisted_records = Some(record_cache);
     Ok(batch.result)

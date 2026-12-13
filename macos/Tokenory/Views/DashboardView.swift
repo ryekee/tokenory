@@ -1,4 +1,4 @@
-// [INPUT]: Observable ledger, device scope, dashboard visibility and toolbar actions.
+// [INPUT]: Observable ledger, device scope, menu selections with tool and session IDs, visibility and toolbar actions.
 // [OUTPUT]: Retained pages, separate Conversations and Details sidebar entries, a unified native toolbar and a resizable sidebar.
 // [POS]: Sizes pages before their first report and pauses queries and sidebar time updates while hidden.
 import AppKit
@@ -310,7 +310,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
     private var records: RecordWorkspace?
     private var conversationPage: ConversationsView?
 
-    func openConversation(_ id: String) {
+    func openConversation(_ id: UsageConversation.ID) {
         store.conversations.open(id)
         if section == .conversations { refresh() } else { show(.conversations) }
     }

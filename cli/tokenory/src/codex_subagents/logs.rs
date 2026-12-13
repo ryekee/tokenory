@@ -1,5 +1,5 @@
-// [INPUT]: Metadata and explicit user-input events from plain and compressed Codex rollouts.
-// [OUTPUT]: Owned thread identity, spawn evidence and user-turn lifecycle evidence without message text.
+// [INPUT]: Metadata, user input and attributed resumptions from plain and compressed Codex rollouts.
+// [OUTPUT]: Owned threads, spawn evidence, user turns and separately flagged live continuations.
 // [POS]: Log decoding boundary. User messages are read only to recognize legacy input and are never retained.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use anyhow::Result;
@@ -20,7 +20,7 @@ pub(crate) struct ThreadActivity {
     pub(crate) started_ms: i64,
     pub(crate) provider: Option<String>,
     pub(crate) kind: ThreadKind,
-    pub(crate) main_turns: Vec<UserTurn>,
+    pub(crate) main_turns: Vec<MainTurn>,
 }
 
 #[derive(Clone)]
@@ -34,8 +34,9 @@ pub(crate) enum ThreadKind {
 }
 
 #[derive(Clone)]
-pub(crate) struct UserTurn {
+pub(crate) struct MainTurn {
     pub(crate) id: String,
+    pub(crate) continuation: bool,
     pub(crate) started_ms: i64,
     pub(crate) model: Option<String>,
     pub(crate) mixed_models: bool,
@@ -84,6 +85,7 @@ impl CachedActivity {
 struct PendingTurn {
     started_ms: i64,
     user_input: bool,
+    continuation: bool,
     last_ms: i64,
     outcome: Option<&'static str>,
     model: Option<String>,
@@ -200,7 +202,7 @@ fn main_turn_belongs_to_owner(
                 .is_some_and(|(turn_ms, owner_ms)| turn_ms > owner_ms))
 }
 
-fn legacy_human_input(payload: &Value) -> bool {
+pub(crate) fn legacy_human_input(payload: &Value) -> bool {
     nonempty(&payload["message"]).is_some_and(|message| {
         // Codex has also emitted these injected blocks as legacy user events.
         ![
@@ -212,6 +214,43 @@ fn legacy_human_input(payload: &Value) -> bool {
         .iter()
         .any(|prefix| message.trim_start().starts_with(prefix))
     })
+}
+
+pub(crate) fn human_input_turn(payload: &Value) -> Option<&str> {
+    let metadata = &payload["internal_chat_message_metadata_passthrough"];
+    let kinds = metadata["content_item_kinds"].as_array()?;
+    nonempty(&metadata["turn_id"]).filter(|_| {
+        kinds
+            .iter()
+            .any(|kind| matches!(kind.as_str(), Some("user.text" | "user.image")))
+    })
+}
+
+// A recovered task emits another task_started, often with a different ID
+// and no user message. Accept only explicit triggers in an owned main thread.
+pub(crate) fn resumes_main_task(
+    payload: &Value,
+    id: &str,
+    has_user: impl FnOnce() -> bool,
+    owned: impl Fn(&str) -> bool,
+) -> bool {
+    let attribution = &payload["turn_attribution"];
+    if nonempty(&attribution["turn_id"]) != Some(id) {
+        return false;
+    }
+    let parent = nonempty(&attribution["parent_turn_id"]);
+    match attribution["turn_trigger"].as_str() {
+        Some("goal") => {
+            parent.is_some_and(&owned) && nonempty(&attribution["root_turn_id"]).is_some_and(owned)
+        }
+        Some("app_update_resume" | "daemon_recovery" | "resume_interrupted_task") => {
+            parent.is_none() && has_user()
+        }
+        // A message from another thread has an external parent. Its receiving
+        // thread must already be a conversation with the user.
+        Some("app_tool_send_message") => parent.is_some() && has_user(),
+        _ => false,
+    }
 }
 
 fn parse(path: &Path, mut reader: impl BufRead) -> Result<Option<ThreadActivity>> {
@@ -250,6 +289,8 @@ fn parse(path: &Path, mut reader: impl BufRead) -> Result<Option<ThreadActivity>
                 r#""token_usage_record""#,
                 r#""function_call""#,
                 r#""custom_tool_call""#,
+                r#""function_call_output""#,
+                r#""custom_tool_call_output""#,
             ]
             .iter()
             .any(|marker| line.contains(marker));
@@ -300,7 +341,10 @@ fn parse(path: &Path, mut reader: impl BufRead) -> Result<Option<ThreadActivity>
             continue;
         };
         let explicit_turn = nonempty(&payload["turn_id"]);
-        if let Some(turn) = explicit_turn.or(active.as_deref()).and_then(|id| turns.get_mut(id)) {
+        if let Some(turn) = explicit_turn
+            .or(active.as_deref())
+            .and_then(|id| turns.get_mut(id))
+        {
             if turn.outcome.is_none() {
                 if let Some(ms) = timestamp(&row["timestamp"]) {
                     turn.last_ms = turn.last_ms.max(ms);
@@ -319,13 +363,29 @@ fn parse(path: &Path, mut reader: impl BufRead) -> Result<Option<ThreadActivity>
                 active = None;
                 if let (Some(id), Some(started_ms)) = (explicit_turn, timestamp(&row["timestamp"]))
                 {
-                    if nonempty(&payload["turn_attribution"]["parent_turn_id"]).is_none()
+                    let continuation = resumes_main_task(
+                        payload,
+                        id,
+                        || {
+                            turns
+                                .values()
+                                .any(|t| t.user_input && t.started_ms < started_ms)
+                        },
+                        |key| {
+                            turns.get(key).is_some_and(|t| {
+                                (t.user_input || t.continuation) && t.started_ms < started_ms
+                            })
+                        },
+                    );
+                    if (continuation
+                        || nonempty(&payload["turn_attribution"]["parent_turn_id"]).is_none())
                         && main_turn_belongs_to_owner(current_owner, id, started_ms, copied_history)
                     {
                         // Keep the earliest start and evidence already seen for this ID.
                         let turn = turns.entry(id.to_owned()).or_insert(PendingTurn {
                             started_ms,
                             user_input: false,
+                            continuation,
                             last_ms: started_ms,
                             outcome: None,
                             model: None,
@@ -363,21 +423,9 @@ fn parse(path: &Path, mut reader: impl BufRead) -> Result<Option<ThreadActivity>
                 }
             }
             ("response_item", "message") if payload["role"] == "user" => {
-                let metadata = &payload["internal_chat_message_metadata_passthrough"];
-                if metadata["content_item_kinds"]
-                    .as_array()
-                    .is_some_and(|kinds| {
-                        kinds
-                            .iter()
-                            .any(|kind| matches!(kind.as_str(), Some("user.text" | "user.image")))
-                    })
-                {
-                    if let Some(turn) =
-                        nonempty(&metadata["turn_id"]).and_then(|id| turns.get_mut(id))
-                    {
-                        if timestamp(&row["timestamp"]).is_some_and(|ms| ms >= turn.started_ms) {
-                            turn.user_input = true;
-                        }
+                if let Some(turn) = human_input_turn(payload).and_then(|id| turns.get_mut(id)) {
+                    if timestamp(&row["timestamp"]).is_some_and(|ms| ms >= turn.started_ms) {
+                        turn.user_input = true;
                     }
                 }
             }
@@ -387,13 +435,16 @@ fn parse(path: &Path, mut reader: impl BufRead) -> Result<Option<ThreadActivity>
     if let Some(activity) = &mut owner {
         activity.main_turns = turns
             .into_iter()
-            .filter(|(_, turn)| turn.user_input)
-            .map(|(id, turn)| UserTurn {
+            .filter(|(_, turn)| turn.user_input || turn.continuation)
+            .map(|(id, turn)| MainTurn {
+                continuation: turn.continuation,
                 started_ms: turn.started_ms,
                 model: turn.model.filter(|_| !turn.mixed_models),
                 mixed_models: turn.mixed_models,
                 last_ms: turn.last_ms,
-                outcome: turn.outcome.or_else(|| (active.as_ref() != Some(&id)).then_some("unknown")),
+                outcome: turn
+                    .outcome
+                    .or_else(|| (active.as_ref() != Some(&id)).then_some("unknown")),
                 id,
             })
             .collect();

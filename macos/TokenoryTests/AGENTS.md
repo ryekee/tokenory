@@ -1,7 +1,7 @@
 # macos/TokenoryTests/
 > L2 | Parent: ../../AGENTS.md
 
-ConversationTests.swift: 在隔离账本和实际 worker 上检查中英文窗口的独立侧栏导航、对话分组及当前、已中止、已完成回合的列对齐、长短耗时与计时刷新、测速列表的请求数列、截断标题提示、隔离剪贴板复制会话 ID、菜单三列定位与跳转、会话增减时的弹窗高度与顶边、屏幕限高、快速返回和上层滚动恢复、Claude 和 Codex 同名 ID、记录与测速翻页、计价、增量用量、回合完成及离页停查。
+ConversationTests.swift: 在隔离账本和实际 worker 上检查中英文窗口的独立侧栏导航、对话分组及当前、已中止、已完成回合的列对齐、长短耗时与计时刷新、测速列表的请求数列、截断标题提示、隔离剪贴板复制会话 ID、菜单三列定位与跳转、会话增减时的弹窗高度与顶边、屏幕限高、快速返回和上层滚动恢复、Claude 和 Codex 同 ID 并行时的两处入口与独立结束、活动更新与静默过期、记录与测速翻页、计价、增量用量、回合完成及离页停查。
 BrandPresentationTests.swift: 验证品牌映射、模板资源、Gemini 图标的原生绘制面积及金额格式。
 DeviceUsageSnapshotTests.swift: 验证整台设备替换、跨设备数值累加、按日期/模型去重计数、子代理筛选、Antigravity App/CLI 归属和旧版快照兼容性，以及跨代快照的下月预测、请求样本、每日均值与零 Token 请求的缺价。
 EngineClientTests.swift: 验证引擎协议客户端和分块大目录解析。覆盖实际进程的快照分块、普通与快照请求的超时操作名和错误后的请求。

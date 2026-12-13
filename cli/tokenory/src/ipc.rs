@@ -1,5 +1,5 @@
 // [INPUT]: 接收原生应用的 JSON 请求，读取采集和价格数据。
-// [OUTPUT]: 输出协议响应、HUD 与菜单栏使用的实时合计及工具分组、设置费率目录及准确切档边界、明细有效单价、分页记录、系统时区设置、分块设备快照、有效来源、多工具对话详情与 Codex 动态、回合及 Agent 工时查询、扫描状态和账本更新事件。
+// [OUTPUT]: 输出协议响应、HUD 与菜单栏使用的实时合计及工具分组、设置费率目录及准确切档边界、明细有效单价、分页记录、系统时区设置、分块设备快照、有效来源、多工具对话详情与活动变化、回合及 Agent 工时查询、扫描状态和账本更新事件。
 // [POS]: 单写者 worker 协调采集、查询与计价。启动时先合并官方费率和上游目录，再为新模型补价。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -440,7 +440,7 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
     let mut savings_due = Instant::now() + Duration::from_millis(250);
     let mut watcher = crate::codex_watch::start(&config)
         .map_err(|error| {
-            eprintln!("Codex live watch unavailable; periodic scanning remains active: {error}");
+            eprintln!("Live source watch unavailable; periodic scanning remains active: {error}");
             error
         })
         .ok();
@@ -513,7 +513,7 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
            },
            _=>{let result=execute(db,&mut config,&mut claude_titles,&r.operation,r.payload);
                if r.operation == "updateSettings" && result.is_ok() {
-                   watcher = crate::codex_watch::start(&config).map_err(|error| { eprintln!("Codex watch reconfiguration failed: {error}"); error }).ok();
+                   watcher = crate::codex_watch::start(&config).map_err(|error| { eprintln!("Live watch reconfiguration failed: {error}"); error }).ok();
                    active_files = crate::codex_watch::ActiveFiles::new(&config);
                    live_rescan = true; live_due = Some(Instant::now());
                }

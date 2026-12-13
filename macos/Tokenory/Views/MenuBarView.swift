@@ -1,5 +1,5 @@
 // [INPUT]: The saved menu bar icon style, today-only usage, weighted turn speed, active conversations, collection state, Sparkle updates and HUD visibility.
-// [OUTPUT]: Compact status item, top-anchored panel, aligned conversations with clipped-title help and a proportional tool strip.
+// [OUTPUT]: Compact status item, top-anchored panel, tool-scoped live conversation links and a proportional tool strip.
 // [POS]: Status item lifecycle and native menu content. The global store owns clock and timezone changes.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -424,21 +424,22 @@ private final class MenuHairline: NSView {
 
 /// The title and usage share a leading edge. The speed and tool totals share a trailing edge.
 private final class MenuConversationRow: ActionButton {
-    let conversationID: String
+    let conversationID: UsageConversation.ID
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
     override var isFlipped: Bool { true }
 
     init(conversation: ConversationSummary, width: CGFloat, action: @escaping () -> Void) {
-        conversationID = conversation.id
+        conversationID = conversation.conversationID
         super.init("", action: action)
         frame = NSRect(x: 0, y: 0, width: width, height: 58)
         isBordered = false
         hoverCornerRadius = 8
-        setAccessibilityIdentifier("menu-active-conversation-\(conversation.id)")
+        setAccessibilityIdentifier("menu-active-conversation-\(conversation.rowID)")
         let count = conversation.records == 0 ? "—" : compactTokens(conversation.tokens)
         let speed = conversation.speedText
-        let values = [count + " toks", conversation.costText, speed]
-        setAccessibilityLabel([conversation.name, L("usage.tokens") + " " + count,
+        let values = [conversation.records > 0 ? count + " toks" : "—", conversation.costText, speed]
+        let spokenName = conversation.title == nil ? conversation.name : clientName(conversation.client) + ", " + conversation.name
+        setAccessibilityLabel([spokenName, L("usage.tokens") + " " + count,
                                L("menubar.cost") + " " + conversation.costText,
                                L("menubar.speed") + " " + speed].joined(separator: ", "))
 
@@ -715,7 +716,7 @@ final class MenuBarView: TopView {
     private var updateSubscriptions: Set<AnyCancellable> = []
     private var retrying = false
     var dismiss: () -> Void = {}
-    var openThread: (String) -> Void = { openConversation($0) }
+    var openThread: (UsageConversation.ID) -> Void = { openConversation($0) }
     var showingWarning: Bool { warning.popup?.isShown == true }
     var warningWindow: NSWindow? { warning.popup?.contentViewController?.view.window }
     override var fittingSize: NSSize { frame.size }
@@ -971,7 +972,7 @@ final class MenuBarView: TopView {
             let card = MenuInsetCard(frame: NSRect(x: 0, y: y, width: Self.contentWidth, height: cardHeight))
             var rowY = inset
             for conversation in conversations {
-                let id = conversation.id
+                let id = conversation.conversationID
                 let row = MenuConversationRow(conversation: conversation, width: Self.contentWidth - inset * 2) { [weak self] in
                     guard let self else { return }
                     self.dismiss()

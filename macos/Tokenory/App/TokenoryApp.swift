@@ -1,5 +1,5 @@
 // [INPUT]: AppKit window controllers and native window lifecycle events.
-// [OUTPUT]: Dashboard access even without a status item, direct conversation navigation and separate Settings.
+// [OUTPUT]: Dashboard access even without a status item, tool-scoped conversation navigation and separate Settings.
 import AppKit
 import Combine
 
@@ -30,7 +30,7 @@ final class SystemClockObserver: NSObject {
 func openDashboard() { (NSApp.delegate as? AppDelegate)?.showDashboard() }
 
 @MainActor
-func openConversation(_ id: String) {
+func openConversation(_ id: UsageConversation.ID) {
     (NSApp.delegate as? AppDelegate)?.showConversation(id)
 }
 
@@ -193,7 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let dashboard { bringForward(dashboard) }
     }
 
-    func showConversation(_ id: String) {
+    func showConversation(_ id: UsageConversation.ID) {
         showDashboard()
         (dashboard?.contentView as? DashboardView)?.openConversation(id)
     }

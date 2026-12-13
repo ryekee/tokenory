@@ -1,13 +1,17 @@
 // [INPUT]: Native transcripts, agent databases, and the client catalog.
-// [OUTPUT]: Completed turns, local titles shared with conversation details, recorded or estimated timing and source capabilities.
+// [OUTPUT]: Completed turns, per-session activity snapshots, local titles, timing and source capabilities.
 // [POS]: Additional-client parsing boundary; never retain message or tool content.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 mod antigravity;
 mod cline;
 mod gemini;
 mod kimi;
-mod session_titles;
+mod live_inputs;
 mod qwen;
+mod session_titles;
+mod transcript_activity;
+#[cfg(test)]
+mod transcript_activity_tests;
 
 use crate::{
     codex_turns::CodexTurn,
@@ -50,14 +54,50 @@ struct Pending {
     response_speeds: HashMap<String, Option<InferenceSpeed>>,
     latest_response: Option<String>,
     tools: HashSet<String>,
+    activity: transcript_activity::Evidence,
 }
+/// One main turn per session and source. Keep terminal observations so an older
+/// open turn cannot resurface after a new one has finished.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TurnActivity {
+    pub turn_id: String,
+    pub start_ms: i64,
+    pub last_ms: i64,
+    pub model: Option<String>,
+    /// Cumulative generated tokens and timestamp of the matching usage sample.
+    pub sample: Option<(i64, i64)>,
+    pub active: bool,
+}
+
+impl TurnActivity {
+    pub(crate) fn order(&self) -> (i64, i64, bool, &str) {
+        (self.start_ms, self.last_ms, !self.active, &self.turn_id)
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct ParseOutcome {
     pub turns: Vec<CodexTurn>,
     pub invalidated_ids: Vec<String>,
     pub covered_ids: HashSet<String>,
+    pub(crate) activity: HashMap<String, TurnActivity>,
 }
 impl ParseOutcome {
+    pub(crate) fn observe(&mut self, session: &str, activity: TurnActivity) {
+        if session.trim().is_empty()
+            || activity.turn_id.trim().is_empty()
+            || activity.start_ms <= 0
+            || activity.last_ms < activity.start_ms
+            || self
+                .activity
+                .get(session)
+                .is_some_and(|old| old.order() > activity.order())
+        {
+            return;
+        }
+        self.activity.insert(session.to_owned(), activity);
+    }
+
     fn record(&mut self, pending: Pending, client: &str) {
         let id = serde_json::to_string(&(client, &pending.session, &pending.id))
             .expect("string identity");
@@ -142,7 +182,10 @@ impl Pending {
             .flatten()
             .filter(|speed| {
                 self.response_speeds.len() == self.responses.len()
-                    && self.response_speeds.values().all(|reported| *reported == Some(*speed))
+                    && self
+                        .response_speeds
+                        .values()
+                        .all(|reported| *reported == Some(*speed))
             });
         Some(CodexTurn {
             id: serde_json::to_string(&(client, &self.session, &self.id)).ok()?,
@@ -197,7 +240,7 @@ pub fn parse_claude_outcome(reader: impl BufRead) -> Result<ParseOutcome> {
                 }));
         if human {
             if let Some(t) = current.take() {
-                result.record(t, "claude");
+                result.record_transcript(t, "claude");
             }
             if let (Some(start), Some(id), Some(session)) = (
                 ms(&d["timestamp"]),
@@ -209,12 +252,51 @@ pub fn parse_claude_outcome(reader: impl BufRead) -> Result<ParseOutcome> {
                     id: id.into(),
                     project: project(d["cwd"].as_str().unwrap_or("")),
                     start,
+                    activity: transcript_activity::Evidence::claude_prompt(&d),
                     ..Default::default()
                 });
             }
             continue;
         }
         let Some(t) = &mut current else { continue };
+        let at = ms(&d["timestamp"]);
+        if d["sessionId"].as_str() == Some(t.session.as_str()) {
+            match kind {
+                "api-request" => {
+                    if let Some(at) = at.filter(|at| *at >= t.start) {
+                        t.activity.claude_request(&d, at);
+                    }
+                }
+                "system"
+                    if matches!(
+                        d["subtype"].as_str(),
+                        Some("turn_duration" | "turn_aborted" | "compact_boundary")
+                    ) =>
+                {
+                    t.activity.close(at)
+                }
+                "user"
+                    if content.as_array().is_some_and(|blocks| {
+                        blocks.iter().any(|b| {
+                            b["type"] == "tool_result"
+                                && b["tool_use_id"]
+                                    .as_str()
+                                    .is_some_and(|id| t.tools.contains(id))
+                        })
+                    }) =>
+                {
+                    t.activity.touch(at)
+                }
+                "progress"
+                    if d["parentToolUseID"]
+                        .as_str()
+                        .is_some_and(|id| t.tools.contains(id)) =>
+                {
+                    t.activity.touch(at);
+                }
+                _ => {}
+            }
+        }
         if kind == "user"
             && d["isMeta"] == true
             && (content.is_string()
@@ -235,11 +317,25 @@ pub fn parse_claude_outcome(reader: impl BufRead) -> Result<ParseOutcome> {
         if reasoning.is_some_and(|v| !v.is_null() && v.as_i64().is_none()) {
             t.invalid = true;
         }
-        t.response(
+        let using_tool = content
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_use"));
+        let terminal = d["isApiErrorMessage"] == true
+            || m["model"] == "<synthetic>"
+            || match m["stop_reason"].as_str() {
+                Some("tool_use" | "pause_turn") => false,
+                Some(_) => true,
+                None => !using_tool && m.get("stop_reason").is_none(),
+            };
+        t.transcript_response(
             m["id"].as_str().unwrap_or(""),
             m["model"].as_str().unwrap_or(""),
-            m["usage"]["output_tokens"].as_i64(),
-            reasoning.and_then(Value::as_i64),
+            (
+                m["usage"]["output_tokens"].as_i64(),
+                reasoning.and_then(Value::as_i64),
+            ),
+            at,
+            terminal,
         );
         if let (Some(id), Some(speed)) = (
             m["id"].as_str(),
@@ -270,11 +366,11 @@ pub fn parse_claude_outcome(reader: impl BufRead) -> Result<ParseOutcome> {
             Some("end_turn" | "stop_sequence")
         ) && t.latest_response.as_deref() == m["id"].as_str()
         {
-            t.end = ms(&d["timestamp"]);
+            t.end = at;
         }
     }
     if let Some(t) = current {
-        result.record(t, "claude");
+        result.record_transcript(t, "claude");
     }
     // A partial/corrupt log is not authoritative evidence for deleting history.
     if damaged {
@@ -339,6 +435,7 @@ pub fn parse_devin_outcome(path: &Path) -> Result<ParseOutcome> {
         }
         chain.reverse();
         let mut current = None::<Pending>;
+        let mut summary_ms = None;
         for (node, body) in chain {
             let Ok(d) = serde_json::from_str::<Value>(body) else {
                 damaged = true;
@@ -349,8 +446,9 @@ pub fn parse_devin_outcome(path: &Path) -> Result<ParseOutcome> {
             };
             let m = &d["metadata"];
             if d["role"] == "user" && m["is_user_input"] == true {
+                summary_ms = None;
                 if let Some(t) = current.take() {
-                    result.record(t, "devin-cli");
+                    result.record_transcript(t, "devin-cli");
                 }
                 if let Some(start) = ms(&m["created_at"]) {
                     current = Some(Pending {
@@ -366,18 +464,36 @@ pub fn parse_devin_outcome(path: &Path) -> Result<ParseOutcome> {
                 }
                 continue;
             }
+            if current.is_none() {
+                if d["role"] == "system" && m["extensions"]["devin-rs/summary"].is_object() {
+                    summary_ms = ms(&m["created_at"]);
+                }
+                current = summary_ms.and_then(|at| Pending::devin_continuation(&session, at, &d));
+            }
             let Some(t) = &mut current else { continue };
+            let at = ms(&m["created_at"]);
+            if d["role"] == "tool" {
+                t.activity.touch(at);
+            }
             if d["role"] != "assistant" {
                 continue;
             }
-            t.response(
+            let terminal = match m["finish_reason"].as_str() {
+                Some("tool_calls" | "function_call") => false,
+                Some(_) => true,
+                None => !d["tool_calls"]
+                    .as_array()
+                    .is_some_and(|calls| !calls.is_empty()),
+            };
+            t.transcript_response(
                 m["request_id"].as_str().unwrap_or(""),
                 m["generation_model"]
                     .as_str()
                     .filter(|s| *s != "adaptive")
                     .unwrap_or(""),
-                m["metrics"]["output_tokens"].as_i64(),
-                None,
+                (m["metrics"]["output_tokens"].as_i64(), None),
+                at,
+                terminal,
             );
             if let Some(calls) = d["tool_calls"].as_array() {
                 for call in calls {
@@ -391,11 +507,11 @@ pub fn parse_devin_outcome(path: &Path) -> Result<ParseOutcome> {
             if m["finish_reason"] == "stop"
                 && t.latest_response.as_deref() == m["request_id"].as_str()
             {
-                t.end = ms(&m["created_at"]);
+                t.end = at;
             }
         }
         if let Some(t) = current {
-            result.record(t, "devin-cli");
+            result.record_transcript(t, "devin-cli");
         }
     }
     if damaged {
@@ -420,6 +536,11 @@ pub fn parse_opencode_outcome(path: &Path, client: &str) -> Result<ParseOutcome>
     if !has_legacy {
         return Ok(result);
     }
+    let imports = if client == "micode" {
+        transcript_activity::mimo_imports(&c)?
+    } else {
+        HashSet::new()
+    };
     let sessions = {
         let mut s = c.prepare(
             "SELECT id,directory FROM session WHERE parent_id IS NULL AND revert IS NULL",
@@ -452,7 +573,15 @@ pub fn parse_opencode_outcome(path: &Path, client: &str) -> Result<ParseOutcome>
                 continue;
             };
             if d["role"] == "user" {
-                if let Some(start) = d["time"]["created"].as_i64() {
+                if let Some(start) = transcript_activity::opencode_time(&d["time"]["created"]) {
+                    let background = client == "micode"
+                        && (imports.contains(id)
+                            || matches!(d["agent"].as_str(), Some("dream" | "distill")));
+                    let mut activity =
+                        transcript_activity::Evidence::opencode_prompt(&d, background);
+                    if d["time"]["created"].as_i64().is_none() {
+                        activity.live_only();
+                    }
                     pending.insert(
                         id.clone(),
                         Pending {
@@ -460,6 +589,7 @@ pub fn parse_opencode_outcome(path: &Path, client: &str) -> Result<ParseOutcome>
                             id: id.clone(),
                             project: project(&cwd),
                             start,
+                            activity,
                             ..Default::default()
                         },
                     );
@@ -480,30 +610,49 @@ pub fn parse_opencode_outcome(path: &Path, client: &str) -> Result<ParseOutcome>
             if !t.responses.contains_key(&id) {
                 t.reopen();
             }
+            t.activity.opencode_reply(&d);
             if d.get("error").is_some_and(|v| !v.is_null()) {
                 t.reopened = true;
-            }
-            if d.get("error").is_some_and(|v| !v.is_null())
-                || d["agent"]
-                    .as_str()
-                    .is_some_and(|a| !matches!(a, "main" | "build" | "plan"))
-            {
                 t.invalid = true;
                 continue;
             }
-            opencode_response(t, &id, &d);
-            let mut parts = c.prepare(
-                "SELECT id FROM part WHERE message_id=?1 AND json_extract(data,'$.type')='tool'",
+            if let Some(agent) = d["agent"]
+                .as_str()
+                .filter(|a| !matches!(*a, "main" | "build" | "plan"))
+            {
+                if client == "kilo"
+                    && matches!(
+                        agent,
+                        "architect" | "code" | "debug" | "ask" | "orchestrator"
+                    )
+                {
+                    // Kilo's top-level modes are valid in a parentless session.
+                    // Keep the established scope of completed-turn measurements.
+                    t.activity.live_only();
+                } else {
+                    t.invalid = true;
+                    t.activity.close(None);
+                    continue;
+                }
+            }
+            opencode_response(t, &id, &d, false);
+            let mut parts = c.prepare_cached(
+                "SELECT id,coalesce(json_extract(data,'$.state.time.end'),json_extract(data,'$.state.time.start'))
+                 FROM part WHERE message_id=?1 AND json_extract(data,'$.type')='tool'",
             )?;
-            for part in parts.query_map([&id], |r| r.get::<_, String>(0))? {
-                t.tools.insert(part?);
+            for part in parts.query_map([&id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1).ok()))
+            })? {
+                let (id, at) = part?;
+                t.tools.insert(id);
+                t.activity.touch(at);
             }
             if d["finish"] == "stop" && t.latest_response.as_deref() == Some(id.as_str()) {
                 t.end = d["time"]["completed"].as_i64();
             }
         }
         for t in pending.into_values() {
-            result.record(t, client);
+            result.record_transcript(t, client);
         }
     }
     if damaged {
@@ -577,6 +726,7 @@ pub fn parse_opencode_legacy(paths: &[PathBuf]) -> Result<ParseOutcome> {
                             id: id.to_owned(),
                             project: sessions[&session].clone(),
                             start,
+                            activity: transcript_activity::Evidence::opencode_prompt(d, false),
                             ..Default::default()
                         },
                     );
@@ -588,19 +738,21 @@ pub fn parse_opencode_legacy(paths: &[PathBuf]) -> Result<ParseOutcome> {
                     continue;
                 };
                 t.reopen();
+                t.activity.opencode_reply(d);
                 let Some(id) = d["id"].as_str().filter(|id| {
                     id.starts_with("msg_")
                         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                         && seen.insert(*id)
                 }) else {
                     t.invalid = true;
+                    t.activity.close(None);
                     continue;
                 };
                 if d.get("error").is_some_and(|e| !e.is_null()) || d["summary"] == true {
                     t.invalid = true;
                     continue;
                 }
-                opencode_response(t, id, d);
+                opencode_response(t, id, d, false);
                 match std::fs::read_dir(root.join("part").join(id)) {
                     Ok(parts) => {
                         for part in parts {
@@ -610,6 +762,7 @@ pub fn parse_opencode_legacy(paths: &[PathBuf]) -> Result<ParseOutcome> {
                             }
                             match read_json(&path) {
                                 Ok(p) if p["type"] == "tool" => {
+                                    t.activity.opencode_tool(&p);
                                     if let Some(id) = p["id"].as_str() {
                                         t.tools.insert(id.into());
                                     } else {
@@ -632,7 +785,7 @@ pub fn parse_opencode_legacy(paths: &[PathBuf]) -> Result<ParseOutcome> {
                 }
             }
             for t in pending.into_values() {
-                result.record(t, "opencode");
+                result.record_transcript(t, "opencode");
             }
         }
         if damaged {
@@ -698,7 +851,7 @@ fn parse_opencode_v2(c: &Connection, client: &str) -> Result<(ParseOutcome, Hash
             };
             if kind == "user" {
                 if let Some(t) = pending.take() {
-                    partial.record(t, client);
+                    partial.record_transcript(t, client);
                 }
                 if let Some(start) = d["time"]["created"].as_i64() {
                     pending = Some(Pending {
@@ -706,12 +859,14 @@ fn parse_opencode_v2(c: &Connection, client: &str) -> Result<(ParseOutcome, Hash
                         id,
                         project: project(&cwd),
                         start,
+                        activity: transcript_activity::Evidence::opencode_prompt(&d, false),
                         ..Default::default()
                     });
                 }
             } else if let Some(t) = &mut pending {
                 if kind == "assistant" {
                     t.reopen();
+                    t.activity.opencode_reply(&d);
                     if d.get("error").is_some_and(|e| !e.is_null())
                         || d["time"]["completed"].as_i64().is_none()
                         || d["content"].as_array().is_none()
@@ -719,9 +874,10 @@ fn parse_opencode_v2(c: &Connection, client: &str) -> Result<(ParseOutcome, Hash
                         t.invalid = true;
                         continue;
                     }
-                    opencode_response(t, &id, &d);
+                    opencode_response(t, &id, &d, true);
                     for part in d["content"].as_array().into_iter().flatten() {
                         if part["type"] == "tool" {
+                            t.activity.opencode_tool(part);
                             if let Some(id) = part["id"].as_str() {
                                 t.tools.insert(id.into());
                             } else {
@@ -729,18 +885,23 @@ fn parse_opencode_v2(c: &Connection, client: &str) -> Result<(ParseOutcome, Hash
                             }
                         }
                     }
-                } else if d["outcome"] == "succeeded" {
-                    t.end = d["time"]["created"].as_i64();
                 } else {
-                    t.reopen();
+                    let at = d["time"]["created"].as_i64();
+                    t.activity.close(at);
+                    if d["outcome"] == "succeeded" {
+                        t.end = at;
+                    } else {
+                        t.reopen();
+                    }
                 }
             }
         }
         if let Some(t) = pending {
-            partial.record(t, client);
+            partial.record_transcript(t, client);
         }
         result.turns.extend(partial.turns);
         result.covered_ids.extend(partial.covered_ids);
+        result.activity.extend(partial.activity);
         if !damaged {
             result.invalidated_ids.extend(partial.invalidated_ids);
         }
@@ -748,19 +909,33 @@ fn parse_opencode_v2(c: &Connection, client: &str) -> Result<(ParseOutcome, Hash
     Ok((result, owned))
 }
 
-fn opencode_response(t: &mut Pending, id: &str, d: &Value) {
+fn opencode_response(t: &mut Pending, id: &str, d: &Value, waits_for_idle: bool) {
     // OpenCode reports text output and reasoning in distinct buckets. Without
     // both values, generated tokens cannot be reconstructed.
     let output = d["tokens"]["output"].as_i64().filter(|n| *n >= 0);
     let reasoning = d["tokens"]["reasoning"].as_i64().filter(|n| *n >= 0);
-    t.response(
+    let completed = transcript_activity::opencode_time(&d["time"]["completed"]);
+    // V2 has an explicit idle event. V1 can only continue after a tool request
+    // or an assistant message that is still being written.
+    let terminal = d["summary"] == true
+        || (!waits_for_idle
+            && match d["finish"].as_str() {
+                Some("tool-calls" | "tool_calls" | "tool_use") => false,
+                Some(_) => true,
+                None => completed.is_some(),
+            });
+    t.transcript_response(
         id,
         d["modelID"]
             .as_str()
             .or_else(|| d["model"]["id"].as_str())
             .unwrap_or(""),
-        output.and_then(|o| reasoning.and_then(|r| o.checked_add(r))),
-        reasoning,
+        (
+            output.and_then(|o| reasoning.and_then(|r| o.checked_add(r))),
+            reasoning,
+        ),
+        completed,
+        terminal,
     );
 }
 
@@ -842,7 +1017,7 @@ fn parse_linked_entries(
         let message = &d["message"];
         if d["type"] == "message" && message["role"] == "user" {
             if let Some(t) = current.take() {
-                result.record(t, client);
+                result.record_transcript(t, client);
             }
             if let Some(start) = ms(&d["timestamp"]) {
                 current = Some(Pending {
@@ -859,14 +1034,15 @@ fn parse_linked_entries(
                 if message["api"] == "openclaw-transcript"
                     || matches!(source_model, "delivery-mirror" | "gateway-injected")
                 {
+                    t.activity.close(ms(&d["timestamp"]));
                     seen.insert(id.into(), fingerprint);
                     continue;
                 }
-                if message["idempotencyKey"]
+                let mirror = message["idempotencyKey"]
                     .as_str()
                     .is_some_and(|s| s.starts_with("codex-app-server:"))
-                    || message["__openclaw"]["mirrorOrigin"] == "codex-app-server"
-                {
+                    || message["__openclaw"]["mirrorOrigin"] == "codex-app-server";
+                if mirror {
                     t.invalid = true;
                 }
                 let model = message["responseModel"]
@@ -882,12 +1058,6 @@ fn parse_linked_entries(
                 if reasoning.is_some_and(|r| !r.is_null() && r.as_i64().is_none()) {
                     t.invalid = true;
                 }
-                t.response(
-                    id,
-                    model,
-                    usage["output"].as_i64(),
-                    reasoning.and_then(Value::as_i64),
-                );
                 let mut requests_tools = false;
                 if let Some(blocks) = message["content"].as_array() {
                     for block in blocks {
@@ -901,18 +1071,35 @@ fn parse_linked_entries(
                         }
                     }
                 }
+                let terminal = match message["stopReason"].as_str() {
+                    Some("toolUse" | "tool_use" | "tool_calls") => false,
+                    Some("stop") | None => !requests_tools,
+                    Some(_) => true,
+                };
+                t.transcript_response(
+                    id,
+                    model,
+                    (usage["output"].as_i64(), reasoning.and_then(Value::as_i64)),
+                    ms(&d["timestamp"]),
+                    terminal || mirror,
+                );
                 if message["stopReason"] == "stop" && !requests_tools {
                     t.end = ms(&d["timestamp"]);
                 }
             } else if d["type"] == "message" && message["role"] == "toolResult" {
                 t.reopen();
+                t.activity.touch(ms(&d["timestamp"]));
+            } else if d["type"] == "compaction" {
+                // A linked compaction can extend a running turn, but it
+                // cannot by itself restart a failed or completed request.
+                t.activity.touch(ms(&d["timestamp"]));
             }
         }
         // Comparison hashes keep transcript content out of the retained state.
         seen.insert(id.into(), fingerprint);
     }
     if let Some(t) = current {
-        result.record(t, client);
+        result.record_transcript(t, client);
     }
     if damaged {
         result.invalidated_ids.clear();
@@ -934,12 +1121,17 @@ fn parse_openclaw_turns(path: &Path) -> Result<ParseOutcome> {
             .and_then(|s| s.to_str())
             .is_some_and(|s| s.starts_with("rollout-"))
     {
-        return Ok(ParseOutcome {
-            turns: read_rollout(path, |reader| {
-                crate::codex_turns::parse_client(reader, true, owned_path)
-            })?,
-            ..ParseOutcome::default()
-        });
+        let mut out = read_rollout(path, |reader| {
+            crate::codex_turns::parse_client(reader, true, owned_path.then_some(path))
+        })?;
+        if path.extension().is_some_and(|ext| ext == "zst")
+            || path
+                .components()
+                .any(|part| part.as_os_str() == "archived_sessions")
+        {
+            out.activity.clear();
+        }
+        return Ok(out);
     }
 
     if matches!(
@@ -948,6 +1140,7 @@ fn parse_openclaw_turns(path: &Path) -> Result<ParseOutcome> {
     ) {
         let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         c.execute_batch("BEGIN;")?;
+        let excluded = transcript_activity::mirrors_and_children(&c)?;
         let mut sessions = c.prepare("SELECT DISTINCT session_id FROM transcript_events")?;
         let sessions = sessions.query_map([], |row| row.get::<_, String>(0))?;
         let mut result = ParseOutcome::default();
@@ -963,11 +1156,16 @@ fn parse_openclaw_turns(path: &Path) -> Result<ParseOutcome> {
             )?;
             result.turns.extend(out.turns);
             result.invalidated_ids.extend(out.invalidated_ids);
+            if !excluded.contains(&session) {
+                if let Some(activity) = out.activity.get(&session) {
+                    result.observe(&session, activity.clone());
+                }
+            }
         }
         return Ok(result);
     }
     let file = std::fs::File::open(path)?;
-    if path.extension().and_then(|s| s.to_str()) == Some("zst") {
+    let mut out = if path.extension().and_then(|s| s.to_str()) == Some("zst") {
         parse_linked_transcript(
             std::io::BufReader::new(zstd::Decoder::new(file)?),
             "openclaw",
@@ -975,7 +1173,20 @@ fn parse_openclaw_turns(path: &Path) -> Result<ParseOutcome> {
         )
     } else {
         parse_linked_transcript(std::io::BufReader::new(file), "openclaw", None)
+    }?;
+    // An archived, reset or imported log may end mid-turn. Only the writable
+    // transcript with the same ledger session ID can still be running.
+    let stem = path.file_stem().and_then(|s| s.to_str());
+    if path.extension().is_some_and(|ext| ext == "jsonl")
+        && !path.components().any(|part| {
+            part.as_os_str() == tokens_core::sessions::openclaw::OPENCLAW_IMPORT_ARCHIVE_DIRNAME
+        })
+    {
+        out.activity.retain(|id, _| Some(id.as_str()) == stem);
+    } else {
+        out.activity.clear();
     }
+    Ok(out)
 }
 
 type FileSignature = Vec<(u64, SystemTime)>;
@@ -1104,7 +1315,10 @@ pub struct Report {
     models: Vec<String>,
     clients: Vec<String>,
     turns: Vec<CodexTurn>,
-    #[serde(rename = "conversationTitles", skip_serializing_if = "HashMap::is_empty")]
+    #[serde(
+        rename = "conversationTitles",
+        skip_serializing_if = "HashMap::is_empty"
+    )]
     conversation_titles: HashMap<String, HashMap<String, String>>,
     capabilities: Vec<Capability>,
 }

@@ -1,10 +1,12 @@
 // [INPUT]: Local Codex plain and compressed JSONL events, independently of priced usage records.
-// [OUTPUT]: Completed main-turn metadata, selected inference speed and date/model-scoped reports.
+// [OUTPUT]: Completed main turns, OpenClaw rollout activity including resumed tasks, inference speed and scoped reports.
 // [POS]: External-event validation, unchanged-file cache and private-text-free storage.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
+    codex_subagents::{human_input_turn, legacy_human_input, resumes_main_task},
     db::{revision, Database},
     queries::Filter,
+    turn_analytics::{ParseOutcome, TurnActivity},
 };
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection};
@@ -116,21 +118,25 @@ fn timestamp(v: &Value) -> Option<i64> {
 /// Requires a started and completed turn, unique response totals, and one model.
 /// token_count is intentionally ignored: it describes the same usage stream.
 pub fn parse(reader: impl BufRead) -> Result<Vec<CodexTurn>> {
-    parse_client(reader, false, false)
+    Ok(parse_client(reader, false, None)?.turns)
 }
 
 pub(crate) fn parse_client(
     reader: impl BufRead,
     openclaw: bool,
-    owned_path: bool,
-) -> Result<Vec<CodexTurn>> {
+    owned_path: Option<&Path>,
+) -> Result<ParseOutcome> {
     let mut session = None;
+    let mut openclaw_origin = false;
     let mut project = String::new();
     let mut excluded_session = false;
     let mut turns = BTreeMap::<String, Turn>::new();
     let mut current = None::<String>;
     let mut call_owners = HashMap::<String, String>::new();
     let mut speed_selection = None::<(String, InferenceSpeed)>;
+    // OpenClaw can run Codex in its own home or share the user's Codex home.
+    // The ordinary Codex lane has separate ownership and lifecycle tracking.
+    let mut activity = HashMap::<String, (TurnActivity, bool)>::new();
     for line in reader.lines() {
         let line = line?;
         let Ok(d) = serde_json::from_str::<Value>(&line) else {
@@ -147,14 +153,14 @@ pub(crate) fn parse_client(
         let kind = d["type"].as_str().unwrap_or("");
         let typ = p["type"].as_str().unwrap_or("");
         if kind == "session_meta" {
+            let origin = p["originator"]
+                .as_str()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("openclaw"));
+            openclaw_origin |= origin;
             // Fork rollouts can replay a parent session. Until a causal replay
             // boundary is available, omit them instead of duplicating history.
             excluded_session |= p.get("forked_from_id").is_some_and(|v| !v.is_null())
-                || (!owned_path
-                    && openclaw
-                        != p["originator"]
-                            .as_str()
-                            .is_some_and(|s| s.eq_ignore_ascii_case("openclaw")))
+                || (owned_path.is_none() && openclaw != origin)
                 || session
                     .as_deref()
                     .is_some_and(|s| p["id"].as_str() != Some(s));
@@ -195,6 +201,41 @@ pub(crate) fn parse_client(
             if let Some(id) = &current {
                 turns.entry(id.clone()).or_default();
             }
+            if openclaw && !excluded_session {
+                if let Some((id, start)) = current.as_ref().zip(timestamp(&d["timestamp"])) {
+                    let resumed = resumes_main_task(
+                        p,
+                        id,
+                        || {
+                            activity
+                                .values()
+                                .any(|(turn, main)| *main && turn.start_ms < start)
+                        },
+                        |key| {
+                            activity
+                                .get(key)
+                                .is_some_and(|(turn, main)| *main && turn.start_ms < start)
+                        },
+                    );
+                    if !resumed && !p["turn_attribution"]["parent_turn_id"].is_null() {
+                        continue;
+                    }
+                    // A replayed start must not reactivate an already closed turn.
+                    activity.entry(id.clone()).or_insert_with(|| {
+                        (
+                            TurnActivity {
+                                turn_id: id.clone(),
+                                start_ms: start,
+                                last_ms: start,
+                                model: None,
+                                sample: None,
+                                active: true,
+                            },
+                            resumed,
+                        )
+                    });
+                }
+            }
         }
         let id = p["turn_id"]
             .as_str()
@@ -203,6 +244,21 @@ pub(crate) fn parse_client(
         let Some(id) = id.map(str::to_owned) else {
             continue;
         };
+        if let Some((live, main)) = activity.get_mut(&id).filter(|(turn, _)| turn.active) {
+            if let Some(at) = timestamp(&d["timestamp"]).filter(|at| *at >= live.start_ms) {
+                live.last_ms = live.last_ms.max(at);
+                if kind == "event_msg" && typ == "user_message" {
+                    *main |= legacy_human_input(p);
+                } else if kind == "response_item" && typ == "message" && p["role"] == "user" {
+                    *main |= human_input_turn(p) == Some(id.as_str());
+                }
+            }
+            if kind == "event_msg"
+                && matches!(typ, "task_complete" | "turn_aborted" | "task_aborted")
+            {
+                live.active = false;
+            }
+        }
         if kind == "response_item"
             && matches!(typ, "function_call_output" | "custom_tool_call_output")
         {
@@ -252,6 +308,11 @@ pub(crate) fn parse_client(
                     } else {
                         t.usage.insert(rid.into(), u);
                         t.total = Some(total);
+                        if let Some((live, _)) = activity.get_mut(&id) {
+                            live.sample = timestamp(&d["timestamp"])
+                                .filter(|at| *at > live.start_ms && total.0 > 0)
+                                .map(|at| (total.0, at));
+                        }
                     }
                 } else {
                     t.invalid = true;
@@ -289,13 +350,38 @@ pub(crate) fn parse_client(
             _ => {}
         }
     }
-    let Some(session) = session else {
-        return Ok(vec![]);
+    let mut result = ParseOutcome::default();
+    let Some(session) = session.filter(|_| !excluded_session) else {
+        return Ok(result);
     };
-    if excluded_session {
-        return Ok(vec![]);
+    // Older OpenClaw agents identify as codex_exec. Their ledger key comes
+    // from the rollout filename. A conflicting UUID cannot safely be joined.
+    let live_session = match owned_path.filter(|_| !openclaw_origin) {
+        Some(path) => match tokens_core::sessions::codex::thread_id_from_rollout_path(path) {
+            Some(id) => (id == session).then_some(session.as_str()),
+            None => tokens_core::sessions::codex::rollout_stem(path),
+        },
+        None => Some(session.as_str()),
+    };
+    for (mut live, _) in activity.into_values().filter(|(_, main)| *main) {
+        if let Some((session, turn)) = live_session.zip(turns.get(&live.turn_id)) {
+            if turn.models.len() == 1 {
+                live.model = turn.models.first().cloned();
+            }
+            let generated = turn
+                .usage
+                .values()
+                .try_fold(0i64, |sum, u| sum.checked_add(u.0));
+            if !live.active
+                || turn.invalid
+                || turn.models.len() != 1
+                || generated != live.sample.map(|s| s.0)
+            {
+                live.sample = None;
+            }
+            result.observe(session, live);
+        }
     }
-    let mut result = Vec::new();
     for (id, t) in turns {
         let Some((end, duration, ttft)) = t.complete else {
             continue;
@@ -337,7 +423,7 @@ pub(crate) fn parse_client(
                 right = b;
             }
         }
-        result.push(CodexTurn {
+        result.turns.push(CodexTurn {
             id: if openclaw {
                 serde_json::to_string(&("openclaw", &session, &id))?
             } else {

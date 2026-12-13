@@ -1,5 +1,5 @@
 // [INPUT]: Local tool sessions, Codex turns with request IDs, independent timing samples and priced records.
-// [OUTPUT]: Local-only conversation reads, full timestamps and distinct current and lifetime speeds.
+// [OUTPUT]: Tool-scoped conversation identity and distinct current and lifetime speeds for live and historical reads.
 // [POS]: Conversation IPC contract and formatting shared by the menu and Conversations.
 import Foundation
 
@@ -50,11 +50,13 @@ struct ConversationSummary: Decodable, Equatable, Sendable {
     let partial: Bool
     let requests: Int64?
     let records: Int
+    var conversationID: UsageConversation.ID { .init(client: client, sessionId: id) }
     var active: Bool { expiresMs != nil }
     var name: String { title ?? clientName(client) + " · " + String(id.suffix(8)) }
     var rowID: String { client == "codex" ? id : client + ":" + id }
-    var costText: String { ConversationText.price(cost, partial: partial) }
-    var speedText: String { ConversationText.speed(speed) }
+    var costText: String { records > 0 ? ConversationText.price(cost, partial: partial) : "—" }
+    var averageSpeedText: String { ConversationText.speed(averageSpeed) }
+    var speedText: String { active ? ConversationText.speed(speed) : averageSpeedText }
 }
 
 struct ConversationTurn: Decodable, Identifiable, Equatable, Sendable {

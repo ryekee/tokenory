@@ -1,5 +1,5 @@
 // [INPUT]: Isolated Codex and Claude logs, the bundled engine, real AppKit views and controlled asynchronous replies.
-// [OUTPUT]: Aligned session, live turn and menu columns, title help, ID copying, navigation, paging, pricing and lifecycle regressions.
+// [OUTPUT]: Tool-scoped live menu and dashboard navigation, aligned columns, paging, pricing and lifecycle regressions.
 import AppKit
 import XCTest
 @testable import Tokenory
@@ -50,6 +50,41 @@ final class ConversationTests: XCTestCase {
     }
 
     private func views(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(views) }
+
+    func testLiveToolsRefreshOnActivityAndExpireWithoutALedgerWrite() async throws {
+        actor Activity {
+            var deadline = Date.now.addingTimeInterval(60)
+            var updated = false
+            func startExpiry() {
+                updated = true
+                deadline = .now.addingTimeInterval(1)
+            }
+            func read() -> ConversationReport {
+                let row = ConversationSummary(client: "claude", id: "pending", title: nil,
+                                              model: updated ? "claude-sonnet-4" : nil, lastMs: 0,
+                                              expiresMs: Int64(deadline.timeIntervalSince1970 * 1000),
+                                              turnCount: 0, durationMs: 0, speed: nil, averageSpeed: nil,
+                                              tokens: 0, cost: nil, partial: false, requests: nil, records: 0)
+                let rows = Date.now < deadline ? [row] : []
+                return .init(revision: 1, total: rows.count, sessions: rows, turns: [], details: [], timings: [])
+            }
+        }
+        let source = Activity()
+        let state = ConversationStore { _ in await source.read() }
+        state.changed(revision: 1)
+        state.showPage(filter: .init())
+        await state.prepareMenu()
+        defer { state.pause(); state.setMenuVisible(false) }
+        try await waitFor { state.report?.sessions.count == 1 && state.live.count == 1 }
+        let pending = try XCTUnwrap(state.live.first)
+        XCTAssertEqual(pending.costText, "—")
+        XCTAssertEqual(pending.speedText, "—")
+        await source.startExpiry()
+        state.changed(revision: 1)
+        try await waitFor { state.report?.sessions.first?.model != nil && state.live.first?.model != nil }
+        XCTAssertEqual(state.report?.sessions, state.live)
+        try await waitFor { state.report?.sessions.isEmpty == true && state.live.isEmpty }
+    }
 
     func testCopySessionIDUsesOnlyTheRawID() {
         let pasteboard = NSPasteboard.withUniqueName()
@@ -137,6 +172,130 @@ final class ConversationTests: XCTestCase {
         attachment.name = name + ".png"
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    func testLiveToolsWithSharedSessionIDRouteAndFinishIndependently() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "Tokenory-live-tools-" + UUID().uuidString)
+        let home = root.appending(path: "home"), data = root.appending(path: "data")
+        let codex = home.appending(path: ".codex/sessions"), claude = home.appending(path: ".claude/projects/example")
+        for directory in [data, codex, claude] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        try JSONEncoder().encode(EngineSettings(homeDir: home.path, intervalSeconds: 86400, timezone: "UTC",
+                                               extraScanPaths: [:])).write(to: data.appending(path: "settings.json"))
+        let id = "01912345-1234-7abc-8abc-abcdef123454"
+        let codexID = UsageConversation.ID(client: "codex", sessionId: id)
+        let claudeID = UsageConversation.ID(client: "claude", sessionId: id)
+        let stamp = Date.now.addingTimeInterval(-60)
+        func time(_ sec: Int) -> String { stamp.addingTimeInterval(Double(sec)).ISO8601Format() }
+        let rollout = """
+        {"timestamp":"\(time(0))","type":"session_meta","payload":{"id":"\(id)","source":"cli","thread_source":"user","model_provider":"openai"}}
+        {"timestamp":"\(time(5))","type":"event_msg","payload":{"type":"task_started","turn_id":"coding"}}
+        {"timestamp":"\(time(5))","type":"turn_context","payload":{"turn_id":"coding","model":"gpt-5.3-codex"}}
+        {"timestamp":"\(time(5))","type":"event_msg","payload":{"type":"user_message","message":"input"}}
+        {"timestamp":"\(time(15))","type":"token_usage_record","payload":{"turn_id":"coding","response_id":"c1","usage":{"input_tokens":64000,"output_tokens":500,"reasoning_output_tokens":0},"turn_token_usage":{"output_tokens":500,"reasoning_output_tokens":0}}}
+        {"timestamp":"\(time(15))","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":64000,"output_tokens":500},"total_token_usage":{"input_tokens":64000,"output_tokens":500}}}}
+        """ + "\n"
+        try Data(rollout.utf8).write(to: codex.appending(path: "rollout-2026-11-21T23-59-00-" + id + ".jsonl"))
+        let file = claude.appending(path: id + ".jsonl")
+        let transcript = """
+        {"type":"custom-title","sessionId":"\(id)","customTitle":"Review the release notes"}
+        {"type":"user","uuid":"qa-user-1","sessionId":"\(id)","timestamp":"\(time(1))","message":{"content":"input"}}
+        {"type":"assistant","sessionId":"\(id)","timestamp":"\(time(3))","requestRef":"req-1","message":{"id":"r1","model":"claude-sonnet-4","usage":{"input_tokens":100,"output_tokens":40},"stop_reason":"end_turn"}}
+        {"type":"user","uuid":"qa-user-2","sessionId":"\(id)","timestamp":"\(time(20))","message":{"content":"review"}}
+        {"type":"assistant","sessionId":"\(id)","timestamp":"\(time(30))","requestRef":"req-2","message":{"id":"r2","model":"claude-sonnet-4","content":[{"type":"tool_use","id":"tool1","name":"Read","input":{}}],"usage":{"input_tokens":100,"output_tokens":80},"stop_reason":"tool_use"}}
+        """ + "\n"
+        try Data(transcript.utf8).write(to: file)
+
+        let store = UsageStore(directory: data)
+        let state = store.conversations
+        store.selectDateRange(.all)
+        store.start()
+        defer {
+            state.pause()
+            Task { await store.engine.stop(); try? FileManager.default.removeItem(at: root) }
+        }
+        try await waitFor { store.status?.lastScan != nil }
+        let menu = MenuBarView(store: store)
+        menu.beginPresentation()
+        defer { menu.endPresentation() }
+        let surface = MenuBarSurface(content: menu, reduceTransparency: true)
+        let panel = NSWindow(contentRect: surface.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        panel.contentView = surface
+        let dashboard = DashboardView(store: store)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 720),
+                              styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.contentView = dashboard
+        for host in [panel, window] { host.isReleasedWhenClosed = false; host.orderBack(nil) }
+        defer { window.contentView = nil; window.close(); panel.close() }
+        func action(_ key: String, in view: NSView) -> ActionButton? {
+            views(view).compactMap { $0 as? ActionButton }.first { $0.accessibilityIdentifier() == key }
+        }
+        let codexMenu = "menu-active-conversation-" + id
+        let claudeMenu = "menu-active-conversation-claude:" + id
+        let claudeLive = "conversation-open-claude:" + id
+        let claudeHistory = "conversation-row-claude:" + id
+        menu.openThread = { [weak dashboard] in dashboard?.openConversation($0) }
+        dashboard.show(.conversations)
+        try await waitFor {
+            action(codexMenu, in: menu) != nil && action(claudeMenu, in: menu) != nil &&
+            action("conversation-open-" + id, in: dashboard) != nil && action(claudeLive, in: dashboard) != nil
+        }
+        XCTAssertEqual(Set(state.live.map(\.conversationID)), [codexID, claudeID])
+        let live = try XCTUnwrap(state.live.first { $0.conversationID == claudeID })
+        XCTAssertEqual(live.tokens, 320)
+        XCTAssertEqual(live.speed, 8)
+        XCTAssertEqual(live.averageSpeed, 20)
+        XCTAssertTrue(action(claudeMenu, in: menu)?.accessibilityLabel()?.contains(live.speedText) == true)
+        XCTAssertTrue(action(claudeLive, in: dashboard)?.accessibilityLabel()?.contains(live.speedText) == true)
+        try await Task.sleep(for: .milliseconds(220))
+        try snapshot(surface, "multi-live-menu")
+        try snapshot(dashboard, "multi-live-list")
+
+        try XCTUnwrap(action(claudeMenu, in: menu)).performClick(nil)
+        try await waitFor { state.threadID == claudeID && action("conversation-timings", in: dashboard) != nil }
+        XCTAssertEqual(state.report?.details.count, 2)
+        XCTAssertEqual(state.report?.details.first?.client, "claude")
+        let timings = try XCTUnwrap(action("conversation-timings", in: dashboard))
+        XCTAssertTrue(timings.accessibilityLabel()?.contains(live.averageSpeedText) == true)
+        timings.performClick(nil)
+        try await waitFor { state.report?.timings.count == 1 && action("conversation-timings", in: dashboard) == nil }
+        XCTAssertTrue(views(dashboard).compactMap { $0 as? NSTextField }.contains { $0.stringValue == live.averageSpeedText })
+
+        try XCTUnwrap(action(codexMenu, in: menu)).performClick(nil)
+        try await waitFor { state.threadID == codexID && action("conversation-open-coding", in: dashboard) != nil }
+        XCTAssertFalse(state.showingTimings)
+        try XCTUnwrap(action("conversation-back", in: dashboard)).performClick(nil)
+        try await waitFor { action(claudeLive, in: dashboard) != nil }
+        try XCTUnwrap(action(claudeLive, in: dashboard)).performClick(nil)
+        try await waitFor {
+            state.threadID == claudeID && state.report?.details.first?.client == "claude" &&
+            action("conversation-timings", in: dashboard) != nil
+        }
+        try XCTUnwrap(action("conversation-back", in: dashboard)).performClick(nil)
+        try await waitFor { action(claudeLive, in: dashboard) != nil }
+
+        // Let the worker notify both surfaces without a manual scan or page refresh.
+        let done = """
+        {"type":"user","uuid":"qa-result","sessionId":"\(id)","timestamp":"\(time(40))","message":{"content":[{"type":"tool_result","tool_use_id":"tool1","content":"done"}]}}
+        {"type":"assistant","sessionId":"\(id)","timestamp":"\(time(50))","requestRef":"req-3","message":{"id":"r3","model":"claude-sonnet-4","usage":{"input_tokens":100,"output_tokens":10},"stop_reason":"end_turn"}}
+        """ + "\n"
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(done.utf8))
+        try handle.close()
+        try await waitFor {
+            action(claudeMenu, in: menu) == nil && action(claudeLive, in: dashboard) == nil &&
+            action(claudeHistory, in: dashboard) != nil
+        }
+        XCTAssertEqual(state.live.map(\.conversationID), [codexID])
+        XCTAssertNotNil(action(codexMenu, in: menu))
+        XCTAssertNotNil(action("conversation-open-" + id, in: dashboard))
+        let finished = try XCTUnwrap(state.report?.sessions.first { $0.conversationID == claudeID })
+        XCTAssertFalse(finished.active)
+        XCTAssertEqual(finished.tokens, 430)
+        XCTAssertEqual(finished.turnCount, 2)
+        XCTAssertTrue(action(claudeHistory, in: dashboard)?.accessibilityLabel()?.contains(finished.averageSpeedText) == true)
     }
 
     func testLiveMenuDashboardDrillDownAndCompletion() async throws {
@@ -396,7 +555,7 @@ final class ConversationTests: XCTestCase {
             var dismissed = false
             menu.dismiss = { dismissed = true }
             menu.openThread = { [weak dashboard] id in
-                XCTAssertEqual(id, ids[0])
+                XCTAssertEqual(id, UsageConversation.ID(client: "codex", sessionId: ids[0]))
                 dashboard?.openConversation(id)
             }
             let currentButton = try XCTUnwrap(views(menu).compactMap { $0 as? NSButton }.first {

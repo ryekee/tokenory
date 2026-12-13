@@ -1,11 +1,13 @@
-// [INPUT]: Verified Codex rollout metadata, user-turn starts, and revision-scoped effective ledger totals per session and day.
-// [OUTPUT]: Scoped spawn counts, Tokens and available ledger estimates, grouped under verified parent conversations.
+// [INPUT]: Verified Codex rollouts, explicit user turns, live continuations and effective ledger totals.
+// [OUTPUT]: Scoped agent totals and shared user-input and resumption detection for native and OpenClaw rollouts.
 // [POS]: Stores evidence separately from pricing and completed-turn speed data.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 mod logs;
 
 use logs::ThreadKind;
-pub(crate) use logs::{Cache, ThreadActivity};
+pub(crate) use logs::{
+    human_input_turn, legacy_human_input, resumes_main_task, Cache, ThreadActivity,
+};
 
 use crate::queries::Filter;
 use anyhow::{ensure, Context, Result};
@@ -154,7 +156,8 @@ pub(crate) fn persist(
             parent_id,
             depth
         ])? > 0;
-        for user_turn in &activity.main_turns {
+        // A recovery or agent continuation isn't another user request.
+        for user_turn in activity.main_turns.iter().filter(|turn| !turn.continuation) {
             changed |= turn.execute(params![
                 activity.id,
                 user_turn.id,

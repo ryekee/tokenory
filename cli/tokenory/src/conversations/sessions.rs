@@ -1,5 +1,5 @@
 // [INPUT]: Non-Codex local session IDs, coverage choices, agent ownership and completed timing samples.
-// [OUTPUT]: Session discovery, lifetime totals, and separate pages for ledger records and measured turns.
+// [OUTPUT]: Session discovery, lifetime totals (also before first usage), records and measured turns.
 // [POS]: Tool and session ID are inseparable. Never assign prices to a turn by proximity in time.
 use super::{read_details, Detail, Query, Summary, Usage, PAGE};
 use anyhow::Result;
@@ -32,7 +32,7 @@ const SESSION: &str = " AND r.client=?1 AND json_extract(r.body,'$.sessionId')=?
 const SAMPLES: &str = " FROM codex_turns WHERE client!='codex' AND client=?1
     AND json_extract(body,'$.sessionId')=?2 AND json_extract(body,'$.durationMs')>0";
 
-fn usable(client: &str, id: &str) -> bool {
+pub(super) fn usable(client: &str, id: &str) -> bool {
     let id = id.trim();
     if matches!(id, "" | "unknown" | "unknown-session" | "default")
         || id.starts_with("unknown:path:")
@@ -110,7 +110,7 @@ pub(super) fn summary(
     title: Option<String>,
 ) -> Result<Summary> {
     let mut stmt = c.prepare_cached(&format!(
-        "SELECT sum(tokens),count(*),CASE WHEN count(requests)=count(*) THEN sum(requests) END,
+        "SELECT coalesce(sum(tokens),0),count(*),CASE WHEN count(requests)=count(*) THEN sum(requests) END,
                 sum(estimated_cost),count(estimated_cost)!=count(*),
                 max(json_extract(body,'$.timestampMs')),model {LOCAL} {SESSION}"
     ))?;

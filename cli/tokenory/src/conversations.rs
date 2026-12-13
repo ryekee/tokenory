@@ -1,5 +1,5 @@
-// [INPUT]: Local tool sessions, verified Codex activity, effective priced records and completed turns.
-// [OUTPUT]: Searchable cross-tool history, full-session totals, paged records and independent timing samples.
+// [INPUT]: Local main-turn and recovery events, effective priced records and completed turns.
+// [OUTPUT]: Shared live and historical conversation lists, lifetime totals, records and measured turns.
 // [POS]: Read-only ledger projection. Live status stays in the worker and is never synced or restored.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -8,15 +8,18 @@ use crate::{
     config::Config,
     db::{revision, Database},
     queries::{Detail, Filter},
+    turn_analytics::TurnActivity,
 };
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
+mod live;
 mod sessions;
+pub(crate) use live::ActivityBatch;
 
-const INACTIVE_MS: i64 = 10 * 60 * 1000;
+pub(crate) const INACTIVE_MS: i64 = 10 * 60 * 1000;
 const PAGE: usize = 20;
 
 #[derive(PartialEq)]
@@ -24,11 +27,19 @@ struct Marker {
     start: i64,
     last: i64,
     outcome: Option<&'static str>,
+    continuation: Option<Continuation>,
+}
+
+#[derive(PartialEq)]
+struct Continuation {
+    model: Option<String>,
+    provider: Option<String>,
 }
 
 #[derive(Default)]
 pub(crate) struct Activity {
     threads: HashMap<String, HashMap<String, Marker>>,
+    other: HashMap<&'static str, HashMap<String, TurnActivity>>,
     pub(crate) version: u64,
 }
 
@@ -46,6 +57,10 @@ impl Activity {
                     start: turn.started_ms,
                     last: turn.last_ms,
                     outcome: turn.outcome,
+                    continuation: turn.continuation.then(|| Continuation {
+                        model: turn.model.clone(),
+                        provider: thread.provider.clone(),
+                    }),
                 };
                 if let Some(old) = turns.get(&turn.id) {
                     if marker == *old
@@ -240,15 +255,34 @@ fn read_session(
                 json_extract(t.body,'$.generatedTokens')
          FROM codex_main_turn_starts s LEFT JOIN codex_turns t ON t.id=json_array(s.thread_id,s.turn_id)
          WHERE s.thread_id=?1 ORDER BY s.started_ms DESC,s.turn_id DESC")?;
-    let mut rows = stmt.query([id])?;
+    let rows = stmt.query_map([id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<i64>>(3)?,
+            r.get::<_, Option<i64>>(4)?,
+        ))
+    })?;
+    // Render a running continuation with its own ID and timing. Its requests
+    // already belong to this thread, but it must not inflate user-turn counts.
+    let resumed = live.and_then(|(key, marker)| {
+        let context = marker.continuation.as_ref()?;
+        Some(Ok((
+            key.to_owned(),
+            marker.start,
+            context.model.clone(),
+            None,
+            None,
+        )))
+    });
+    let extra = usize::from(resumed.is_some());
     let mut turns = Vec::new();
     let (mut duration, mut output) = (0_i64, 0_i64);
     let mut current = None;
     let mut expires = None;
-    while let Some(r) = rows.next()? {
-        let key: String = r.get(0)?;
-        let start: i64 = r.get(1)?;
-        let completed: Option<i64> = r.get(3)?;
+    for row in resumed.into_iter().chain(rows) {
+        let (key, start, model, completed, generated) = row?;
         let u = by_turn.remove(&key).unwrap_or_default();
         let reported = (u.last > start).then_some(u.last);
         let marker = db.conversations.threads.get(id).and_then(|m| m.get(&key));
@@ -265,7 +299,7 @@ fn read_session(
         // The denominator freezes at the same report as the numerator. The
         // completed-turn analyzer supplies BOTH values after final validation.
         let sample = if let Some(ms) = completed {
-            Some((ms, r.get::<_, i64>(4)?))
+            generated.map(|tokens| (ms, tokens))
         } else if status == "active" {
             reported
                 .filter(|end| live.is_some_and(|(_, marker)| *end <= marker.last))
@@ -284,7 +318,7 @@ fn read_session(
         turns.push(Turn {
             id: key,
             start_ms: start,
-            model: r.get(2)?,
+            model,
             status,
             duration_ms: sample.map(|s| s.0),
             reported_ms: reported,
@@ -292,7 +326,7 @@ fn read_session(
             usage: u,
         });
     }
-    let count = turns.len();
+    let count = turns.len() - extra;
     // Requests without verified human turn evidence remain inspectable and
     // contribute once to the thread. Never assign them by timestamp proximity.
     for (key, u) in by_turn {
@@ -313,7 +347,9 @@ fn read_session(
         id: id.to_owned(),
         title,
         model: turns.first().and_then(|t| t.model.clone()),
-        last_ms: last.max(total.last),
+        last_ms: last
+            .max(total.last)
+            .max(live.map_or(0, |(_, marker)| marker.last)),
         expires_ms: expires,
         turn_count: count,
         duration_ms: duration,
@@ -326,6 +362,7 @@ fn read_session(
 
 fn codex_candidates(
     c: &Connection,
+    config: &Config,
     q: &Query,
     active: &HashMap<&str, (&str, &Marker)>,
 ) -> Result<HashMap<String, i64>> {
@@ -376,6 +413,22 @@ fn codex_candidates(
         }
         // A new prompt can be visible before the first usage sample.
         for (id, (key, marker)) in active {
+            if let Some(context) = &marker.continuation {
+                if let Some(last) = candidates.get_mut(*id) {
+                    *last = marker.last;
+                } else if f
+                    .provider
+                    .as_ref()
+                    .is_none_or(|p| Some(p) == context.provider.as_ref())
+                    && f.model
+                        .as_ref()
+                        .is_none_or(|m| Some(m) == context.model.as_ref())
+                    && live::within_dates(config, f, marker.last)?
+                {
+                    candidates.insert(id.to_string(), marker.last);
+                }
+                continue;
+            }
             let matches:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM codex_main_turn_starts s
                 JOIN codex_activity_threads t ON t.id=s.thread_id WHERE s.thread_id=?1 AND s.turn_id=?2
                 AND (?3 IS NULL OR s.date>=?3) AND (?4 IS NULL OR s.date<=?4)
@@ -419,7 +472,7 @@ pub(crate) fn report(
     // totals and retrieve record bodies for the visible selection.
     let mut grouped = HashMap::new();
     if selected.is_none_or(|client| client == "codex") {
-        let codex = codex_candidates(c, &q, &active)?;
+        let codex = codex_candidates(c, config, &q, &active)?;
         if !codex.is_empty() {
             grouped.insert("codex".to_owned(), codex);
         }
@@ -427,6 +480,9 @@ pub(crate) fn report(
     if !q.active_only && selected != Some("codex") {
         sessions::discover(c, &q, selected, &mut grouped)?;
     }
+    let other_live = db
+        .conversations
+        .include_live(c, config, &q, selected, now, &mut grouped)?;
     let needle = q.search.trim().to_lowercase();
     let mut ordered = Vec::new();
     for (client, matches) in grouped {
@@ -446,7 +502,13 @@ pub(crate) fn report(
             {
                 continue;
             }
-            let live = client == "codex" && active.contains_key(id.as_str());
+            let live = if client == "codex" {
+                active.contains_key(id.as_str())
+            } else {
+                other_live
+                    .get(client.as_str())
+                    .is_some_and(|sessions| sessions.contains_key(id.as_str()))
+            };
             ordered.push((!live, std::cmp::Reverse(last), client.clone(), id, title));
         }
     }
@@ -459,7 +521,13 @@ pub(crate) fn report(
         .take(if paged { PAGE } else { usize::MAX })
     {
         if client != "codex" {
-            let summary = sessions::summary(c, client, id, title)?;
+            let marker = other_live
+                .get(client.as_str())
+                .and_then(|sessions| sessions.get(id.as_str()));
+            let mut summary = sessions::summary(c, client, id, title)?;
+            if let Some(marker) = marker {
+                summary.apply_live(marker);
+            }
             if selected.is_some() {
                 if q.timings_only {
                     result.timings = sessions::timings(c, &summary, q.offset)?;
