@@ -234,6 +234,11 @@ final class ConversationTests: XCTestCase {
         let menu = MenuBarView(store: store)
         menu.beginPresentation()
         defer { menu.endPresentation() }
+        // The first scan can publish active sessions before today's per-tool totals arrive.
+        // Wait for the open menu to render both before measuring its initial height.
+        try await waitFor {
+            store.today?.clients.isEmpty == false && self.views(menu).contains { $0 is MenuToolStrip }
+        }
         func menuRow(_ id: String) -> NSButton? {
             views(menu).compactMap { $0 as? NSButton }.first { $0.accessibilityIdentifier() == "menu-active-conversation-" + id }
         }
