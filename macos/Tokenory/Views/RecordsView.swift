@@ -1,5 +1,5 @@
 // [INPUT]: Paged records, filter identity, selected record and archived time zone.
-// [OUTPUT]: Reusable AppKit rows with the shared Fast mark, exact totals, footer and a revision-aware inspector shared with conversation requests.
+// [OUTPUT]: Rounded, clipped table and footer inside a shadowed card, with exact totals and a revision-aware inspector shared with conversation requests.
 // [POS]: Display effective rates for the selected row. Fetch the full archived catalog only for Copy JSON.
 import AppKit
 import Observation
@@ -375,6 +375,7 @@ private final class RecordHeader: TopView {
 }
 
 final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource {
+    private let content = TopView()
     private let store: UsageStore
     private var report: UsageReport
     private let table = RecordTable()
@@ -451,11 +452,13 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
         self.filter = store.reportFilter ?? store.reportSelection
         self.currentZone = store.systemTimeZone
         super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 12
-        layer?.masksToBounds = true
-        addSubview(horizontal)
-        addSubview(footer)
+        // Clip the scrolling content without clipping the NativeCard's own shadow.
+        content.wantsLayer = true
+        content.layer?.cornerCurve = .continuous
+        content.layer?.masksToBounds = true
+        addSubview(content)
+        content.addSubview(horizontal)
+        content.addSubview(footer)
         footer.addSubview(line)
         footer.addSubview(label)
         horizontal.drawsBackground = false
@@ -652,6 +655,8 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
     }
     override func layout() {
         super.layout()
+        content.frame = bounds
+        content.layer?.cornerRadius = radius
         let height = footerHeight(width: bounds.width)
         footer.frame = NSRect(x: 0, y: bounds.height - height, width: bounds.width, height: height)
         line.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 1)

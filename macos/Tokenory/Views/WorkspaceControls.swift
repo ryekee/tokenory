@@ -1,5 +1,5 @@
 // [INPUT]: AppKit controls with closures, choices, native views and localized strings.
-// [OUTPUT]: Shared layout, selection, popover, Fast indicator, status and error controls.
+// [OUTPUT]: Shared layout, cards with exterior shadows, selection, popover, Fast indicator, status and error controls.
 // [POS]: Stateless building blocks for workspaces. Controllers own data and tasks.
 import AppKit
 import Observation
@@ -176,6 +176,7 @@ class NativeCard: TopView {
             layer.borderWidth = border.alphaComponent > 0 ? 0.5 : 0
             layer.borderColor = border.cgColor
             layer.shadowOpacity = (showsShadow && radius > 0) ? WorkspaceStyle.cardShadowOpacity(dark: dark) : 0
+            if showsShadow { layer.masksToBounds = false }
             layer.shadowOffset = CGSize(width: 0, height: 2)
             layer.shadowRadius = 6
         }

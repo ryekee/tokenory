@@ -1,5 +1,5 @@
 // [INPUT]: Isolated Codex and Claude logs, the bundled engine, real AppKit views and controlled asynchronous replies.
-// [OUTPUT]: Tool-scoped live menu and dashboard navigation, aligned columns, paging, pricing and lifecycle regressions.
+// [OUTPUT]: Tool-scoped live menu and dashboard navigation, stable activity rows, aligned columns, paging, pricing and lifecycle regressions.
 import AppKit
 import XCTest
 @testable import Tokenory
@@ -452,7 +452,7 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(speedField.convert(speedField.bounds, to: menu).maxX,
                        strip.convert(strip.bounds, to: menu).maxX - 16, accuracy: 0.5)
         tool.performClick(nil)
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(250))
         try snapshot(surface, "menu-expanded")
         tool.performClick(nil)
         for (language, width, appearance) in [("zh-Hans", 1080, NSAppearance.Name.darkAqua), ("en", 800, .aqua)] {
@@ -570,6 +570,9 @@ final class ConversationTests: XCTestCase {
             XCTAssertTrue(store.recordsAreActive)
             XCTAssertTrue(window.toolbar?.items.contains { $0.itemIdentifier.rawValue == "conversation" && !$0.isHidden } == true)
         }
+        // Apply the language change above before testing a usage-only refresh.
+        menu.refresh()
+        let unchanged = try XCTUnwrap(menuRow(ids[2]))
         let handle = try FileHandle(forWritingTo: files[0])
         try handle.seekToEnd()
         let sample2 = sample("second", 140, 1000, 90, 315400, 3710, turnOutput: 2790)
@@ -577,6 +580,7 @@ final class ConversationTests: XCTestCase {
         try await waitFor { store.conversations.live.first?.tokens == 319110 }
         XCTAssertEqual(try XCTUnwrap(store.conversations.live.first?.speed), 31, accuracy: 0.01)
         try await waitFor { menuRow(ids[0])?.accessibilityLabel()?.contains("31.0 tok/s") == true }
+        XCTAssertTrue(menuRow(ids[2]) === unchanged)
         XCTAssertEqual(readings(try XCTUnwrap(menuRow(ids[0]))).map(\.frame), frames)
         menu.removeFromSuperview()
         let glass = MenuBarSurface(content: menu, reduceTransparency: false)

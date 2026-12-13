@@ -1,26 +1,50 @@
 // [INPUT]: Today's local usage in display order and a selected tool.
-// [OUTPUT]: A single row of tinted, separated cells. Each icon sits above its tabular token count.
-// [POS]: Preserve the panel height when a tool expands or a dense row scrolls horizontally.
+// [OUTPUT]: Proportional tool cells with an interruptible in-place disclosure of names and exact token counts.
+// [POS]: Animate shared edges and content together. Keep the panel height and cell gaps fixed.
 import AppKit
+import QuartzCore
 
 final class MenuToolStrip: TopView {
     static let height: CGFloat = 54
     static let gap: CGFloat = 6
     private let availableWidth: CGFloat
+    private let reduceMotion: () -> Bool
     private var segments: [ToolSegment] = []
     private(set) var selection: String?
+    private var link: CADisplayLink?
+    private var transition: Transition?
+    private var language = Localization.identifier
 
-    init(width: CGFloat) {
+    private struct Transition {
+        let start = CACurrentMediaTime()
+        let widths: [CGFloat]
+        let reveals: [CGFloat]
+        let targets: [CGFloat]
+        let focus: String
+    }
+
+    init(width: CGFloat, reduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }) {
         availableWidth = width
+        self.reduceMotion = reduceMotion
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: Self.height))
         setAccessibilityIdentifier("menu-tool-strip")
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { finishTransition() }
+    }
+
     func update(_ clients: [UsageGroup]) {
+        let sameTools = segments.elementsEqual(clients, by: { $0.key == $1.key })
+        if sameTools, language == Localization.identifier,
+           segments.elementsEqual(clients, by: { $0.tokens == $1.summary.tokens }) { return }
+        language = Localization.identifier
         if let selection, !clients.contains(where: { $0.key == selection }) { self.selection = nil }
-        if !segments.elementsEqual(clients, by: { $0.key == $1.key }) {
+        if !sameTools {
+            stopTransition()
             let previous = Dictionary(uniqueKeysWithValues: segments.map { ($0.key, $0) })
             segments = clients.map { client in
                 let key = client.key
@@ -32,14 +56,12 @@ final class MenuToolStrip: TopView {
         for (segment, client) in zip(segments, clients) {
             segment.configure(tokens: client.summary.tokens, total: total)
         }
-        arrange()
+        arrange(focus: transition?.focus)
     }
 
     private func toggle(_ key: String) {
         selection = selection == key ? nil : key
-        arrange()
-        if let focused = segments.first(where: { $0.key == key }) { scrollToVisible(focused.frame) }
-        UI.fade(self, duration: DashboardMotion.stateDuration)
+        arrange(focus: key)
     }
 
     // Preserve the ratio among unconstrained cells. A label's measured width is
@@ -63,20 +85,64 @@ final class MenuToolStrip: TopView {
         return widths
     }
 
-    private func arrange() {
+    private func arrange(focus: String?) {
+        stopTransition()
         let gaps = CGFloat(max(0, segments.count - 1)) * Self.gap
         let minimums = segments.map { $0.minimumWidth(expanded: $0.key == selection) }
         let width = max(availableWidth, minimums.reduce(0, +) + gaps)
         let widths = Self.widths(tokens: segments.map(\.tokens), minimums: minimums, width: width - gaps)
-        frame.size.width = width
+        for segment in segments { segment.setAccessibilitySelected(segment.key == selection) }
+        guard let focus, window != nil, !reduceMotion() else {
+            apply(widths, focus: focus)
+            return
+        }
+        // A second click starts at the last displayed geometry, even if the first click
+        // only moved the icon inside an already wide cell.
+        transition = Transition(widths: segments.map(\.frame.width), reveals: segments.map(\.reveal),
+                                targets: widths, focus: focus)
+        link = displayLink(target: self, selector: #selector(advance))
+        link?.add(to: .main, forMode: .common)
+    }
+
+    @objc private func advance() {
+        guard let transition else { return }
+        let t = (CACurrentMediaTime() - transition.start) / DashboardMotion.disclosureDuration
+        guard t < 1, !reduceMotion() else { finishTransition(); return }
+        apply(transition.targets, focus: transition.focus, progress: t * t * (3 - 2 * t))
+    }
+
+    private func stopTransition() {
+        link?.invalidate()
+        link = nil
+        transition = nil
+    }
+
+    func finishTransition() {
+        guard let transition else { return }
+        stopTransition()
+        apply(transition.targets, focus: transition.focus)
+    }
+
+    private func apply(_ widths: [CGFloat], focus: String?, progress: CGFloat = 1) {
+        let scale = transition == nil ? 1 : window?.backingScaleFactor ?? 1
         var edge: CGFloat = 0
+        var focused: NSRect?
         for (i, segment) in segments.enumerated() {
-            let x = edge.rounded()
-            edge += widths[i]
-            segment.frame = NSRect(x: x, y: 0, width: edge.rounded() - x, height: Self.height)
-            segment.display(expanded: segment.key == selection)
+            var width = widths[i]
+            var reveal: CGFloat = segment.key == selection ? 1 : 0
+            if let transition {
+                width = transition.widths[i] + (width - transition.widths[i]) * progress
+                reveal = transition.reveals[i] + (reveal - transition.reveals[i]) * progress
+            }
+            let x = (edge * scale).rounded() / scale
+            edge += width
+            segment.frame = NSRect(x: x, y: 0, width: (edge * scale).rounded() / scale - x, height: Self.height)
+            segment.display(reveal: reveal)
+            if segment.key == focus { focused = segment.frame }
             edge += Self.gap
         }
+        frame.size.width = segments.last?.frame.maxX ?? availableWidth
+        if let focused, !visibleRect.contains(focused) { scrollToVisible(focused) }
     }
 }
 
@@ -87,11 +153,15 @@ private final class ToolSegment: ActionButton {
     private(set) var tokens: Int64 = 0
     private let mark: BrandIcon
     private let name: NSTextField
-    private let count = UI.label("", 11, .medium, .white)
+    private static let countFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+    private let count = UI.label("", 10, .regular, .white)
     private let tint: NSColor
     private var compact = ""
     private var exact = ""
-    private var expanded = false
+    private var nameWidth: CGFloat = 0
+    private var compactWidth: CGFloat = 0
+    private var exactWidth: CGFloat = 0
+    private(set) var reveal: CGFloat = 0
     private var hovered = false
     private var area: NSTrackingArea?
 
@@ -109,12 +179,13 @@ private final class ToolSegment: ActionButton {
         }
         super.init("", action: action)
         wantsLayer = true
+        clipsToBounds = true
         layer?.cornerCurve = .continuous
         layer?.cornerRadius = 12
         isBordered = false
         hoverBackground = false
         if mark.image?.isTemplate == true { mark.contentTintColor = NSColor.white.withAlphaComponent(0.94) }
-        count.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        count.font = Self.countFont
         count.textColor = NSColor.white.withAlphaComponent(0.58)
         count.alignment = .center
         for view in [mark, name, count] as [NSView] {
@@ -129,27 +200,35 @@ private final class ToolSegment: ActionButton {
 
     func configure(tokens: Int64, total: Double) {
         self.tokens = tokens
+        name.stringValue = clientName(key)
+        nameWidth = ceil(name.intrinsicContentSize.width)
+        setAccessibilityLabel(name.stringValue)
         compact = compactTokens(tokens)
         exact = tokens.formatted(.number.locale(Localization.locale))
+        compactWidth = ceil((compact as NSString).size(withAttributes: [.font: Self.countFont]).width)
+        exactWidth = ceil((exact as NSString).size(withAttributes: [.font: Self.countFont]).width)
         let share = total > 0 ? (Double(tokens) / total).formatted(.percent.precision(.fractionLength(0...2)).locale(Localization.locale)) : nil
         toolTip = [clientName(key), exact + " toks", share].compactMap { $0 }.joined(separator: " · ")
         setAccessibilityValue(exact + " toks")
     }
 
     func minimumWidth(expanded: Bool) -> CGFloat {
-        count.stringValue = expanded ? exact : compact
-        let header = expanded ? ceil(name.intrinsicContentSize.width) + 24 : 16
-        return max(40, max(ceil(count.intrinsicContentSize.width), header) + 16)
+        expanded ? max(nameWidth + 24, exactWidth) + 16 : max(40, compactWidth + 16)
     }
 
-    func display(expanded: Bool) {
-        self.expanded = expanded
-        setAccessibilitySelected(expanded)
-        name.isHidden = !expanded
-        let labelWidth = expanded ? ceil(name.intrinsicContentSize.width) + 6 : 0
-        let center = bounds.midX
-        mark.frame.origin = NSPoint(x: floor(center - (16 + labelWidth) / 2), y: 10)
+    func display(reveal: CGFloat) {
+        self.reveal = reveal
+        let labelWidth = nameWidth + 6
+        // Give the icon a head start, then fade in the whole name once it fits.
+        let slide = reveal * (2 - reveal)
+        mark.frame.origin = NSPoint(x: max(6, bounds.midX - (16 + labelWidth * slide) / 2), y: 10)
         name.frame = NSRect(x: mark.frame.maxX + 6, y: 9, width: labelWidth, height: 18)
+        let room = bounds.maxX - name.frame.maxX
+        name.alphaValue = min(reveal, max(0, room / 3))
+        name.isHidden = name.alphaValue == 0
+        let reading = reveal >= 0.5 && bounds.width >= exactWidth + 8 ? exact : compact
+        if count.stringValue != reading { count.stringValue = reading }
+        count.alphaValue = compact == exact ? 1 : 0.5 + abs(reveal - 0.5)
         count.frame = NSRect(x: 4, y: 30, width: bounds.width - 8, height: 15)
         updateInk()
         needsDisplay = true
@@ -167,7 +246,7 @@ private final class ToolSegment: ActionButton {
     override func mouseExited(with event: NSEvent) { hovered = false; updateInk(); needsDisplay = true }
 
     private func updateInk() {
-        count.textColor = NSColor.white.withAlphaComponent(expanded || hovered ? 0.78 : 0.58)
+        count.textColor = NSColor.white.withAlphaComponent(hovered ? 0.78 : 0.58 + reveal * 0.2)
         name.textColor = NSColor.white.withAlphaComponent(0.94)
     }
 
@@ -188,7 +267,7 @@ private final class ToolSegment: ActionButton {
             NSColor.black.withAlphaComponent(0.42).setFill()
             ctx.fill(bounds)
         } else {
-            let baseAlpha: CGFloat = expanded ? 0.095 : isHighlighted ? 0.11 : hovered ? 0.075 : 0.045
+            let baseAlpha: CGFloat = isHighlighted ? 0.11 : max(hovered ? 0.075 : 0, 0.045 + reveal * 0.05)
             NSColor.white.withAlphaComponent(baseAlpha).setFill()
             ctx.fill(bounds)
         }
@@ -196,8 +275,8 @@ private final class ToolSegment: ActionButton {
         // 2. Luminous radial glow localized behind the tool icon, fading cleanly to transparent.
         let center = CGPoint(x: mark.frame.midX, y: mark.frame.midY)
         let glowRadius = min(max(bounds.width * 0.52, 38), 88)
-        let coreAlpha: CGFloat = expanded ? 0.52 : isHighlighted ? 0.46 : hovered ? 0.42 : 0.30
-        let midAlpha: CGFloat = expanded ? 0.24 : hovered ? 0.18 : 0.12
+        let coreAlpha: CGFloat = max(isHighlighted ? 0.46 : hovered ? 0.42 : 0, 0.30 + reveal * 0.22)
+        let midAlpha: CGFloat = max(hovered ? 0.18 : 0, 0.12 + reveal * 0.12)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let glowColors = [
             tint.withAlphaComponent(coreAlpha).cgColor,
@@ -223,12 +302,9 @@ private final class ToolSegment: ActionButton {
         ctx.setLineWidth(increaseContrast ? 1.0 : 0.75)
         ctx.replacePathWithStrokedPath()
         ctx.clip()
-        let topColor: NSColor
-        if expanded {
-            topColor = (tint.blended(withFraction: 0.45, of: .white) ?? tint).withAlphaComponent(0.55)
-        } else {
-            topColor = NSColor.white.withAlphaComponent(increaseContrast ? 0.42 : hovered ? 0.34 : 0.24)
-        }
+        let rimBase = NSColor.white.withAlphaComponent(increaseContrast ? 0.42 : hovered ? 0.34 : 0.24)
+        let rimSelected = (tint.blended(withFraction: 0.45, of: .white) ?? tint).withAlphaComponent(0.55)
+        let topColor = rimBase.blended(withFraction: reveal, of: rimSelected) ?? rimBase
         let midRim = NSColor.white.withAlphaComponent(increaseContrast ? 0.22 : hovered ? 0.13 : 0.08)
         let bottomRim = NSColor.white.withAlphaComponent(increaseContrast ? 0.16 : hovered ? 0.07 : 0.035)
         if let rim = CGGradient(colorsSpace: colorSpace,

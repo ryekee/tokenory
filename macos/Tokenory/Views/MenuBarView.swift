@@ -1,5 +1,5 @@
 // [INPUT]: The saved menu bar icon style, today-only usage, weighted turn speed, active conversations, collection state, Sparkle updates and HUD visibility.
-// [OUTPUT]: Compact status item, top-anchored panel, tool-scoped live conversation links and a proportional tool strip.
+// [OUTPUT]: Top-anchored menu, visible live speed meters, expandable tool shares and clockwise footer activity icons.
 // [POS]: Status item lifecycle and native menu content. The global store owns clock and timezone changes.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -446,12 +446,10 @@ private final class MenuSpeedFiberView: NSView {
 
     private let tint: NSColor
     private let tipColor: NSColor
-    private let speed: Double?
     private let targetFraction: CGFloat
     private let angularVelocity: Double
-    private var timer: CADisplayLink?
-    private var startTime: CFTimeInterval = 0
-    private var elapsed: Double = 0
+    var isLive: Bool { angularVelocity > 0 }
+    var phase: Double = 0
     var highlighted = false { didSet { if oldValue != highlighted { needsDisplay = true } } }
 
     init(frame: NSRect, client: String, speed: Double?) {
@@ -465,13 +463,12 @@ private final class MenuSpeedFiberView: NSView {
         }
         self.tint = resolved
         self.tipColor = resolved.blended(withFraction: 0.72, of: .white) ?? .white
-        self.speed = speed
         if let speed, speed.isFinite, speed > 0 {
             self.targetFraction = CGFloat(min(0.95, 0.16 + 0.79 * (1.0 - exp(-speed / 58.0))))
             self.angularVelocity = 1.45 + min(3.4, speed / 30.0)
         } else {
             self.targetFraction = 0.09
-            self.angularVelocity = 1.15
+            self.angularVelocity = 0
         }
         super.init(frame: frame)
         setAccessibilityElement(false)
@@ -483,37 +480,14 @@ private final class MenuSpeedFiberView: NSView {
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            startAnimating()
-        } else {
-            stopAnimating()
-        }
-    }
-
-    private func startAnimating() {
-        guard timer == nil else { return }
-        startTime = CACurrentMediaTime()
-        let link = displayLink(target: self, selector: #selector(step))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
-        link.add(to: .main, forMode: .common)
-        timer = link
-    }
-
-    private func stopAnimating() {
-        timer?.invalidate()
-        timer = nil
-    }
-
-    @objc private func step() {
-        elapsed = CACurrentMediaTime() - startTime
+    func advance(by interval: TimeInterval) {
+        phase += interval * angularVelocity
         needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext, bounds.width > 0, bounds.height > 0 else { return }
-        let live = (speed ?? 0) > 0
+        let live = isLive
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let boost: CGFloat = highlighted ? 1.24 : 1.0
 
@@ -542,16 +516,15 @@ private final class MenuSpeedFiberView: NSView {
         guard let gradient = CGGradient(colorsSpace: colorSpace, colors: colors, locations: locations) else { return }
 
         for i in 0..<Self.bandCount {
-            let phase = Double(Self.phases[i])
+            let offset = Double(Self.phases[i])
             let jitter = Self.baseJitter[i]
             let wave: CGFloat
-            if reduceMotion {
+            if reduceMotion || !live {
                 wave = jitter * (live ? 1.0 : 0.45)
             } else {
-                let primary = sin(elapsed * angularVelocity + phase)
-                let secondary = sin(elapsed * angularVelocity * 0.63 + phase * 1.7) * 0.45
-                let amplitude: CGFloat = live ? 0.058 : 0.026
-                wave = jitter * (live ? 0.85 : 0.35) + CGFloat(primary + secondary) * amplitude
+                let primary = sin(phase + offset)
+                let secondary = sin(phase * 0.63 + offset * 1.7) * 0.45
+                wave = jitter * 0.85 + CGFloat(primary + secondary) * 0.058
             }
             let fraction = min(0.98, max(0.03, targetFraction + wave))
             let width = max(4, bounds.width * fraction)
@@ -583,14 +556,15 @@ private final class MenuSpeedFiberView: NSView {
 
 /// The title and usage share a leading edge. The speed and tool totals share a trailing edge.
 private final class MenuConversationRow: ActionButton {
-    let conversationID: UsageConversation.ID
-    private let fiber: MenuSpeedFiberView
+    let conversation: ConversationSummary
+    var conversationID: UsageConversation.ID { conversation.conversationID }
+    let fiber: MenuSpeedFiberView
     private var hoverArea: NSTrackingArea?
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
     override var isFlipped: Bool { true }
 
     init(conversation: ConversationSummary, width: CGFloat, action: @escaping () -> Void) {
-        conversationID = conversation.conversationID
+        self.conversation = conversation
         let rowHeight: CGFloat = 56
         fiber = MenuSpeedFiberView(frame: NSRect(x: 0, y: 0, width: width, height: rowHeight),
                                    client: conversation.client, speed: conversation.speed)
@@ -764,6 +738,8 @@ enum MenuRelativeTime {
 /// Both refresh buttons prioritize partial collection over recency, with the time still available on hover and to VoiceOver.
 @MainActor
 struct CollectionStatusPresentation {
+    enum Kind { case healthy, waiting, scanning, warning, stopped }
+    let kind: Kind
     let text: String
     let dotColor: NSColor
     let spinning: Bool
@@ -778,15 +754,19 @@ struct CollectionStatusPresentation {
         showsRelativeTime = updated != nil
         let partial = scan?.sources.contains { $0.status == "partial" } == true
         if !store.connected {
+            kind = .stopped
             text = L("status.stopped")
             dotColor = stopped
         } else if spinning {
+            kind = .scanning
             text = L("status.scanning")
             dotColor = warning
         } else if partial {
+            kind = .warning
             text = L("status.partial_short")
             dotColor = warning
         } else {
+            kind = scan == nil ? .waiting : .healthy
             text = scan == nil ? L("status.waiting") : updated ?? L("status.updated")
             dotColor = healthy
         }
@@ -824,6 +804,9 @@ private final class CenteredSpinIconLayer: CALayer {
     }
 
     func updateContents(scale: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         let s = max(1, scale)
         contentsScale = s
         maskLayer.contentsScale = s
@@ -835,11 +818,8 @@ private final class CenteredSpinIconLayer: CALayer {
         if let cg = sourceImage.cgImage(forProposedRect: &rect, context: nil, hints: [.ctm: AffineTransform(scale: s)]) {
             maskLayer.contents = cg
         }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
         bounds = CGRect(x: 0, y: 0, width: iconSize, height: iconSize)
         maskLayer.frame = bounds
-        CATransaction.commit()
     }
 
     func setTint(_ color: NSColor) {
@@ -854,7 +834,9 @@ private final class CenteredSpinIconLayer: CALayer {
             if animation(forKey: key) == nil {
                 let spin = CABasicAnimation(keyPath: "transform.rotation.z")
                 spin.fromValue = 0
-                spin.toValue = -CGFloat.pi * 2
+                // Both AppKit buttons use a flipped host. Positive Z moves the right edge down.
+                spin.toValue = CGFloat.pi * 2
+                spin.timingFunction = CAMediaTimingFunction(name: .linear)
                 spin.duration = 0.9
                 spin.repeatCount = .infinity
                 spin.isRemovedOnCompletion = false
@@ -869,14 +851,10 @@ private final class CenteredSpinIconLayer: CALayer {
 /// Bottom-bar refresh button that triggers scan/reconnect and displays live collection status via a glowing indicator dot.
 private final class MenuRefreshButton: ActionButton {
     private let iconLayer = CenteredSpinIconLayer()
-    private let dot = NSView()
+    private let dot = NSImageView()
     private var area: NSTrackingArea?
     private var hovered = false
-    private var spinning = false
-    private var dotColor: NSColor = MenuGlassTokens.emerald
-    private var statusKind: StatusKind = .healthy
-
-    enum StatusKind { case healthy, scanning, warning, stopped }
+    private var statusKind: CollectionStatusPresentation.Kind = .waiting
 
     init() {
         super.init("", action: {})
@@ -886,8 +864,8 @@ private final class MenuRefreshButton: ActionButton {
         layer?.addSublayer(iconLayer)
         iconLayer.setIcon(UI.line(.refresh, size: 15), size: 15, scale: NSScreen.main?.backingScaleFactor ?? 2)
         dot.wantsLayer = true
-        dot.layer?.cornerRadius = 3
         dot.layer?.masksToBounds = false
+        dot.imageScaling = .scaleProportionallyUpOrDown
         dot.setAccessibilityElement(false)
         addSubview(dot)
         setAccessibilityIdentifier("menu-refresh-status")
@@ -929,32 +907,25 @@ private final class MenuRefreshButton: ActionButton {
         CATransaction.setDisableActions(true)
         iconLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
         CATransaction.commit()
-        dot.frame = NSRect(x: bounds.width - 9, y: 5, width: 6, height: 6)
+        let size: CGFloat = statusKind == .warning ? 10 : 6
+        dot.frame = NSRect(x: bounds.width - 6 - size / 2, y: 8 - size / 2, width: size, height: size)
     }
 
-    func configure(status: CollectionStatusPresentation, connected: Bool, reduceMotion: Bool) {
-        self.spinning = status.spinning
-        self.dotColor = status.dotColor
-        if !connected {
-            statusKind = .stopped
-        } else if status.spinning {
-            statusKind = .scanning
-        } else if status.dotColor == MenuGlassTokens.amber {
-            statusKind = .warning
-        } else {
-            statusKind = .healthy
+    func configure(status: CollectionStatusPresentation, reduceMotion: Bool) {
+        if statusKind != status.kind {
+            statusKind = status.kind
+            if dot.window != nil, !reduceMotion { UI.fade(dot, duration: DashboardMotion.stateDuration) }
+            dot.image = statusKind == .warning ? UI.line(.alert, size: 10) : nil
+            dot.contentTintColor = status.dotColor
+            dot.layer?.cornerRadius = statusKind == .stopped ? 1 : 3
+            dot.layer?.backgroundColor = statusKind == .warning ? nil : status.dotColor.cgColor
+            dot.layer?.shadowColor = status.dotColor.cgColor
+            dot.layer?.shadowRadius = 3
+            dot.layer?.shadowOpacity = statusKind == .healthy ? 0.7 : 0
+            dot.layer?.shadowOffset = .zero
+            needsLayout = true
         }
-        dot.isHidden = status.spinning
-        if !status.spinning {
-            if dot.layer?.backgroundColor != status.dotColor.cgColor {
-                if dot.window != nil, !reduceMotion { UI.fade(dot, duration: 0.15) }
-                dot.layer?.backgroundColor = status.dotColor.cgColor
-                dot.layer?.shadowColor = status.dotColor.cgColor
-                dot.layer?.shadowRadius = 3
-                dot.layer?.shadowOpacity = 0.7
-                dot.layer?.shadowOffset = .zero
-            }
-        }
+        dot.isHidden = status.spinning || statusKind == .waiting
         updateIconTint()
         iconLayer.setSpinning(status.spinning, key: "tokenory.refresh.spin", reduceMotion: reduceMotion)
         let tip = status.text == status.toolTip ? status.text : "\(status.text) · \(status.toolTip)"
@@ -966,7 +937,7 @@ private final class MenuRefreshButton: ActionButton {
 
     private func updateIconTint() {
         switch statusKind {
-        case .healthy:
+        case .healthy, .waiting:
             iconLayer.setTint(NSColor.white.withAlphaComponent(hovered ? 1.0 : 0.86))
         case .scanning:
             iconLayer.setTint(MenuGlassTokens.blue)
@@ -981,7 +952,7 @@ private final class MenuRefreshButton: ActionButton {
         let rect = bounds.insetBy(dx: 0.25, dy: 0.25)
         let path = NSBezierPath(roundedRect: rect, xRadius: 11, yRadius: 11)
         switch statusKind {
-        case .healthy:
+        case .healthy, .waiting:
             let fillAlpha: CGFloat = isHighlighted ? 0.18 : hovered ? 0.12 : 0.06
             NSColor.white.withAlphaComponent(fillAlpha).setFill()
             path.fill()
@@ -1038,6 +1009,10 @@ final class MenuBarView: TopView {
     private var observationID = 0
     private var displayedReadings: DisplayedReadings?
     private var displayedConversations: [ConversationSummary] = []
+    private var rows: [UsageConversation.ID: MenuConversationRow] = [:]
+    private var visibleMeters: [MenuSpeedFiberView] = []
+    private var meterLink: CADisplayLink?
+    private var lastFrame: CFTimeInterval = 0
     private let tools = MenuToolStrip(width: MenuBarView.contentWidth)
     private let toolViewport = NSScrollView()
     private var maximumHeight: CGFloat = .greatestFiniteMagnitude
@@ -1101,10 +1076,53 @@ final class MenuBarView: TopView {
             self?.syncUpdateButton(status: status, enabled: enabled)
         }.store(in: &updateSubscriptions)
         NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: .init("TokenoryLanguageChanged"), object: nil)
+        viewport.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(syncMeters),
+                                               name: NSView.boundsDidChangeNotification, object: viewport.contentView)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(motionChanged),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         refresh()
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    private var reduceMotion: Bool { !presenting || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncMeters()
+    }
+
+    @objc private func motionChanged() {
+        if reduceMotion { tools.finishTransition() }
+        renderStatusStrip()
+        syncUpdateButton(status: updater.inlineStatus, enabled: updater.canCheckInline)
+        syncMeters()
+        for row in rows.values { row.fiber.needsDisplay = true }
+    }
+
+    // All visible rows share one clock. Loading rows and rows outside the viewport stay idle.
+    @objc private func syncMeters() {
+        visibleMeters = window != nil && !reduceMotion
+            ? rows.values.map(\.fiber).filter { $0.isLive && !$0.visibleRect.isEmpty } : []
+        if visibleMeters.isEmpty {
+            meterLink?.invalidate()
+            meterLink = nil
+        } else if meterLink == nil {
+            let link = displayLink(target: self, selector: #selector(advanceMeters))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
+            lastFrame = CACurrentMediaTime()
+            link.add(to: .main, forMode: .common)
+            meterLink = link
+        }
+    }
+
+    @objc private func advanceMeters() {
+        let now = CACurrentMediaTime()
+        let interval = min(now - lastFrame, 0.1)
+        lastFrame = now
+        for meter in visibleMeters { meter.advance(by: interval) }
+    }
 
     private static func size(for report: LiveUsage?, activeCount: Int) -> NSSize {
         let notes = ((report?.summary.partialDays ?? 0) > 0 ? 1 : 0) + ((report?.summary.unpricedTokens ?? 0) > 0 ? 1 : 0)
@@ -1120,6 +1138,7 @@ final class MenuBarView: TopView {
         fitContent()
         viewport.contentView.scroll(to: .zero)
         refresh()
+        syncMeters()
         refreshTask?.cancel()
         refreshTask = Task { [store] in await store.refreshToday() }
         relativeTimeTask?.cancel()
@@ -1134,6 +1153,7 @@ final class MenuBarView: TopView {
 
     func endPresentation() {
         presenting = false
+        motionChanged()
         store.conversations.setMenuVisible(false)
         observationID += 1
         refreshTask?.cancel()
@@ -1163,8 +1183,7 @@ final class MenuBarView: TopView {
     private func renderStatusStrip() {
         let status = CollectionStatusPresentation(
             store: store, healthy: MenuGlassTokens.emerald, warning: MenuGlassTokens.amber, stopped: MenuGlassTokens.coral)
-        refreshButton.configure(status: status, connected: store.connected,
-                                reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        refreshButton.configure(status: status, reduceMotion: reduceMotion)
 
         let stopped = !store.connected && store.error != nil
         warning.isHidden = store.today == nil || !(stopped || store.todayUsageError != nil)
@@ -1172,7 +1191,6 @@ final class MenuBarView: TopView {
         warning.setAccessibilityLabel(L(stopped ? "status.stopped" : "usage.report_failed"))
         warning.setAccessibilityIdentifier("workspace-warning")
         warning.toolTip = L(stopped ? "status.stopped" : "usage.report_failed")
-        warning.frame = NSRect(x: Self.panelWidth - Self.horizontalInset - 18, y: 8, width: 22, height: 22)
     }
 
     private func fitContent() {
@@ -1210,9 +1228,10 @@ final class MenuBarView: TopView {
         let primaryWidth = Self.contentWidth - iconSize * 5 - gap * 5
 
         stats.title = L("menubar.open_app")
-        stats.frame = NSRect(x: Self.horizontalInset, y: actionRowY, width: primaryWidth, height: iconSize)
-
-        refreshButton.frame = NSRect(x: stats.frame.maxX + gap, y: actionRowY, width: iconSize, height: iconSize)
+        let warningWidth: CGFloat = warning.isHidden ? 0 : 22 + gap
+        stats.frame = NSRect(x: Self.horizontalInset, y: actionRowY, width: primaryWidth - warningWidth, height: iconSize)
+        warning.frame = NSRect(x: stats.frame.maxX + gap, y: actionRowY + 6, width: 22, height: 22)
+        refreshButton.frame = NSRect(x: Self.horizontalInset + primaryWidth + gap, y: actionRowY, width: iconSize, height: iconSize)
 
         hudButton.frame = NSRect(x: refreshButton.frame.maxX + gap, y: actionRowY, width: iconSize, height: iconSize)
         hudButton.checked = hud.enabled
@@ -1233,7 +1252,7 @@ final class MenuBarView: TopView {
 
     private func syncUpdateButton(status: UpdateChecker.InlineStatus, enabled: Bool) {
         updateButton.isEnabled = enabled
-        updateButton.apply(status: status, reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        updateButton.apply(status: status, reduceMotion: reduceMotion)
         let tip: String
         switch status {
         case .idle: tip = L("update.check")
@@ -1274,12 +1293,16 @@ final class MenuBarView: TopView {
         let current = store.today.map { DisplayedReadings($0, store.todayTurns) }
         let conversations = store.conversations.live
         if current != nil, current == displayedReadings, conversations == displayedConversations { return }
+        let oldRows = displayedReadings?.language == current?.language ? rows : [:]
+        rows.removeAll(keepingCapacity: true)
         displayedReadings = current
         displayedConversations = conversations
         let offset = viewport.contentView.bounds.origin.y
         let focusedConversation = (window?.firstResponder as? MenuConversationRow)?.conversationID
         var replacementFocus: MenuConversationRow?
-        readings.subviews = []
+        // Keep an in-flight tool disclosure attached while other readings change.
+        let hasTools = store.today?.clients.isEmpty == false
+        for view in readings.subviews where view !== toolViewport || !hasTools { view.removeFromSuperview() }
         var y: CGFloat = 0
 
         // Always render the 3-column Maple Mono summary in both normal and abnormal states.
@@ -1317,11 +1340,18 @@ final class MenuBarView: TopView {
                     card.addSubview(divider)
                 }
                 let id = conversation.conversationID
-                let row = MenuConversationRow(conversation: conversation, width: Self.contentWidth - inset * 2) { [weak self] in
-                    guard let self else { return }
-                    self.dismiss()
-                    self.openThread(id)
+                let row: MenuConversationRow
+                if let previous = oldRows[id], previous.conversation == conversation {
+                    row = previous
+                } else {
+                    row = MenuConversationRow(conversation: conversation, width: Self.contentWidth - inset * 2) { [weak self] in
+                        guard let self else { return }
+                        self.dismiss()
+                        self.openThread(id)
+                    }
+                    row.fiber.phase = oldRows[id]?.fiber.phase ?? 0
                 }
+                rows[id] = row
                 row.frame.origin = NSPoint(x: inset, y: rowY)
                 card.addSubview(row)
                 if focusedConversation == id { replacementFocus = row }
@@ -1336,7 +1366,7 @@ final class MenuBarView: TopView {
             if !report.clients.isEmpty {
                 y += Self.sectionGap
                 toolViewport.frame = NSRect(x: 0, y: y, width: Self.contentWidth, height: MenuToolStrip.height)
-                readings.addSubview(toolViewport)
+                if toolViewport.superview == nil { readings.addSubview(toolViewport) }
                 y += tools.frame.height
             }
         } else if let issue {
@@ -1362,6 +1392,7 @@ final class MenuBarView: TopView {
         readings.setFrameSize(NSSize(width: Self.contentWidth, height: max(viewport.bounds.height, y)))
         viewport.contentView.scroll(to: NSPoint(x: 0, y: max(0, min(offset, y - viewport.bounds.height))))
         viewport.reflectScrolledClipView(viewport.contentView)
+        syncMeters()
         if let replacementFocus { window?.makeFirstResponder(replacementFocus) }
     }
 
@@ -1685,6 +1716,10 @@ private final class MenuUpdateButton: ActionButton {
     func apply(status: UpdateChecker.InlineStatus, reduceMotion: Bool) {
         let changed = status != currentStatus
         currentStatus = status
+        updateIconTint()
+        iconLayer.setSpinning(status == .checking, key: "tokenory.spin", reduceMotion: reduceMotion)
+        needsDisplay = true
+        guard changed || iconLayer.mask?.contents == nil else { return }
         let symbolName: String
         switch status {
         case .idle: symbolName = "arrow.down.circle"
@@ -1709,9 +1744,6 @@ private final class MenuUpdateButton: ActionButton {
         } else {
             badge.isHidden = true
         }
-        updateIconTint()
-        iconLayer.setSpinning(status == .checking, key: "tokenory.spin", reduceMotion: reduceMotion)
-        needsDisplay = true
     }
 
     private func updateIconTint() {

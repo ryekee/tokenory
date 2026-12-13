@@ -1,5 +1,5 @@
 // [INPUT]: Native controls and the current workspace palette.
-// [OUTPUT]: Settings cards, edge-aligned disclosure headers, value rows and cancellable native alerts.
+// [OUTPUT]: Settings cards with exterior shadows, edge-aligned disclosure headers, value rows and cancellable native alerts.
 // [POS]: Shared presentation helpers for the five preference panes.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -81,6 +81,7 @@ final class PrefSurface: NSView {
                 layer.borderColor = nil
             }
             layer.shadowOpacity = (showsShadow && radius > 0) ? WorkspaceStyle.cardShadowOpacity(dark: dark) : 0
+            if showsShadow { layer.masksToBounds = false }
             layer.shadowOffset = CGSize(width: 0, height: 2)
             layer.shadowRadius = 6
         }

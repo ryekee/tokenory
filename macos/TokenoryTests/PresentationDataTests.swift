@@ -1,5 +1,5 @@
 // [INPUT]: AppKit windows, fixture reports, collection states and native assets.
-// [OUTPUT]: Verify status item sizing and style changes, labels, disclosure alignment, layout, theme colors and interaction state across the desktop UI.
+// [OUTPUT]: Verify menu rotation and disclosure in native windows, status item sizing, labels, layout, theme colors and interaction state.
 // [POS]: Native presentation and window lifecycle regressions.
 import AppKit
 import CoreText
@@ -169,8 +169,132 @@ final class PresentationDataTests: XCTestCase {
         }
     }
 
+    @MainActor func testMenuRefreshRotatesClockwiseAroundButtonCenter() async throws {
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        store.connected = true
+        store.scanning = true
+        let menu = MenuBarView(store: store)
+        let window = NSWindow(contentRect: menu.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = menu
+        menu.beginPresentation()
+        defer { menu.endPresentation(); window.close() }
+        window.orderFrontRegardless()
+        menu.layoutSubtreeIfNeeded()
+        let button = try XCTUnwrap(menu.subviews.first { $0.accessibilityIdentifier() == "menu-refresh-status" })
+        let host = try XCTUnwrap(button.layer)
+        let key = "tokenory.refresh.spin"
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            XCTAssertFalse(host.sublayers?.contains { $0.animation(forKey: key) != nil } == true)
+            return
+        }
+        let icon = try XCTUnwrap(host.sublayers?.first { $0.animation(forKey: key) != nil })
+        var vectors: [CGPoint] = []
+        for index in 0..<6 {
+            if index == 3 { menu.refresh() }
+            try await Task.sleep(for: .milliseconds(45))
+            let frame = try XCTUnwrap(icon.presentation())
+            let parent = try XCTUnwrap(host.presentation())
+            func screen(_ x: CGFloat) -> CGPoint {
+                let point = frame.convert(CGPoint(x: x, y: frame.bounds.midY), to: parent)
+                return window.convertPoint(toScreen: button.convert(point, to: nil))
+            }
+            let center = screen(frame.bounds.midX)
+            let expected = window.convertPoint(toScreen: button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil))
+            XCTAssertEqual(center.x, expected.x, accuracy: 0.25)
+            XCTAssertEqual(center.y, expected.y, accuracy: 0.25)
+            let point = screen(frame.bounds.maxX)
+            vectors.append(CGPoint(x: point.x - center.x, y: point.y - center.y))
+        }
+        // Screen y increases upwards. A clockwise arc sweeps a negative signed area.
+        let sweep = zip(vectors, vectors.dropFirst()).reduce(CGFloat.zero) { sum, pair in
+            sum + pair.0.x * pair.1.y - pair.0.y * pair.1.x
+        }
+        for (previous, next) in zip(vectors, vectors.dropFirst()) {
+            XCTAssertLessThanOrEqual(previous.x * next.y - previous.y * next.x, 0.01)
+        }
+        XCTAssertLessThan(sweep, -1, "Screen vectors: \(vectors)")
+        store.scanning = false
+        menu.refresh()
+        XCTAssertNil(icon.animation(forKey: key))
+        XCTAssertTrue(CATransform3DIsIdentity(icon.transform))
+        store.scanning = true
+        menu.refresh()
+        XCTAssertNotNil(icon.animation(forKey: key))
+        menu.endPresentation()
+        XCTAssertNil(icon.animation(forKey: key))
+    }
+
+    @MainActor func testToolStripAnimatesInPlaceAndReversesFromCurrentFrame() async throws {
+        let strip = MenuToolStrip(width: 360, reduceMotion: { false })
+        let window = NSWindow(contentRect: strip.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        let scroller = NSScrollView(frame: strip.bounds)
+        scroller.documentView = strip
+        window.contentView = scroller
+        window.appearance = NSAppearance(named: .darkAqua)
+        let clients = [UsageGroup(key: "codex", summary: summary(410_000_000, cost: 1)),
+                       UsageGroup(key: "antigravity", summary: summary(19_093_500, cost: 1))]
+        strip.update(clients)
+        window.orderFrontRegardless()
+        let wide = try XCTUnwrap(strip.subviews.first as? ActionButton)
+        let small = try XCTUnwrap(strip.subviews.last as? ActionButton)
+        let mark = try XCTUnwrap(wide.subviews.compactMap { $0 as? BrandIcon }.first)
+        let name = try XCTUnwrap(wide.subviews.compactMap { $0 as? NSTextField }.first { $0.alignment != .center })
+        let original = strip.subviews.map(\.frame)
+        let center = mark.frame.midX
+
+        func snapshot(_ label: String) throws {
+            XCTAssertEqual(small.frame.minX - wide.frame.maxX, MenuToolStrip.gap)
+            XCTAssertEqual(small.frame.maxX, 360)
+            XCTAssertEqual(strip.frame.height, MenuToolStrip.height)
+            let bitmap = try XCTUnwrap(scroller.bitmapImageRepForCachingDisplay(in: scroller.bounds))
+            scroller.cacheDisplay(in: scroller.bounds, to: bitmap)
+            let shot = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
+            shot.name = label + ".png"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        try snapshot("collapsed")
+        wide.invoke()
+        try await Task.sleep(for: .milliseconds(110))
+        XCTAssertLessThan(mark.frame.midX, center)
+        XCTAssertGreaterThan(name.alphaValue, 0)
+        XCTAssertLessThan(name.alphaValue, 1)
+        try snapshot("wide-opening")
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(name.alphaValue, 1, accuracy: 0.001)
+        try snapshot("wide-open")
+        small.invoke()
+        try await Task.sleep(for: .milliseconds(100))
+        let intermediate = small.frame
+        XCTAssertGreaterThan(intermediate.width, original[1].width)
+        strip.update(clients)
+        XCTAssertEqual(small.frame, intermediate)
+        try snapshot("switching")
+        try await Task.sleep(for: .milliseconds(160))
+        let expanded = small.frame
+        XCTAssertGreaterThan(expanded.width, intermediate.width)
+        try snapshot("small-open")
+        small.invoke()
+        try await Task.sleep(for: .milliseconds(90))
+        let closing = small.frame
+        XCTAssertGreaterThan(closing.width, original[1].width)
+        XCTAssertLessThan(closing.width, expanded.width)
+        small.invoke()
+        XCTAssertEqual(small.frame, closing)
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(small.frame, expanded)
+        small.invoke()
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(strip.subviews.map(\.frame), original)
+        XCTAssertNil(strip.selection)
+        XCTAssertEqual(mark.frame.midX, center)
+    }
+
     @MainActor func testToolStripAllocatesAllToolsAndExpandsInPlace() throws {
-        let strip = MenuToolStrip(width: 360)
+        let strip = MenuToolStrip(width: 360, reduceMotion: { true })
         let window = NSWindow(contentRect: strip.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
@@ -199,7 +323,7 @@ final class PresentationDataTests: XCTestCase {
                 let count = try XCTUnwrap(button.subviews.compactMap { $0 as? NSTextField }.first { $0.alignment == .center })
                 XCTAssertFalse(icon.isHidden || count.isHidden)
                 XCTAssertLessThan(icon.frame.maxY, count.frame.minY)
-                XCTAssertEqual(count.font?.pointSize, 11)
+                XCTAssertEqual(count.font?.pointSize, 10)
                 if strip.selection == nil { XCTAssertEqual(icon.frame.midX, count.frame.midX, accuracy: 0.5) }
                 for field in button.subviews.compactMap({ $0 as? NSTextField }) where !field.isHidden {
                     XCTAssertLessThanOrEqual(field.intrinsicContentSize.width, field.frame.width + 0.5)
@@ -263,6 +387,10 @@ final class PresentationDataTests: XCTestCase {
         store.fail(NSError(domain: "MenuFixture", code: 1,
                            userInfo: [NSLocalizedDescriptionKey: String(repeating: "Failed to connect. ", count: 40)]))
         XCTAssertEqual(size().height, populated.height, accuracy: 1)
+        let warning = host.subviews.first { $0.accessibilityIdentifier() == "workspace-warning" }
+        let viewport = host.subviews.first { $0 is NSScrollView }
+        XCTAssertEqual(warning?.isHidden, false)
+        XCTAssertFalse(warning?.frame.intersects(viewport?.frame ?? .zero) == true)
         store.today = nil
         XCTAssertEqual(size().height, populated.height, accuracy: 1)
     }
@@ -315,6 +443,9 @@ final class PresentationDataTests: XCTestCase {
             let menuButton = try XCTUnwrap(descendants(menu).compactMap { $0 as? NSButton }.first {
                 $0.accessibilityIdentifier() == "menu-refresh-status"
             })
+            let badge = try XCTUnwrap(menuButton.subviews.compactMap { $0 as? NSImageView }.first)
+            XCTAssertNotNil(badge.image)
+            XCTAssertFalse(badge.isHidden)
             XCTAssertEqual(menuButton.accessibilityValue() as? String, partial)
             for button in [sidebarButton, menuButton] {
                 XCTAssertTrue(button.accessibilityLabel()?.contains(partial) == true)
@@ -332,6 +463,13 @@ final class PresentationDataTests: XCTestCase {
             store.dashboardIsVisible = false
             for _ in 0..<100 where dashboard.updatesStatusTime { try await Task.sleep(for: .milliseconds(5)) }
             XCTAssertFalse(dashboard.updatesStatusTime)
+            store.status = scan("complete")
+            menu.refresh()
+            XCTAssertNil(badge.image)
+            XCTAssertFalse(badge.isHidden)
+            store.status = nil
+            menu.refresh()
+            XCTAssertTrue(badge.isHidden)
             store.status = scan("complete")
             store.dashboardIsVisible = true
             for _ in 0..<100 where !dashboard.updatesStatusTime { try await Task.sleep(for: .milliseconds(5)) }
@@ -443,6 +581,27 @@ final class PresentationDataTests: XCTestCase {
         XCTAssertEqual(shares(80, 80, 24, 80, 24), [0, 0.7, 0, 0.3])
         XCTAssertEqual(shares(80, 80, 24, 0, 0), [0.7, 0, 0.3, 0])
         XCTAssertEqual(shares(0, 0, 0, 0, 0), [0, 0, 0, 0])
+    }
+
+    @MainActor func testLightCardsKeepShadowsOutsideTheirEdges() async throws {
+        let host = TopView(frame: .init(x: 0, y: 0, width: 340, height: 100))
+        let window = NSWindow(contentRect: host.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.appearance = NSAppearance(named: .aqua)
+        window.contentView = host
+        let dashboard = NativeCard(frame: .init(x: 10, y: 10, width: 150, height: 80))
+        let settings = PrefSurface(WorkspaceStyle.surface, radius: 16, shadow: true)
+        settings.frame = dashboard.frame.offsetBy(dx: 170, dy: 0)
+        host.addSubview(dashboard)
+        host.addSubview(settings)
+        window.orderFrontRegardless()
+        try await Task.sleep(for: .milliseconds(100))
+        for card in [dashboard, settings] as [NSView] {
+            let layer = try XCTUnwrap(card.layer)
+            XCTAssertGreaterThan(layer.shadowOpacity, 0)
+            XCTAssertFalse(layer.masksToBounds, "\(type(of: card))")
+        }
     }
 
     @MainActor func testInactivePanelDropdownUsesTheNativeButtonBackground() throws {
@@ -957,7 +1116,7 @@ final class PresentationDataTests: XCTestCase {
         }
     }
 
-    @MainActor func testRecordColumnsAndTemplateIconsFitNarrowDarkWindows() throws {
+    @MainActor func testRecordColumnsAndTemplateIconsFitNarrowDarkWindows() async throws {
         let store = UsageStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         let record = UsageDetail(source: "fixture", batchId: "one", key: "first", client: "codex", provider: "openai",
                                  model: "gpt-5-codex", date: "2026-01-02", timezone: "Asia/Shanghai", sessionId: nil,
@@ -972,7 +1131,11 @@ final class PresentationDataTests: XCTestCase {
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        window.contentView = list
+        let host = TopView(frame: try XCTUnwrap(window.contentView).bounds)
+        window.contentView = host
+        list.frame = host.bounds
+        list.autoresizingMask = [.width, .height]
+        host.addSubview(list)
         window.appearance = NSAppearance(named: .darkAqua)
         window.orderBack(nil)
         func descendants(_ view: NSView) -> [NSView] {
@@ -997,6 +1160,16 @@ final class PresentationDataTests: XCTestCase {
             XCTAssertTrue(icons.allSatisfy { $0.image?.isTemplate == true && $0.contentTintColor == NSColor.labelColor })
             XCTAssertTrue(icons.allSatisfy { $0.bounds.size == NSSize(width: 14, height: 14) })
         }
+        // Leave room around the list, as in the dashboard. AppKit clips a window's root view.
+        list.frame = host.bounds.insetBy(dx: 12, dy: 12)
+        window.appearance = NSAppearance(named: .aqua)
+        window.orderFrontRegardless()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertGreaterThan(try XCTUnwrap(list.layer).shadowOpacity, 0)
+        XCTAssertEqual(list.layer?.masksToBounds, false)
+        let clipping = try XCTUnwrap(list.subviews.first { $0.layer?.masksToBounds == true })
+        XCTAssertEqual(clipping.layer?.cornerRadius, list.radius)
+        XCTAssertEqual(clipping.frame, list.bounds)
     }
 
     @MainActor func testLongRecordModelKeepsFastVisibleAndItsFullTitleSelectable() throws {
