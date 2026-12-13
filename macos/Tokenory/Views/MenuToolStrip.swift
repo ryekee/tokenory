@@ -114,8 +114,8 @@ private final class ToolSegment: ActionButton {
         isBordered = false
         hoverBackground = false
         if mark.image?.isTemplate == true { mark.contentTintColor = NSColor.white.withAlphaComponent(0.94) }
-        count.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        count.textColor = NSColor.white.withAlphaComponent(0.86)
+        count.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        count.textColor = NSColor.white.withAlphaComponent(0.58)
         count.alignment = .center
         for view in [mark, name, count] as [NSView] {
             view.setAccessibilityElement(false)
@@ -148,9 +148,9 @@ private final class ToolSegment: ActionButton {
         name.isHidden = !expanded
         let labelWidth = expanded ? ceil(name.intrinsicContentSize.width) + 6 : 0
         let center = bounds.midX
-        mark.frame.origin = NSPoint(x: floor(center - (16 + labelWidth) / 2), y: 9)
-        name.frame = NSRect(x: mark.frame.maxX + 6, y: 8, width: labelWidth, height: 18)
-        count.frame = NSRect(x: 4, y: 29, width: bounds.width - 8, height: 17)
+        mark.frame.origin = NSPoint(x: floor(center - (16 + labelWidth) / 2), y: 10)
+        name.frame = NSRect(x: mark.frame.maxX + 6, y: 9, width: labelWidth, height: 18)
+        count.frame = NSRect(x: 4, y: 30, width: bounds.width - 8, height: 15)
         updateInk()
         needsDisplay = true
     }
@@ -167,8 +167,8 @@ private final class ToolSegment: ActionButton {
     override func mouseExited(with event: NSEvent) { hovered = false; updateInk(); needsDisplay = true }
 
     private func updateInk() {
-        count.textColor = NSColor.white.withAlphaComponent(expanded || hovered ? 0.98 : 0.86)
-        name.textColor = NSColor.white.withAlphaComponent(0.96)
+        count.textColor = NSColor.white.withAlphaComponent(expanded || hovered ? 0.78 : 0.58)
+        name.textColor = NSColor.white.withAlphaComponent(0.94)
     }
 
     override func draw(_ dirtyRect: NSRect) {

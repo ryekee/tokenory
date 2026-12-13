@@ -856,12 +856,8 @@ private final class MenuRefreshButton: ActionButton {
         super.layout()
         iconView.frame = bounds
         dot.frame = NSRect(x: bounds.width - 9, y: 5, width: 6, height: 6)
-        if let layer = iconView.layer {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-            layer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-            CATransaction.commit()
+        if spinning, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            updateSpinAnimation(spinning: true, reduceMotion: false, restart: true)
         }
     }
 
@@ -910,21 +906,34 @@ private final class MenuRefreshButton: ActionButton {
         }
     }
 
-    private func updateSpinAnimation(spinning: Bool, reduceMotion: Bool) {
+    private func updateSpinAnimation(spinning: Bool, reduceMotion: Bool, restart: Bool = false) {
         guard let layer = iconView.layer else { return }
-        if spinning, !reduceMotion {
+        if spinning, !reduceMotion, bounds.width > 0, bounds.height > 0 {
+            if restart { layer.removeAnimation(forKey: "tokenory.refresh.spin") }
             if layer.animation(forKey: "tokenory.refresh.spin") == nil {
-                let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-                spin.fromValue = 0
-                spin.toValue = -CGFloat.pi * 2
-                spin.duration = 0.9
-                spin.repeatCount = .infinity
-                spin.isRemovedOnCompletion = false
-                layer.add(spin, forKey: "tokenory.refresh.spin")
+                layer.add(Self.centeredSpinAnimation(center: CGPoint(x: bounds.midX, y: bounds.midY)),
+                          forKey: "tokenory.refresh.spin")
             }
         } else {
             layer.removeAnimation(forKey: "tokenory.refresh.spin")
         }
+    }
+
+    static func centeredSpinAnimation(center: CGPoint) -> CAKeyframeAnimation {
+        let angles: [CGFloat] = [0, -.pi / 2, -.pi, -3 * .pi / 2, -2 * .pi]
+        let anim = CAKeyframeAnimation(keyPath: "transform")
+        anim.values = angles.map { angle in
+            var t = CATransform3DIdentity
+            t = CATransform3DTranslate(t, center.x, center.y, 0)
+            t = CATransform3DRotate(t, angle, 0, 0, 1)
+            t = CATransform3DTranslate(t, -center.x, -center.y, 0)
+            return NSValue(caTransform3D: t)
+        }
+        anim.keyTimes = [0, 0.25, 0.5, 0.75, 1]
+        anim.duration = 0.9
+        anim.repeatCount = .infinity
+        anim.isRemovedOnCompletion = false
+        return anim
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1624,13 +1633,9 @@ private final class MenuUpdateButton: ActionButton {
     override func layout() {
         super.layout()
         iconView.frame = bounds
-        badge.frame = NSRect(x: bounds.width - 10, y: 5, width: 6, height: 6)
-        if let layer = iconView.layer {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-            layer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-            CATransaction.commit()
+        badge.frame = NSRect(x: bounds.width - 9, y: 5, width: 6, height: 6)
+        if currentStatus == .checking, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            updateSpinAnimation(spinning: true, reduceMotion: false, restart: true)
         }
     }
 
@@ -1676,17 +1681,13 @@ private final class MenuUpdateButton: ActionButton {
         }
     }
 
-    private func updateSpinAnimation(spinning: Bool, reduceMotion: Bool) {
+    private func updateSpinAnimation(spinning: Bool, reduceMotion: Bool, restart: Bool = false) {
         guard let layer = iconView.layer else { return }
-        if spinning, !reduceMotion {
+        if spinning, !reduceMotion, bounds.width > 0, bounds.height > 0 {
+            if restart { layer.removeAnimation(forKey: "tokenory.spin") }
             if layer.animation(forKey: "tokenory.spin") == nil {
-                let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-                spin.fromValue = 0
-                spin.toValue = -CGFloat.pi * 2
-                spin.duration = 0.9
-                spin.repeatCount = .infinity
-                spin.isRemovedOnCompletion = false
-                layer.add(spin, forKey: "tokenory.spin")
+                layer.add(MenuRefreshButton.centeredSpinAnimation(center: CGPoint(x: bounds.midX, y: bounds.midY)),
+                          forKey: "tokenory.spin")
             }
         } else {
             layer.removeAnimation(forKey: "tokenory.spin")
