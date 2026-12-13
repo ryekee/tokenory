@@ -1,5 +1,5 @@
 // [INPUT]: Ledger records, turn and subagent activity evidence, and SQLite backups.
-// [OUTPUT]: Migrated analytics schema, local hour conversion, monotonic revisions across restore and bounded transient storage and revision-scoped insight aggregates.
+// [OUTPUT]: Migrated analytics schema, local hour conversion, monotonic revisions across restore bounded transient storage and conversation indexes scoped by tool.
 // [POS]: SQLite persistence and backup boundary.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::usage::UsageRecord;
@@ -11,6 +11,7 @@ use std::{
 };
 
 pub struct Database {
+    pub(crate) conversations: crate::conversations::Activity,
     pub(crate) overview_rollup_revision: Option<i64>,
     pub(crate) daily_insights: Option<crate::queries::DailyInsightCache>,
     pub(crate) persisted_records: Option<crate::collector::PersistedRecordCache>,
@@ -36,6 +37,7 @@ impl Database {
             connection.execute_batch(include_str!("../migrations/002_pricing.sql"))?;
         }
         let mut db = Self {
+            conversations: Default::default(),
             daily_insights: None,
             overview_rollup_revision: None,
             persisted_records: None,
@@ -207,6 +209,7 @@ impl Database {
             [restored_revision],
         )?;
         self.persisted_records = None;
+        self.conversations = Default::default();
         Ok(())
     }
     pub fn backup_before(&self, action: &str) -> Result<PathBuf> {
@@ -304,6 +307,19 @@ fn index_tool_usage(connection: &Connection) -> Result<()> {
            ON usage_records(date)
            WHERE json_extract(body, '$.timestampMs') IS NULL
               OR json_extract(body, '$.metadata.granularity') = 'day';
+         CREATE INDEX IF NOT EXISTS usage_codex_session
+           ON usage_records(json_extract(body, '$.sessionId'),json_extract(body, '$.metadata.codexTurnId'),
+                date,coalesce(json_extract(body,'$.metadata.codexReportedMs'),json_extract(body,'$.timestampMs'),0),
+                batch_id,model,provider)
+           WHERE client='codex' AND source='local';
+         CREATE INDEX IF NOT EXISTS usage_other_session
+           ON usage_records(client,json_extract(body,'$.sessionId'),date,json_extract(body,'$.timestampMs'),
+                batch_id,model,provider,json_extract(body,'$.metadata.claudeSubagent.id'))
+           WHERE source='local' AND client!='codex';
+         CREATE INDEX IF NOT EXISTS other_turn_session
+           ON codex_turns(client,json_extract(body,'$.sessionId'),json_extract(body,'$.startMs'))
+           WHERE client!='codex';
+         CREATE INDEX IF NOT EXISTS codex_thread_alias ON codex_activity_aliases(thread_id);
          CREATE INDEX IF NOT EXISTS codex_turns_start_ms
            ON codex_turns(json_extract(body, '$.startMs'));",
     )?;

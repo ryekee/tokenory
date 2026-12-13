@@ -6790,6 +6790,8 @@ pub fn parsed_to_unified(msg: &ParsedMessage, cost: f64) -> UnifiedMessage {
         cache_write_1h: 0,
         inference_speed: None,
         claude_agent_id: None,
+        codex_turn_id: None,
+        codex_reported_ms: None,
         antigravity_sqlite_time: None,
     }
 }

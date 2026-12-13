@@ -658,6 +658,14 @@ async fn collect(
                     metadata: json!({"granularity":if is_event { "event" } else { "sourceRecord" },"parserVersion":"c2f3857c","cacheWrite1h":m.cache_write_1h,"inferenceSpeed":m.inference_speed,"modelAttributionConflicted":m.model_attribution_conflicted}),
                 };
                 let mut r = r;
+                if m.client == "codex" {
+                    if let Some(id) = &m.codex_turn_id {
+                        r.metadata["codexTurnId"] = id.clone().into();
+                    }
+                    if let Some(reported_ms) = m.codex_reported_ms {
+                        r.metadata["codexReportedMs"] = reported_ms.into();
+                    }
+                }
                 if m.client == "claude" {
                     if let Some(id) = &m.claude_agent_id {
                         r.metadata["claudeSubagent"] = json!({"id": id, "name": m.agent});
@@ -1169,6 +1177,22 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
                     old.metadata["antigravitySqlite"] = source.clone();
                 }
             }
+            if record.client == "codex" {
+                // Read the original SQLite value: JSON round-tripping can lose one ULP.
+                old.estimated_cost_usd = prior_estimate;
+                // Turn attribution and report time add no pricing evidence.
+                // A partial source or older parser must not discard known attribution.
+                for key in ["codexTurnId", "codexReportedMs"] {
+                    if record.metadata.get(key).is_none() {
+                        if let Some(value) = old.metadata.get(key) {
+                            record.metadata[key] = value.clone();
+                        }
+                    }
+                    if let Some(value) = record.metadata.get(key) {
+                        old.metadata[key] = value.clone();
+                    }
+                }
+            }
             if record.client == "codex"
                 && old.tokens == record.tokens
                 && old.model == record.model
@@ -1280,6 +1304,7 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
         tx.execute("DELETE FROM scan_runs WHERE id NOT IN (SELECT id FROM scan_runs ORDER BY id DESC LIMIT 100)",[])?;
     }
     tx.commit()?;
+    db.conversations.record(&batch.codex_activity);
     record_cache.revision = batch.result.revision;
     db.persisted_records = Some(record_cache);
     Ok(batch.result)

@@ -511,6 +511,8 @@ mod tests {
             cache_write_1h: 0,
             inference_speed: None,
             claude_agent_id: None,
+            codex_turn_id: None,
+            codex_reported_ms: None,
             antigravity_sqlite_time: None,
             duration_ms: None,
         }

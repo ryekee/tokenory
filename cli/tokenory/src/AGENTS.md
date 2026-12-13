@@ -1,6 +1,7 @@
 # cli/tokenory/src/
 > L2 | Parent: ../../../AGENTS.md
 
+conversations.rs / conversations/sessions.rs / conversations/tests.rs: conversationReport 按日期及工具筛选本机对话，再按工具与会话 ID 汇总跨日有效账本，过滤已知子代理和非会话汇总。Codex 主对话按唯一别名与回合 ID 展开，进行中状态只在 worker 内维护。其他工具分别分页读取用量记录和已完成的回合样本，不按相邻时间分摊费用。
 clients.rs: 声明客户端来源和扫描路径，包括 Copilot SDK 日志与独立的 TRAE CLI。
 codex_watch.rs: 监听 Codex 默认/额外/headless 根目录中的 `.jsonl` 和 `.jsonl.zst`，以及 Antigravity App、Insiders 和 CLI 的 SQLite 会话目录。忽略只反映 SQLite 读锁的 `-shm` 通知，规整 `-wal` 等数据变更并轮询活跃文件/WAL 元数据以覆盖 FSEvents 合并通知。
 collector.rs: 只读采集源日志并更新账本及独立回合分析。支持 Codex 与 Antigravity 增量采集，Antigravity App 以 responseId 跨 RPC / SQLite 会话迁移并保留原价，增量扫描合并同名数据库副本。生成表读取不完整或 Copilot SDK 轮转日志缺失时保留已采历史。只有来自请求的时间参与小时分布。分析失败只影响诊断。Devin CLI 和 Pi 在确认是同一请求后替换旧键，沿用原价格快照。仅撤销被本轮有效 CLI 用量覆盖的本机 Devin Desktop 事件。跨会话迁移旧 Antigravity 记录时按工具限定历史键范围。

@@ -1,5 +1,5 @@
 // [INPUT]: 接收原生应用的 JSON 请求，读取采集和价格数据。
-// [OUTPUT]: 输出协议响应、HUD 与菜单栏使用的实时合计及工具分组、设置费率目录及准确切档边界、明细有效单价、分页记录、系统时区设置、分块设备快照、有效来源、对话、回合及 Agent 工时查询、扫描状态和账本更新事件。
+// [OUTPUT]: 输出协议响应、HUD 与菜单栏使用的实时合计及工具分组、设置费率目录及准确切档边界、明细有效单价、分页记录、系统时区设置、分块设备快照、有效来源、多工具对话详情与 Codex 动态、回合及 Agent 工时查询、扫描状态和账本更新事件。
 // [POS]: 单写者 worker 协调采集、查询与计价。启动时先合并官方费率和上游目录，再为新模型补价。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -303,6 +303,9 @@ fn execute(db: &mut Database, config: &mut Config, claude_titles: &mut crate::cl
         "liveUsage" => Ok(serde_json::to_value(queries::live_usage(db, &payload(v)?)?)?),
         "insightContext" => Ok(serde_json::to_value(queries::insight_context(db, &payload(v)?)?)?),
         "detailPage" => Ok(serde_json::to_value(queries::detail_page(db, &payload(v)?)?)?),
+        "conversationReport" => Ok(serde_json::to_value(crate::conversations::report(
+            db, config, claude_titles, payload(v)?, chrono::Utc::now().timestamp_millis(),
+        )?)?),
         "conversations" => Ok(serde_json::to_value(queries::conversations(
             db,
             &config.home_dir,
@@ -540,6 +543,7 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
           if !was_live { next_scan=Instant::now()+Duration::from_secs(config.interval_seconds); }
 
           let before_collection = revision(&db.connection)?;
+          let before_activity = db.conversations.version;
           let result=match result {
               Ok((mut c, b)) => {
                   active_files.track(c.recent_files());
@@ -558,6 +562,9 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
               match result {
                   Ok(r) => {
                       overview_refresh_pending |= r.revision != before_collection;
+                      if before_activity != db.conversations.version || r.revision != before_collection {
+                          send(json!({"version":1,"event":"conversationChanged","revision":r.revision}))?;
+                      }
                       if r.changed > 0 { send(json!({"version":1,"event":"todayUsageChanged","revision":r.revision,"durationMs":r.duration_ms}))?; }
                   }
                   Err(error) => { eprintln!("Live collection failed; periodic scan will retry: {error}"); }

@@ -1,5 +1,5 @@
 // [INPUT]: Native transcripts, agent databases, and the client catalog.
-// [OUTPUT]: Completed turns, searchable local conversation titles, recorded or estimated timing and source capabilities.
+// [OUTPUT]: Completed turns, local titles shared with conversation details, recorded or estimated timing and source capabilities.
 // [POS]: Additional-client parsing boundary; never retain message or tool content.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 mod antigravity;
@@ -1115,7 +1115,6 @@ impl Report {
         config: &crate::config::Config,
         claude_titles: &mut crate::claude_subagents::CustomTitleCache,
     ) {
-        let home = &config.home_dir;
         let mut selected: HashMap<&str, HashSet<&str>> = HashMap::new();
         for turn in &self.turns {
             if matches!(
@@ -1129,37 +1128,48 @@ impl Report {
             }
         }
         for (client, sessions) in selected {
-            let extra = config
-                .extra_scan_paths
-                .get(client)
-                .map_or(&[][..], Vec::as_slice);
-            let titles = match client {
-                "opencode" => session_titles::opencode(home, extra, sessions),
-                "devin-cli" => session_titles::devin(home, extra, sessions),
-                "claude" => claude_titles.selected(sessions, home, extra),
-                _ => {
-                    let index = if client == "codex" {
-                        crate::queries::codex_titles(home)
-                    } else {
-                        crate::queries::antigravity_titles(home, client)
-                    };
-                    sessions
-                        .into_iter()
-                        .filter_map(|id| {
-                            let title = if client == "codex" {
-                                crate::queries::codex_title(&index, id)
-                            } else {
-                                index.get(id)
-                            }?;
-                            Some((id.to_owned(), title.clone()))
-                        })
-                        .collect()
-                }
-            };
+            let titles = selected_titles(client, sessions, config, claude_titles);
             if !titles.is_empty() {
                 self.conversation_titles.insert(client.to_owned(), titles);
             }
         }
+    }
+}
+
+pub(crate) fn selected_titles(
+    client: &str,
+    sessions: HashSet<&str>,
+    config: &crate::config::Config,
+    claude_titles: &mut crate::claude_subagents::CustomTitleCache,
+) -> HashMap<String, String> {
+    let home = &config.home_dir;
+    let extra = config
+        .extra_scan_paths
+        .get(client)
+        .map_or(&[][..], Vec::as_slice);
+    match client {
+        "opencode" => session_titles::opencode(home, extra, sessions),
+        "devin-cli" => session_titles::devin(home, extra, sessions),
+        "claude" => claude_titles.selected(sessions, home, extra),
+        "codex" | "antigravity" | "antigravity-cli" => {
+            let index = if client == "codex" {
+                crate::queries::codex_titles(home)
+            } else {
+                crate::queries::antigravity_titles(home, client)
+            };
+            sessions
+                .into_iter()
+                .filter_map(|id| {
+                    let title = if client == "codex" {
+                        crate::queries::codex_title(&index, id)
+                    } else {
+                        index.get(id)
+                    }?;
+                    Some((id.to_owned(), title.clone()))
+                })
+                .collect()
+        }
+        _ => HashMap::new(),
     }
 }
 

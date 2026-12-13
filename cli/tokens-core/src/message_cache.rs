@@ -46,7 +46,10 @@ use std::time::UNIX_EPOCH;
 // live speed evidence; Codex's changed incremental state is versioned locally.
 // 10: Claude messages carry stable sidechain identity. Migrate version 9 and
 // re-read live Claude sources without throwing away cache-only usage history.
-const CACHE_FORMAT_VERSION: u32 = 10;
+// 11: Codex rows carry turn identity and their actual token_count timestamp.
+// Preserve every v10 shard, including compacted Claude history.
+const CACHE_FORMAT_VERSION: u32 = 11;
+const LEGACY_CACHE_FORMAT_VERSION_V10: u32 = 10;
 const LEGACY_CACHE_FORMAT_VERSION_V9: u32 = 9;
 const LEGACY_CACHE_FORMAT_VERSION_V4: u32 = 4;
 const LEGACY_CACHE_FORMAT_VERSION_V5: u32 = 5;
@@ -1322,7 +1325,8 @@ fn parser_version(client: ClientId) -> u32 {
         // incremental state now retains a pending per-response record.
         // v12->v13: decode .jsonl.zst as whole rollouts, with the same identity
         // as the corresponding plain file and an archive-sized fingerprint.
-        ClientId::Codex => 13,
+        // v13->v14: capture turn ID and sample time for each priced request.
+        ClientId::Codex => 14,
         // v4->v5: jcode's assistant-message timestamp is now back-calculated
         // to the turn start (timestamp - tool_duration_ms) instead of using
         // the recorded (end-anchored) timestamp directly. Follow-up to #890.
@@ -1735,6 +1739,8 @@ impl From<ForkUnifiedMessageV5> for UnifiedMessage {
             cache_write_1h: 0,
             inference_speed: None,
             claude_agent_id: None,
+            codex_turn_id: None,
+            codex_reported_ms: None,
             antigravity_sqlite_time: None,
         }
     }
@@ -1789,6 +1795,8 @@ impl From<LegacyUnifiedMessageV7> for UnifiedMessage {
             cache_write_1h: 0,
             inference_speed: None,
             claude_agent_id: None,
+            codex_turn_id: None,
+            codex_reported_ms: None,
             antigravity_sqlite_time: None,
         }
     }
@@ -1872,6 +1880,8 @@ impl From<LegacyUnifiedMessageV8> for UnifiedMessage {
             cache_write_1h: message.cache_write_1h,
             inference_speed: None,
             claude_agent_id: None,
+            codex_turn_id: None,
+            codex_reported_ms: None,
             antigravity_sqlite_time: None,
         }
     }
@@ -1889,6 +1899,21 @@ impl From<LegacyUnifiedMessageV9> for UnifiedMessage {
     fn from(message: LegacyUnifiedMessageV9) -> Self {
         let mut unified = Self::from(message.base);
         unified.inference_speed = message.inference_speed;
+        unified
+    }
+}
+
+// Version 10 appends Claude agent identity to the version 9 message.
+#[derive(Debug, Serialize, Deserialize)]
+struct LegacyUnifiedMessageV10 {
+    base: LegacyUnifiedMessageV9,
+    claude_agent_id: Option<String>,
+}
+
+impl From<LegacyUnifiedMessageV10> for UnifiedMessage {
+    fn from(message: LegacyUnifiedMessageV10) -> Self {
+        let mut unified = Self::from(message.base);
+        unified.claude_agent_id = message.claude_agent_id;
         unified
     }
 }
@@ -3068,6 +3093,12 @@ fn read_shard_with_limit(
     if envelope.format_version == LEGACY_CACHE_FORMAT_VERSION_V9 {
         return migrate_message_shard::<LegacyUnifiedMessageV9>(&envelope.payload, max_shard_bytes);
     }
+    if envelope.format_version == LEGACY_CACHE_FORMAT_VERSION_V10 {
+        return migrate_message_shard::<LegacyUnifiedMessageV10>(
+            &envelope.payload,
+            max_shard_bytes,
+        );
+    }
     if envelope.format_version != CACHE_FORMAT_VERSION {
         return ShardReadStatus::Stale;
     }
@@ -4001,7 +4032,7 @@ mod tests {
         // and changes the incremental state layout.
         // Each bump is what stops an existing cache from replaying the old
         // rows, so it has to be asserted rather than assumed.
-        assert_eq!(parser_version(ClientId::Codex), 13);
+        assert_eq!(parser_version(ClientId::Codex), 14);
         assert_eq!(parser_version(ClientId::Claude), 2);
     }
 
@@ -6452,6 +6483,60 @@ mod tests {
                 assert!(entries[0].needs_retention_provenance_migration());
             }
             _ => panic!("v7 shard must migrate"),
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn v10_shard_preserves_claude_identity_and_cache_only_history() {
+        let temp_home = TempDir::new().unwrap();
+        let _cache_env = sandbox_cache_env(temp_home.path());
+        let source = write_temp_file(b"{}\n");
+        let identity = CacheIdentity::for_client(ClientId::Claude);
+        let mut entry = test_entry(identity, source.path(), "retained-claude-session");
+        entry.messages[0].claude_agent_id = Some("agent-123".to_owned());
+        entry.messages[0].inference_speed = crate::speed::InferenceSpeed::codex(Some("fast"));
+        let expected = entry.messages.clone();
+        let path = shard_path(
+            &cache_shard_dir().unwrap(),
+            &CacheKey::from_entry(&entry).shard(),
+        );
+        ensure_cache_dir(path.parent().unwrap()).unwrap();
+        let legacy: LegacyCachedSourceEntry<LegacyUnifiedMessageV10> = LegacyCachedSourceEntry {
+            parser_namespace: entry.parser_namespace,
+            parser_version: entry.parser_version,
+            path: entry.path,
+            fingerprint: entry.fingerprint,
+            messages: entry
+                .messages
+                .into_iter()
+                .map(|message| {
+                    let claude_agent_id = message.claude_agent_id.clone();
+                    let inference_speed = message.inference_speed;
+                    LegacyUnifiedMessageV10 {
+                        base: LegacyUnifiedMessageV9 {
+                            base: message.into(),
+                            inference_speed,
+                        },
+                        claude_agent_id,
+                    }
+                })
+                .collect(),
+            fallback_timestamp_indices: entry.fallback_timestamp_indices,
+            codex_incremental: entry.codex_incremental,
+            prime_accounting: entry.prime_accounting,
+            opencode_incremental: entry.opencode_incremental,
+        };
+        let envelope = CachedShardEnvelope {
+            format_version: LEGACY_CACHE_FORMAT_VERSION_V10,
+            parser_namespace: legacy.parser_namespace.clone(),
+            parser_version: legacy.parser_version,
+            payload: bincode::options().serialize(&vec![legacy]).unwrap(),
+        };
+        std::fs::write(&path, bincode::options().serialize(&envelope).unwrap()).unwrap();
+        match read_shard(&path, identity) {
+            ShardReadStatus::Migrated(entries) => assert_eq!(entries[0].messages, expected),
+            _ => panic!("v10 shard must migrate without losing retained Claude rows"),
         }
     }
 

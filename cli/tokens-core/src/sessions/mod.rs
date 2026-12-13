@@ -123,6 +123,12 @@ pub struct UnifiedMessage {
     /// Stable Claude Code sidechain identity, distinct from the display role.
     #[serde(default)]
     pub claude_agent_id: Option<String>,
+    /// Codex source evidence; absent when the rollout does not identify its turn.
+    #[serde(default)]
+    pub codex_turn_id: Option<String>,
+    /// Timestamp of the token_count event, distinct from the accounting timestamp.
+    #[serde(default)]
+    pub codex_reported_ms: Option<i64>,
     /// Antigravity SQLite is parsed directly on every scan. Keep its local timestamp
     /// evidence out of the shared on-disk message-cache format.
     #[serde(skip)]
@@ -408,6 +414,8 @@ impl UnifiedMessage {
             cache_write_1h: 0,
             inference_speed: None,
             claude_agent_id: None,
+            codex_turn_id: None,
+            codex_reported_ms: None,
             antigravity_sqlite_time: None,
         }
     }

@@ -581,6 +581,17 @@ fn parse_codex_reader<R: BufRead>(
                 }
 
                 if entry.entry_type == "event_msg"
+                    && matches!(
+                        payload.payload_type.as_deref(),
+                        Some("task_complete" | "turn_aborted" | "task_aborted")
+                    )
+                    && (payload.turn_id.is_none() || payload.turn_id == state.current_turn_id)
+                {
+                    state.current_turn_id = None;
+                    state.turn_id_announced_by_task_started = false;
+                }
+
+                if entry.entry_type == "event_msg"
                     && payload.payload_type.as_deref() == Some("thread_settings_applied")
                 {
                     let owner = state
@@ -1016,6 +1027,10 @@ fn parse_codex_reader<R: BufRead>(
                     if let Some((_, response_id, _)) = compaction {
                         message.dedup_key = Some(format!("codex:response:{response_id}"));
                     }
+                    message.codex_turn_id = payload.turn_id.as_ref()
+                        .or(state.current_turn_id.as_ref())
+                        .filter(|id| !id.is_empty()).cloned();
+                    message.codex_reported_ms = parsed_timestamp.filter(|timestamp| *timestamp > 0);
                     message.duration_ms = duration_ms;
                     state.turn_coverage.record(state.current_turn_id.as_deref());
                     // The announced turn has produced usage, so it is under
@@ -2613,6 +2628,61 @@ mod tests {
         let parsed = parse_codex_file_incremental(file.path(), 0, CodexParseState::default());
         assert!(parsed.messages.is_empty());
         assert_eq!(parsed.state.turn_coverage, CodexTurnCoverage::default());
+    }
+
+    #[test]
+    fn token_count_attribution_survives_resume_and_does_not_reuse_finished_turns() {
+        let first = concat!(
+            r#"{"timestamp":"2026-08-30T10:00:00Z","type":"session_meta","payload":{"id":"thread-1","source":"cli"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-08-30T10:00:01Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-a"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-08-30T10:00:01Z","type":"turn_context","payload":{"model":"gpt-5.2-codex"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-08-30T10:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":30},"last_token_usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":30}}}}"#,
+            "\n",
+        );
+        let later = concat!(
+            r#"{"timestamp":"2026-08-30T10:00:03Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":120,"cached_input_tokens":20,"output_tokens":35},"last_token_usage":{"input_tokens":20,"cached_input_tokens":0,"output_tokens":5}}}}"#,
+            "\n",
+            r#"{"timestamp":"2026-08-30T10:00:04Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-a"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-08-30T10:00:05Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":130,"cached_input_tokens":20,"output_tokens":37},"last_token_usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":2}}}}"#,
+            "\n",
+            r#"{"timestamp":"2026-08-30T10:00:06Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-b"}}"#,
+            "\n",
+            r#"{"timestamp":"not-a-time","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":135,"cached_input_tokens":20,"output_tokens":38},"last_token_usage":{"input_tokens":5,"cached_input_tokens":0,"output_tokens":1}}}}"#,
+            "\n",
+        );
+        let file = create_test_file(first);
+        let initial = parse_codex_file_incremental(file.path(), 0, CodexParseState::default());
+        assert_eq!(initial.messages.len(), 1);
+        assert_eq!(initial.messages[0].codex_turn_id.as_deref(), Some("turn-a"));
+        assert_eq!(
+            initial.messages[0].codex_reported_ms,
+            Some(1_788_084_002_000)
+        );
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(file.path())
+            .unwrap()
+            .write_all(later.as_bytes())
+            .unwrap();
+        let resumed =
+            parse_codex_file_incremental(file.path(), initial.consumed_offset, initial.state);
+        assert_eq!(resumed.messages.len(), 3);
+        assert_eq!(resumed.messages[0].codex_turn_id.as_deref(), Some("turn-a"));
+        assert_eq!(
+            resumed.messages[0].codex_reported_ms,
+            Some(1_788_084_003_000)
+        );
+        assert_ne!(
+            resumed.messages[0].codex_reported_ms,
+            Some(resumed.messages[0].timestamp)
+        );
+        assert_eq!(resumed.messages[1].codex_turn_id, None);
+        assert_eq!(resumed.messages[2].codex_turn_id.as_deref(), Some("turn-b"));
+        assert_eq!(resumed.messages[2].codex_reported_ms, None);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 // [INPUT]: Metadata and explicit user-input events from plain and compressed Codex rollouts.
-// [OUTPUT]: Owned thread identity, spawn evidence and de-duplicated main turn starts.
+// [OUTPUT]: Owned thread identity, spawn evidence and user-turn lifecycle evidence without message text.
 // [POS]: Log decoding boundary. User messages are read only to recognize legacy input and are never retained.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use anyhow::Result;
@@ -39,6 +39,8 @@ pub(crate) struct UserTurn {
     pub(crate) started_ms: i64,
     pub(crate) model: Option<String>,
     pub(crate) mixed_models: bool,
+    pub(crate) last_ms: i64,
+    pub(crate) outcome: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -82,6 +84,8 @@ impl CachedActivity {
 struct PendingTurn {
     started_ms: i64,
     user_input: bool,
+    last_ms: i64,
+    outcome: Option<&'static str>,
     model: Option<String>,
     mixed_models: bool,
 }
@@ -242,6 +246,10 @@ fn parse(path: &Path, mut reader: impl BufRead) -> Result<Option<ThreadActivity>
                 r#""turn_aborted""#,
                 r#""task_aborted""#,
                 r#""user_message""#,
+                r#""token_count""#,
+                r#""token_usage_record""#,
+                r#""function_call""#,
+                r#""custom_tool_call""#,
             ]
             .iter()
             .any(|marker| line.contains(marker));
@@ -292,6 +300,20 @@ fn parse(path: &Path, mut reader: impl BufRead) -> Result<Option<ThreadActivity>
             continue;
         };
         let explicit_turn = nonempty(&payload["turn_id"]);
+        if let Some(turn) = explicit_turn.or(active.as_deref()).and_then(|id| turns.get_mut(id)) {
+            if turn.outcome.is_none() {
+                if let Some(ms) = timestamp(&row["timestamp"]) {
+                    turn.last_ms = turn.last_ms.max(ms);
+                }
+                if kind == "event_msg" {
+                    turn.outcome = match event {
+                        "task_complete" => Some("completed"),
+                        "turn_aborted" | "task_aborted" => Some("aborted"),
+                        _ => None,
+                    };
+                }
+            }
+        }
         match (kind, event) {
             ("event_msg", "task_started") => {
                 active = None;
@@ -304,6 +326,8 @@ fn parse(path: &Path, mut reader: impl BufRead) -> Result<Option<ThreadActivity>
                         let turn = turns.entry(id.to_owned()).or_insert(PendingTurn {
                             started_ms,
                             user_input: false,
+                            last_ms: started_ms,
+                            outcome: None,
                             model: None,
                             mixed_models: false,
                         });
@@ -365,10 +389,12 @@ fn parse(path: &Path, mut reader: impl BufRead) -> Result<Option<ThreadActivity>
             .into_iter()
             .filter(|(_, turn)| turn.user_input)
             .map(|(id, turn)| UserTurn {
-                id,
                 started_ms: turn.started_ms,
                 model: turn.model.filter(|_| !turn.mixed_models),
                 mixed_models: turn.mixed_models,
+                last_ms: turn.last_ms,
+                outcome: turn.outcome.or_else(|| (active.as_ref() != Some(&id)).then_some("unknown")),
+                id,
             })
             .collect();
     }

@@ -1,5 +1,5 @@
 // [INPUT]: 组合本地账本引擎的各模块。
-// [OUTPUT]: 向 CLI、测试和维护工具导出账本、代理、回合和工时接口。
+// [OUTPUT]: 向 CLI、测试和维护工具导出账本、代理、对话、回合和工时接口。
 // [POS]: Rust 引擎的库入口。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 pub mod clients;
@@ -21,6 +21,7 @@ pub mod price_coverage;
 
 pub mod price_catalog;
 
+mod conversations;
 pub mod codex_turns;
 pub mod codex_subagents;
 pub mod antigravity_subagents;
