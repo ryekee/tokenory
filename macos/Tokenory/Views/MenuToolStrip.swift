@@ -172,24 +172,75 @@ private final class ToolSegment: ActionButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let insetRect = bounds.insetBy(dx: 0.25, dy: 0.25)
-        let path = NSBezierPath(roundedRect: insetRect, xRadius: 12, yRadius: 12)
+        guard let ctx = NSGraphicsContext.current?.cgContext, bounds.width > 0, bounds.height > 0 else { return }
+        let insetRect = bounds.insetBy(dx: 0.375, dy: 0.375)
+        let radius = min(12, min(insetRect.width, insetRect.height) / 2)
+        let cgPath = CGPath(roundedRect: insetRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
         let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        NSColor.black.withAlphaComponent(reduceTransparency ? 0.45 : 0.30).setFill()
-        path.fill()
+        let increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
 
-        let tintAlpha: CGFloat = expanded ? 0.24 : isHighlighted ? 0.22 : hovered ? 0.18 : 0.11
-        tint.withAlphaComponent(tintAlpha).setFill()
-        path.fill()
+        ctx.saveGState()
+        ctx.addPath(cgPath)
+        ctx.clip()
 
-        path.lineWidth = 0.5
-        if expanded {
-            tint.withAlphaComponent(0.45).setStroke()
+        // 1. Ultra-light translucent glass base (no heavy black fill blocking Liquid Glass).
+        if reduceTransparency {
+            NSColor.black.withAlphaComponent(0.42).setFill()
+            ctx.fill(bounds)
         } else {
-            let strokeAlpha: CGFloat = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-                ? 0.30 : (hovered ? 0.18 : 0.08)
-            NSColor.white.withAlphaComponent(strokeAlpha).setStroke()
+            let baseAlpha: CGFloat = expanded ? 0.095 : isHighlighted ? 0.11 : hovered ? 0.075 : 0.045
+            NSColor.white.withAlphaComponent(baseAlpha).setFill()
+            ctx.fill(bounds)
         }
-        path.stroke()
+
+        // 2. Soft radial glow localized behind the tool icon, fading cleanly to transparent.
+        let center = CGPoint(x: mark.frame.midX, y: mark.frame.midY)
+        let glowRadius = min(max(bounds.width * 0.42, 28), 68)
+        let coreAlpha: CGFloat = expanded ? 0.32 : isHighlighted ? 0.26 : hovered ? 0.22 : 0.14
+        let midAlpha: CGFloat = expanded ? 0.11 : hovered ? 0.07 : 0.035
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let glowColors = [
+            tint.withAlphaComponent(coreAlpha).cgColor,
+            tint.withAlphaComponent(midAlpha).cgColor,
+            tint.withAlphaComponent(0.0).cgColor,
+        ] as CFArray
+        let glowLocations: [CGFloat] = [0.0, 0.55, 1.0]
+        if let glow = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: glowLocations) {
+            ctx.drawRadialGradient(
+                glow,
+                startCenter: center,
+                startRadius: 0,
+                endCenter: center,
+                endRadius: glowRadius,
+                options: []
+            )
+        }
+        ctx.restoreGState()
+
+        // 3. Specular top-to-bottom glass rim stroke.
+        ctx.saveGState()
+        ctx.addPath(cgPath)
+        ctx.setLineWidth(increaseContrast ? 1.0 : 0.75)
+        ctx.replacePathWithStrokedPath()
+        ctx.clip()
+        let topColor: NSColor
+        if expanded {
+            topColor = (tint.blended(withFraction: 0.45, of: .white) ?? tint).withAlphaComponent(0.55)
+        } else {
+            topColor = NSColor.white.withAlphaComponent(increaseContrast ? 0.42 : hovered ? 0.34 : 0.24)
+        }
+        let midRim = NSColor.white.withAlphaComponent(increaseContrast ? 0.22 : hovered ? 0.13 : 0.08)
+        let bottomRim = NSColor.white.withAlphaComponent(increaseContrast ? 0.16 : hovered ? 0.07 : 0.035)
+        if let rim = CGGradient(colorsSpace: colorSpace,
+                                colors: [topColor.cgColor, midRim.cgColor, bottomRim.cgColor] as CFArray,
+                                locations: [0.0, 0.45, 1.0]) {
+            ctx.drawLinearGradient(
+                rim,
+                start: CGPoint(x: bounds.midX, y: 0),
+                end: CGPoint(x: bounds.midX, y: bounds.height),
+                options: []
+            )
+        }
+        ctx.restoreGState()
     }
 }

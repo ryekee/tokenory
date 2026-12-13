@@ -309,10 +309,14 @@ final class PresentationDataTests: XCTestCase {
             menu.layoutSubtreeIfNeeded()
             let age = LF("menubar.updated_minutes_ago", Int64(2))
             let partial = L("status.partial_short")
-            for parent in [dashboard, menu] as [NSView] {
-                let field = try XCTUnwrap(descendants(parent).compactMap { $0 as? NSTextField }.first { $0.stringValue == partial })
-                let button = try XCTUnwrap(field.superview as? NSButton)
-                XCTAssertGreaterThanOrEqual(field.bounds.width + 0.5, field.intrinsicContentSize.width)
+            let field = try XCTUnwrap(descendants(dashboard).compactMap { $0 as? NSTextField }.first { $0.stringValue == partial })
+            let sidebarButton = try XCTUnwrap(field.superview as? NSButton)
+            XCTAssertGreaterThanOrEqual(field.bounds.width + 0.5, field.intrinsicContentSize.width)
+            let menuButton = try XCTUnwrap(descendants(menu).compactMap { $0 as? NSButton }.first {
+                $0.accessibilityIdentifier() == "menu-refresh-status"
+            })
+            XCTAssertEqual(menuButton.accessibilityValue() as? String, partial)
+            for button in [sidebarButton, menuButton] {
                 XCTAssertTrue(button.accessibilityLabel()?.contains(partial) == true)
                 for hint in [age, L("action.scan")] {
                     XCTAssertTrue(button.accessibilityLabel()?.contains(hint) == true)

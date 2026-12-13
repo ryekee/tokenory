@@ -797,32 +797,35 @@ struct CollectionStatusPresentation {
     }
 }
 
-/// Top-right clickable status pill with scan and reconnect actions.
-private final class MenuStatusPill: ActionButton {
+/// Bottom-bar refresh button that triggers scan/reconnect and displays live collection status via a glowing indicator dot.
+private final class MenuRefreshButton: ActionButton {
+    private let iconView = NSImageView()
+    private let dot = NSView()
     private var area: NSTrackingArea?
     private var hovered = false
-    private let dot = NSView()
-    private let spinner = UI.spinner()
-    private let label = UI.label("", 11, .medium, MenuGlassTokens.secondaryInk)
-    private var isSpinning = false
+    private var spinning = false
+    private var dotColor: NSColor = MenuGlassTokens.emerald
+    private var statusKind: StatusKind = .healthy
+
+    enum StatusKind { case healthy, scanning, warning, stopped }
 
     init() {
         super.init("", action: {})
         isBordered = false
         focusRingType = .none
+        wantsLayer = true
+        iconView.image = UI.line(.refresh, size: 15)
+        iconView.imageScaling = .scaleNone
+        iconView.wantsLayer = true
+        iconView.setAccessibilityElement(false)
+        addSubview(iconView)
         dot.wantsLayer = true
         dot.layer?.cornerRadius = 3
         dot.layer?.masksToBounds = false
         dot.setAccessibilityElement(false)
-        label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        label.alignment = .right
-        label.setAccessibilityElement(false)
-        spinner.controlSize = .mini
-        spinner.setAccessibilityElement(false)
-        spinner.isHidden = true
         addSubview(dot)
-        addSubview(spinner)
-        addSubview(label)
+        setAccessibilityIdentifier("menu-refresh-status")
+        updateIconTint()
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -839,56 +842,122 @@ private final class MenuStatusPill: ActionButton {
 
     override func mouseEntered(with event: NSEvent) {
         hovered = true
-        label.textColor = MenuGlassTokens.primaryInk
+        updateIconTint()
         needsDisplay = true
     }
 
     override func mouseExited(with event: NSEvent) {
         hovered = false
-        label.textColor = MenuGlassTokens.secondaryInk
+        updateIconTint()
         needsDisplay = true
-    }
-
-    func configure(text: String, dotColor: NSColor, spinning: Bool, reduceMotion: Bool) {
-        label.stringValue = text
-        isSpinning = spinning
-        dot.isHidden = spinning
-        spinner.isHidden = !spinning
-        if spinning {
-            spinner.startAnimation(nil)
-        } else {
-            spinner.stopAnimation(nil)
-            if dot.layer?.backgroundColor != dotColor.cgColor {
-                if dot.window != nil, !reduceMotion { UI.fade(dot, duration: 0.15) }
-                dot.layer?.backgroundColor = dotColor.cgColor
-                dot.layer?.shadowColor = dotColor.cgColor
-                dot.layer?.shadowRadius = 3
-                dot.layer?.shadowOpacity = 0.65
-                dot.layer?.shadowOffset = .zero
-            }
-        }
-        needsLayout = true
-    }
-
-    var preferredWidth: CGFloat {
-        let textWidth = ceil(label.intrinsicContentSize.width) + 4
-        return min(240, 8 + textWidth + 6 + 12 + 8)
     }
 
     override func layout() {
         super.layout()
-        let height = bounds.height
-        let slotX = bounds.width - 20
-        spinner.frame = NSRect(x: slotX, y: (height - 12) / 2, width: 12, height: 12)
-        dot.frame = NSRect(x: slotX + 3, y: (height - 6) / 2, width: 6, height: 6)
-        label.frame = NSRect(x: 8, y: (height - 15) / 2, width: max(0, slotX - 6 - 8), height: 15)
+        iconView.frame = bounds
+        dot.frame = NSRect(x: bounds.width - 9, y: 5, width: 6, height: 6)
+        if let layer = iconView.layer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+            layer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            CATransaction.commit()
+        }
+    }
+
+    func configure(status: CollectionStatusPresentation, connected: Bool, reduceMotion: Bool) {
+        self.spinning = status.spinning
+        self.dotColor = status.dotColor
+        if !connected {
+            statusKind = .stopped
+        } else if status.spinning {
+            statusKind = .scanning
+        } else if status.dotColor == MenuGlassTokens.amber {
+            statusKind = .warning
+        } else {
+            statusKind = .healthy
+        }
+        dot.isHidden = status.spinning
+        if !status.spinning {
+            if dot.layer?.backgroundColor != status.dotColor.cgColor {
+                if dot.window != nil, !reduceMotion { UI.fade(dot, duration: 0.15) }
+                dot.layer?.backgroundColor = status.dotColor.cgColor
+                dot.layer?.shadowColor = status.dotColor.cgColor
+                dot.layer?.shadowRadius = 3
+                dot.layer?.shadowOpacity = 0.7
+                dot.layer?.shadowOffset = .zero
+            }
+        }
+        updateIconTint()
+        updateSpinAnimation(spinning: status.spinning, reduceMotion: reduceMotion)
+        let tip = status.text == status.toolTip ? status.text : "\(status.text) · \(status.toolTip)"
+        toolTip = tip
+        setAccessibilityLabel(status.accessibilityLabel)
+        setAccessibilityValue(status.text)
+        needsDisplay = true
+    }
+
+    private func updateIconTint() {
+        switch statusKind {
+        case .healthy:
+            iconView.contentTintColor = NSColor.white.withAlphaComponent(hovered ? 1.0 : 0.86)
+        case .scanning:
+            iconView.contentTintColor = MenuGlassTokens.blue
+        case .warning:
+            iconView.contentTintColor = MenuGlassTokens.amber
+        case .stopped:
+            iconView.contentTintColor = MenuGlassTokens.coral
+        }
+    }
+
+    private func updateSpinAnimation(spinning: Bool, reduceMotion: Bool) {
+        guard let layer = iconView.layer else { return }
+        if spinning, !reduceMotion {
+            if layer.animation(forKey: "tokenory.refresh.spin") == nil {
+                let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+                spin.fromValue = 0
+                spin.toValue = -CGFloat.pi * 2
+                spin.duration = 0.9
+                spin.repeatCount = .infinity
+                spin.isRemovedOnCompletion = false
+                layer.add(spin, forKey: "tokenory.refresh.spin")
+            }
+        } else {
+            layer.removeAnimation(forKey: "tokenory.refresh.spin")
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if hovered || isHighlighted {
-            let alpha: CGFloat = isHighlighted ? 0.14 : 0.08
-            NSColor.white.withAlphaComponent(alpha).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        let rect = bounds.insetBy(dx: 0.25, dy: 0.25)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 11, yRadius: 11)
+        switch statusKind {
+        case .healthy:
+            let fillAlpha: CGFloat = isHighlighted ? 0.18 : hovered ? 0.12 : 0.06
+            NSColor.white.withAlphaComponent(fillAlpha).setFill()
+            path.fill()
+            if hovered || isHighlighted {
+                NSColor.white.withAlphaComponent(0.16).setStroke()
+                path.lineWidth = 0.5
+                path.stroke()
+            }
+        case .scanning:
+            MenuGlassTokens.blue.withAlphaComponent(0.18).setFill()
+            path.fill()
+            MenuGlassTokens.blue.withAlphaComponent(0.45).setStroke()
+            path.lineWidth = 0.5
+            path.stroke()
+        case .warning:
+            MenuGlassTokens.amber.withAlphaComponent(hovered ? 0.22 : 0.14).setFill()
+            path.fill()
+            MenuGlassTokens.amber.withAlphaComponent(0.42).setStroke()
+            path.lineWidth = 0.5
+            path.stroke()
+        case .stopped:
+            MenuGlassTokens.coral.withAlphaComponent(hovered ? 0.22 : 0.14).setFill()
+            path.fill()
+            MenuGlassTokens.coral.withAlphaComponent(0.42).setStroke()
+            path.lineWidth = 0.5
+            path.stroke()
         }
     }
 }
@@ -898,25 +967,24 @@ final class MenuBarView: TopView {
     private static let panelWidth: CGFloat = 400
     private static let horizontalInset: CGFloat = 20
     private static let contentWidth: CGFloat = 360
-    private static let topInset: CGFloat = 34
+    private static let topInset: CGFloat = 20
     private static let sectionGap: CGFloat = 18
-    private static let actionRowHeight: CGFloat = 36
+    private static let actionRowHeight: CGFloat = 34
     private static let bottomInset: CGFloat = 16
     private static let footerHeight: CGFloat = sectionGap + actionRowHeight + bottomInset
 
     private let store: UsageStore
     private let hud: HUDPreferences
     private let updater: UpdateChecker
-    private let todayLabel = UI.label("", 12, .medium, MenuGlassTokens.secondaryInk)
-    private let statusButton = MenuStatusPill()
     private let warning = MenuAction(glyph: .alert, size: 13, style: .iconGhost)
     private let viewport = NSScrollView()
     private let readings = TopView(frame: .zero)
     private let stats = MenuAction(style: .primaryCTA)
+    private let refreshButton = MenuRefreshButton()
     private let hudButton = MenuAction(symbolName: "rectangle.inset.bottomright.filled", size: 15, style: .toggleIcon)
     private let updateButton = MenuUpdateButton()
-    private let settings = MenuAction(glyph: .settings, size: 16, style: .secondaryIcon)
-    private let quit = MenuAction(glyph: .power, size: 16, style: .destructiveIcon)
+    private let settings = MenuAction(glyph: .settings, size: 15, style: .secondaryIcon)
+    private let quit = MenuAction(glyph: .power, size: 15, style: .destructiveIcon)
     private var observationID = 0
     private var displayedReadings: DisplayedReadings?
     private var displayedConversations: [ConversationSummary] = []
@@ -942,7 +1010,7 @@ final class MenuBarView: TopView {
         super.init(frame: NSRect(origin: .zero, size: Self.size(for: store.today, activeCount: store.conversations.live.count)))
         appearance = NSAppearance(named: .darkAqua)
         wantsLayer = true
-        for view in [todayLabel, statusButton, warning, viewport, stats, hudButton, updateButton, settings, quit] as [NSView] {
+        for view in [viewport, warning, stats, refreshButton, hudButton, updateButton, settings, quit] as [NSView] {
             addSubview(view)
         }
         viewport.drawsBackground = false
@@ -960,7 +1028,7 @@ final class MenuBarView: TopView {
         toolViewport.documentView = tools
 
         warning.contentTintColor = MenuGlassTokens.amber
-        statusButton.invoke = { [store] in
+        refreshButton.invoke = { [store] in
             guard !(store.connected && store.scanInProgress) else { return }
             store.connected ? store.scan() : store.start()
         }
@@ -1043,17 +1111,10 @@ final class MenuBarView: TopView {
     }
 
     private func renderStatusStrip() {
-        todayLabel.stringValue = L("range.today")
-        todayLabel.frame = NSRect(x: Self.horizontalInset, y: 11, width: 120, height: 16)
         let status = CollectionStatusPresentation(
             store: store, healthy: MenuGlassTokens.emerald, warning: MenuGlassTokens.amber, stopped: MenuGlassTokens.coral)
-        statusButton.configure(text: status.text, dotColor: status.dotColor, spinning: status.spinning,
-                               reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-        let pillWidth = statusButton.preferredWidth
-        let rightEdge = Self.panelWidth - Self.horizontalInset + 8
-        statusButton.frame = NSRect(x: rightEdge - pillWidth, y: 9, width: pillWidth, height: 20)
-        statusButton.setAccessibilityLabel(status.accessibilityLabel)
-        statusButton.toolTip = status.toolTip
+        refreshButton.configure(status: status, connected: store.connected,
+                                reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
 
         let stopped = !store.connected && store.error != nil
         warning.isHidden = store.today == nil || !(stopped || store.todayUsageError != nil)
@@ -1061,7 +1122,7 @@ final class MenuBarView: TopView {
         warning.setAccessibilityLabel(L(stopped ? "status.stopped" : "usage.report_failed"))
         warning.setAccessibilityIdentifier("workspace-warning")
         warning.toolTip = L(stopped ? "status.stopped" : "usage.report_failed")
-        warning.frame = NSRect(x: statusButton.frame.minX - 24, y: 8, width: 22, height: 22)
+        warning.frame = NSRect(x: Self.panelWidth - Self.horizontalInset - 18, y: 8, width: 22, height: 22)
     }
 
     private func fitContent() {
@@ -1092,16 +1153,18 @@ final class MenuBarView: TopView {
                                 width: Self.contentWidth, height: max(0, footerY - Self.topInset))
         updateReadings()
 
-        // Single-row compact bottom action bar: Open Tokenory + HUD + Check Updates + Settings + Quit
+        // Single-row compact bottom action bar: Open Tokenory + Refresh/Status + HUD + Check Updates + Settings + Quit
         let actionRowY = footerY + Self.sectionGap
         let iconSize: CGFloat = Self.actionRowHeight
-        let gap: CGFloat = 8
-        let primaryWidth = Self.contentWidth - iconSize * 4 - gap * 4
+        let gap: CGFloat = 6
+        let primaryWidth = Self.contentWidth - iconSize * 5 - gap * 5
 
         stats.title = L("menubar.open_app")
         stats.frame = NSRect(x: Self.horizontalInset, y: actionRowY, width: primaryWidth, height: iconSize)
 
-        hudButton.frame = NSRect(x: stats.frame.maxX + gap, y: actionRowY, width: iconSize, height: iconSize)
+        refreshButton.frame = NSRect(x: stats.frame.maxX + gap, y: actionRowY, width: iconSize, height: iconSize)
+
+        hudButton.frame = NSRect(x: refreshButton.frame.maxX + gap, y: actionRowY, width: iconSize, height: iconSize)
         hudButton.checked = hud.enabled
         hudButton.setAccessibilityLabel(L("hud.show"))
         hudButton.toolTip = L(hud.enabled ? "hud.hide" : "hud.show")
