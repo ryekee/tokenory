@@ -3,32 +3,28 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.2.11</title>
-            <pubDate>Sat, 12 Dec 2026 17:59:38 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.2.11</link>
-            <sparkle:version>37</sparkle:version>
-            <sparkle:shortVersionString>0.2.11</sparkle:shortVersionString>
+            <title>0.3.0</title>
+            <pubDate>Sun, 13 Dec 2026 20:21:49 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.3.0</link>
+            <sparkle:version>40</sparkle:version>
+            <sparkle:shortVersionString>0.3.0</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.2.11/Tokenory-0.2.11-macOS-arm64.zip" length="21107934" type="application/octet-stream" sparkle:edSignature="dy20yr6flOtUJUtEQsBMDi1W9M4N+JhmrgiTndJ86epylTRzFY3LzX0u9gS3ZN6wWR+pVaT6p73zLbCKipRJBg==" />
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.3.0/Tokenory-0.3.0-macOS-arm64.zip" length="21373964" type="application/octet-stream" sparkle:edSignature="lpIdwEupnIBgwkKtWr+BEk4NJauACXN5ULh94Mpbd2t6rlsNVx/4dw82WDPHYHCYXtccEdhN06jOsL/7JESwBg==" />
         <description xml:lang="en" sparkle:format="markdown">## New Features
 
-- The Next month card forecasts API costs and token usage and compares costs with last month. You’ll need seven full days of history and some usage in the past week.
-- Verified rates for new models update automatically. Long-context pricing now follows each model’s threshold.
-- The main window and Settings now have floating sidebars. Menu bar controls stay put as you scroll.
-
-## Fixes
-
-- When you select one day, Week rhythm now covers the seven days ending on that date. We also fixed a blank chart in Avg per request.
+- Check “In progress” in the menu bar or in Conversations to see which chats are active on this Mac. Each row shows total tokens and estimated API cost for the conversation, plus the speed of the current turn when available. Click a row for details.
+- “In progress” supports 14 tools, including Codex, Claude Code, Antigravity, Antigravity CLI, Cline, Devin CLI, Gemini CLI, Kilo CLI, Kimi CLI, MiMo Code, OpenCode, OpenClaw, Pi and Qwen CLI. Tokenory needs local logs that show an active turn. Conversations logged only after a turn ends go straight to history.
+- Open Conversations in the sidebar and search by title or session ID. See total usage and estimated cost across days. For Codex, open a turn to inspect individual requests. For other tools, click Average speed to see the duration and speed of each measured turn.
+- Today’s tools share one row in the menu bar. Hover over a tool to see its share of the total. Click to expand its name and exact token count, then click again to collapse it or select another tool.
+- In Settings → General, choose Color, Monochrome or Hidden for the menu bar icon. The icon also takes up less space.
 </description><description xml:lang="zh-Hans" sparkle:format="markdown">## 新功能
 
-- 「下月预测」估算费用和 Tokens 用量，还能对比上月费用。至少有 7 天完整记录，且近一周有用量时即可查看。
-- 新模型费率核验后自动更新，长上下文按各模型的起算点计价。
-- 主窗口和「设置」换上悬浮侧栏。滚动菜单栏弹窗时，底部按钮保持原位。
-
-## 修复
-
-- 只选一天时，「周节律」也会统计截至当天的 7 天。修复了「单次请求体量」图表偶尔空白的问题。
+- 打开菜单栏或「对话」页，就能看到这台 Mac 上「进行中」的对话。每行显示整段对话的累计 Tokens 和估算费用，有测速数据时还会显示本轮速度。点击即可查看详情。
+- 「进行中」支持 14 种工具，包括 Codex、Claude Code、Antigravity、Antigravity CLI、Cline、Devin CLI、Gemini CLI、Kilo CLI、Kimi CLI、MiMo Code、OpenCode、OpenClaw、Pi 和 Qwen CLI。Tokenory 通过本地日志识别进行中的回合。如果工具只在回合结束后写入记录，对话会直接出现在历史记录里。
+- 在侧栏打开「对话」，按标题或会话 ID 搜索。即使聊了好几天，也能看到整段对话的用量和费用。Codex 可以按回合查看每笔请求。其他工具有测速记录时，点击「平均速度」可查看各回合的耗时和速度。
+- 菜单栏把今天用过的工具排在一行。悬停查看用量占比，点击展开工具名和精确的 Token 数。再点一次收起，也可以直接点另一项。
+- 在「设置 → 通用」中，可以把菜单栏图标设为「色彩」「单色」或「不显示」。图标占用的空间也更小了。
 </description></item>
     </channel>
 </rss>
