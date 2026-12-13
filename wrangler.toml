@@ -3,6 +3,9 @@ compatibility_date = "2026-11-18"
 workers_dev = true
 routes = [{ pattern = "tokenory.ryek.ee", custom_domain = true }]
 
+[build]
+command = "python3 scripts/check_ga4.py site/dist"
+
 [assets]
 directory = "./site/dist"
 html_handling = "force-trailing-slash"
