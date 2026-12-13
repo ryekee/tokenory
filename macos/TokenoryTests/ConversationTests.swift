@@ -434,7 +434,7 @@ final class ConversationTests: XCTestCase {
         XCTAssertLessThan(try XCTUnwrap(caption.font).pointSize, try XCTUnwrap(title.font).pointSize)
         XCTAssertLessThanOrEqual(caption.intrinsicContentSize.width, caption.bounds.width)
         if !NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
-            XCTAssertEqual(caption.textColor, NSColor(rgb: 0xA1A1A6))
+            XCTAssertEqual(caption.textColor, NSColor.white.withAlphaComponent(0.74))
         }
         let surface = MenuBarSurface(content: menu, reduceTransparency: true)
         let menuWindow = NSWindow(contentRect: surface.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -586,7 +586,7 @@ final class ConversationTests: XCTestCase {
         try other.seekToEnd()
         try other.write(contentsOf: Data(finish("third", 147, 136000).utf8))
         try await waitFor { menuRow(ids[2]) == nil }
-        XCTAssertEqual(menuWindow.frame.height, initialMenuFrame.height - 62, accuracy: 0.5)
+        XCTAssertEqual(menuWindow.frame.height, initialMenuFrame.height - 60, accuracy: 0.5)
         XCTAssertEqual(menuWindow.frame.maxY, initialMenuFrame.maxY, accuracy: 0.5)
         try other.write(contentsOf: Data(start("fourth", 148).utf8))
         try await waitFor { menuRow(ids[2]) != nil }
@@ -599,7 +599,7 @@ final class ConversationTests: XCTestCase {
         let longRow = try XCTUnwrap(menuRow(ids[1]))
         XCTAssertNil(longRow.toolTip)
         XCTAssertEqual(longRow.subviews.compactMap(\.toolTip), [names[1]])
-        XCTAssertEqual(menuWindow.frame.height, initialMenuFrame.height + 62, accuracy: 0.5)
+        XCTAssertEqual(menuWindow.frame.height, initialMenuFrame.height + 60, accuracy: 0.5)
         XCTAssertEqual(menuWindow.frame.maxY, initialMenuFrame.maxY, accuracy: 0.5)
         XCTAssertEqual(menu.bounds.size, glass.bounds.size)
         let readingsScroll = try XCTUnwrap(menu.subviews.compactMap { $0 as? NSScrollView }.first)
@@ -614,7 +614,7 @@ final class ConversationTests: XCTestCase {
         try handle.write(contentsOf: Data(finish("second", 145, 95000).utf8))
         try handle.close()
         try await waitFor { store.conversations.live.isEmpty && menuRow(ids[0]) == nil }
-        XCTAssertEqual(menuWindow.frame.height, initialMenuFrame.height - 171, accuracy: 0.5)
+        XCTAssertEqual(menuWindow.frame.height, initialMenuFrame.height - 167, accuracy: 0.5)
         XCTAssertEqual(menuWindow.frame.maxY, initialMenuFrame.maxY, accuracy: 0.5)
         store.conversations.showPage(filter: .init())
         try await waitFor { store.conversations.report?.turns.first?.status == .completed }

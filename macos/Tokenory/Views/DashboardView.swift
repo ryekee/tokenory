@@ -345,8 +345,9 @@ final class DashboardView: TopView, NSToolbarDelegate {
             self.defaults.set(self.sidebarWidth, forKey: "dashboard.sidebarWidth")
             self.needsLayout = true
         }
-        indicator.fill = WorkspaceStyle.selection.withAlphaComponent(0.15)
-        indicator.strokeColor = WorkspaceStyle.selection.withAlphaComponent(0.24)
+        indicator.fill = WorkspaceStyle.sidebarSelectionFill
+        indicator.strokeColor = WorkspaceStyle.sidebarSelectionStroke
+        indicator.showsShadow = false
         indicator.radius = 10
         sidebar.addSubview(indicator)
         for item in DashboardSection.allCases {
@@ -760,7 +761,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
         handle.setAccessibilityValue(sidebarWidth)
         spacerWidth.constant = max(0, sidebarWidth - 74)
 
-        let navTop = max(44, toolbarHeight - shellInset + 6)
+        let navTop = max(48, toolbarHeight - shellInset + 8)
         let tabInset: CGFloat = 8
         for (index, item) in DashboardSection.allCases.enumerated() {
             tabs[item]?.frame = NSRect(x: tabInset, y: navTop + CGFloat(index) * 42, width: shellWidth - tabInset * 2, height: 38)

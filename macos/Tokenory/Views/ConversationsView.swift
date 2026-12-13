@@ -10,6 +10,13 @@ private final class ConversationButton: ActionButton {
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 }
 
+private final class ConversationHairline: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        WorkspaceStyle.rowHairline.setFill()
+        bounds.fill()
+    }
+}
+
 final class ConversationsView: TopView {
     private struct Page: Equatable {
         let thread: UsageConversation.ID?
@@ -23,6 +30,7 @@ final class ConversationsView: TopView {
     private var state: ConversationStore { store.conversations }
     private let search = SearchBox(L("record.conversation_search"))
     private let back = ActionButton("", action: {})
+    private let breadcrumb = UI.label("", 12, .regular, WorkspaceStyle.subtext)
     private let previous = ActionButton("", action: {})
     private let next = ActionButton("", action: {})
     private let pageLabel = UI.label("", 12, .medium, WorkspaceStyle.subtext)
@@ -78,7 +86,8 @@ final class ConversationsView: TopView {
         viewport.wantsLayer = true
         viewport.automaticallyAdjustsContentInsets = false
         viewport.documentView = body
-        for view in [search, back, previous, next, pageLabel, viewport, progress] as [NSView] { addSubview(view) }
+        breadcrumb.lineBreakMode = .byTruncatingTail
+        for view in [search, back, breadcrumb, previous, next, pageLabel, viewport, progress] as [NSView] { addSubview(view) }
     }
 
     func activate(filter: UsageFilter) {
@@ -105,9 +114,12 @@ final class ConversationsView: TopView {
         next.frame = NSRect(x: bounds.width - 26, y: 0, width: 26, height: 26)
         pageLabel.frame = NSRect(x: next.frame.minX - 78, y: 4, width: 78, height: 18)
         previous.frame = NSRect(x: pageLabel.frame.minX - 26, y: 0, width: 26, height: 26)
-        back.frame = NSRect(x: -3, y: 0, width: min(bounds.width, back.intrinsicContentSize.width + 12), height: 26)
+        let backWidth = min(bounds.width, back.intrinsicContentSize.width + 12)
+        back.frame = NSRect(x: -3, y: 0, width: backWidth, height: 26)
+        let trailingEdge = previous.isHidden ? bounds.width - 28 : previous.frame.minX - 10
+        breadcrumb.frame = NSRect(x: back.frame.maxX + 2, y: 4, width: max(0, trailingEdge - back.frame.maxX - 2), height: 18)
         progress.frame = NSRect(x: bounds.width - 21, y: 5, width: 16, height: 16)
-        viewport.frame = NSRect(x: 0, y: 36, width: bounds.width, height: max(0, bounds.height - 36))
+        viewport.frame = NSRect(x: 0, y: 40, width: bounds.width, height: max(0, bounds.height - 40))
         let width = viewport.contentSize.width
         if width > 0, width != contentWidth {
             contentWidth = width
@@ -183,6 +195,15 @@ final class ConversationsView: TopView {
         guard contentWidth > 0 else { needsLayout = true; return }
         back.isHidden = state.threadID == nil
         back.title = L(state.turnID == nil && !state.showingTimings ? "conversation.list" : "record.conversation")
+        if let thread = state.report?.sessions.first, state.threadID != nil,
+           state.turnID != nil || state.showingTimings {
+            let tail = state.showingTimings ? L("conversation.timings") : L("conversation.request_list")
+            breadcrumb.stringValue = "›  \(thread.name)  ›  \(tail)"
+            breadcrumb.isHidden = false
+        } else {
+            breadcrumb.stringValue = ""
+            breadcrumb.isHidden = true
+        }
         search.isHidden = !back.isHidden
         pagination(0)
         needsLayout = true
@@ -230,10 +251,10 @@ final class ConversationsView: TopView {
         }
     }
 
-    private func add(_ view: NSView, height: CGFloat) {
+    private func add(_ view: NSView, height: CGFloat, spacing: CGFloat = 12) {
         view.frame = NSRect(x: 0, y: cursor, width: contentWidth, height: height)
         body.addSubview(view)
-        cursor += height + 12
+        cursor += height + spacing
     }
 
     private func message(_ text: String) {
@@ -269,7 +290,7 @@ final class ConversationsView: TopView {
             if !items.isEmpty {
                 rows(items, heading: L(active ? "conversation.active" : "conversation.recent"),
                      columns: [L("usage.tokens"), L("menubar.cost"), L(active ? "conversation.turn_speed" : "turns.average_speed")],
-                     reusable: !active)
+                     reusable: !active, liveHeading: active)
             }
         }
         pagination(report.total)
@@ -388,7 +409,7 @@ final class ConversationsView: TopView {
     private func summary(_ thread: ConversationSummary, subtitle: String, tokens: Int64?, cost: String,
                          speed: String, turn: Bool = false, canShowTimings: Bool = false) -> NSTextField {
         let card = NativeCard()
-        add(card, height: 122)
+        add(card, height: 138)
         let icon = BrandIcon(name: thread.client, kind: .tool, size: 18)
         icon.frame.origin = NSPoint(x: 18, y: 16)
         icon.setAccessibilityLabel(clientName(thread.client))
@@ -418,6 +439,10 @@ final class ConversationsView: TopView {
         }
         card.addSubview(context)
 
+        let rule = ConversationHairline()
+        rule.frame = NSRect(x: 18, y: 64, width: max(0, contentWidth - 36), height: 0.5)
+        card.addSubview(rule)
+
         let metrics = [(L("usage.tokens"), tokens.map { compactTokens($0) } ?? "—", tokens?.formatted()),
                        (L("menubar.cost"), cost, cost.hasPrefix("≈") ? L("conversation.partial") : nil),
                        (L(turn ? "conversation.turn_speed" : "turns.average_speed"), speed,
@@ -427,13 +452,13 @@ final class ConversationsView: TopView {
             let x = 18 + CGFloat(index) * w
             let link = canShowTimings && index == 2
             let label = UI.label(metric.0, 11, .medium, WorkspaceStyle.subtext)
-            label.frame = NSRect(x: x, y: 62, width: w, height: 16)
+            label.frame = NSRect(x: x, y: 76, width: w, height: 16)
             label.toolTip = metric.2
-            let value = UI.label(metric.1, 20, .semibold, metric.1 == "—" ? WorkspaceStyle.subtext : WorkspaceStyle.text)
-            var size: CGFloat = contentWidth < 630 ? 18 : 20
-            let available = w - (link ? 22 : 8)
+            let value = UI.label(metric.1, 22, .semibold, metric.1 == "—" ? WorkspaceStyle.subtext : WorkspaceStyle.text)
+            var size: CGFloat = contentWidth < 630 ? 19 : 22
+            let available = w - (link ? 24 : 8)
             repeat {
-                value.font = .monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+                value.font = DisplayNumberFont.native(size: size)
                 size -= 1
             } while value.intrinsicContentSize.width > available && size >= 12
             if index == 2, metric.1.hasSuffix(" tok/s"), let font = value.font {
@@ -445,19 +470,20 @@ final class ConversationsView: TopView {
                                       range: (metric.1 as NSString).range(of: " tok/s"))
                 value.attributedStringValue = reading
             }
-            value.frame = NSRect(x: x, y: 80, width: available, height: 27)
+            value.frame = NSRect(x: x, y: 95, width: available, height: 29)
             value.toolTip = metric.2
             card.addSubview(label)
             card.addSubview(value)
             if link {
                 let button = ConversationButton("") { [weak self] in self?.state.showTimings(true) }
                 button.isBordered = false
-                button.frame = NSRect(x: x - 6, y: 58, width: w + 6, height: 53)
+                button.hoverCornerRadius = 10
+                button.frame = NSRect(x: x - 8, y: 71, width: w + 8, height: 56)
                 button.setAccessibilityIdentifier("conversation-timings")
                 button.setAccessibilityLabel(L("conversation.timings") + ", " + metric.1)
                 button.toolTip = L("conversation.timings") + "\n" + L("conversation.measured_help")
                 let arrow = DesktopLineSymbol(.chevronRight, size: 14)
-                arrow.frame.origin = NSPoint(x: min(w - 9, value.intrinsicContentSize.width + 12), y: 28)
+                arrow.frame.origin = NSPoint(x: min(w - 9, value.intrinsicContentSize.width + 14), y: 31)
                 button.addSubview(arrow)
                 card.addSubview(button)
             }
@@ -537,7 +563,7 @@ final class ConversationsView: TopView {
 
         var trailing: CGFloat { status.isEmpty ? requests.maxX : status.maxX }
 
-        init(_ detail: Metadata.Detail) {
+        init(_ detail: Metadata.Detail, availableLeadingWidth: CGFloat) {
             let chinese = Localization.identifier == "zh-Hans"
             let leading, timeWidth, requestWidth, statusWidth: CGFloat
             switch detail {
@@ -548,7 +574,12 @@ final class ConversationsView: TopView {
             case .timing:
                 (leading, timeWidth, requestWidth, statusWidth) = (12, 0, 100, 0)
             }
-            model = NSRect(x: leading, y: 29, width: 104, height: 16)
+            let fixedOther = leading
+                + (timeWidth > 0 ? timeWidth + 12 : 0)
+                + requestWidth + 12
+                + (statusWidth > 0 ? statusWidth + 12 : 0)
+            let modelWidth = min(176, max(104, floor(availableLeadingWidth - fixedOther)))
+            model = NSRect(x: leading, y: 29, width: modelWidth, height: 16)
             time = NSRect(x: model.maxX + 12, y: 29, width: timeWidth, height: 16)
             requests = NSRect(x: (time.isEmpty ? model : time).maxX + 12, y: 29, width: requestWidth, height: 16)
             status = NSRect(x: requests.maxX + 12, y: 29, width: statusWidth, height: 16)
@@ -588,20 +619,33 @@ final class ConversationsView: TopView {
 
     // One set of column edges for section headings, active readings and history.
     @discardableResult
-    private func rows(_ items: [Row], heading: String, columns: [String], reusable: Bool = false) -> NSTextField? {
+    private func rows(_ items: [Row], heading: String, columns: [String], reusable: Bool = false, liveHeading: Bool = false) -> NSTextField? {
         guard !items.isEmpty else { return nil }
         let height: CGFloat = 54
         let cardHeight = CGFloat(items.count) * height + 12
         let widths: [CGFloat] = contentWidth < 640 ? [70, 76, 100] : [106, 106, 120]
         let start = contentWidth - 42 - widths.prefix(columns.count).reduce(0, +)
-        let metadataColumns = items.first?.metadata.map { MetadataColumns($0.detail) }
+        let metadataColumns = items.first?.metadata.map { MetadataColumns($0.detail, availableLeadingWidth: start - 12) }
         let leading = metadataColumns?.model.minX ?? 12
         // In a narrow window, give the caption the whole second line under the readings.
         let stackReadings = (metadataColumns?.trailing ?? 0) > start - 12
         var edge = start
         let header = TopView(frame: .zero)
+        if liveHeading {
+            let dot = NSView(frame: NSRect(x: 0, y: 12, width: 6, height: 6))
+            dot.wantsLayer = true
+            dot.layer?.cornerRadius = 3
+            dot.layer?.backgroundColor = WorkspaceStyle.outputTokens.cgColor
+            dot.layer?.shadowColor = WorkspaceStyle.outputTokens.cgColor
+            dot.layer?.shadowRadius = 3
+            dot.layer?.shadowOpacity = 0.55
+            dot.layer?.shadowOffset = .zero
+            dot.setAccessibilityElement(false)
+            header.addSubview(dot)
+        }
+        let nameX: CGFloat = liveHeading ? 12 : 0
         let name = UI.label(heading, 13, .semibold, WorkspaceStyle.text)
-        name.frame = NSRect(x: 0, y: 6, width: max(0, start), height: 18)
+        name.frame = NSRect(x: nameX, y: 6, width: max(0, start - nameX), height: 18)
         header.addSubview(name)
         var frames: [NSRect] = []
         for (index, column) in columns.enumerated() {
@@ -614,7 +658,7 @@ final class ConversationsView: TopView {
             frames.append(NSRect(x: edge - 6, y: stackReadings ? 9 : 17, width: width, height: 20))
             edge += width
         }
-        add(header, height: 24)
+        add(header, height: 24, spacing: 6)
         if reusable, let old = savedRows, old.width == contentWidth, old.header == heading,
            items.elementsEqual(old.content, by: {
                $0.id == $1.id && $0.metadata == $1.metadata && $0.title == $1.title && $0.subtitle == $1.subtitle
@@ -628,6 +672,12 @@ final class ConversationsView: TopView {
         add(card, height: cardHeight)
         var clock: NSTextField?
         for (index, item) in items.enumerated() {
+            if index > 0 {
+                let sep = ConversationHairline()
+                let sepX = 6 + leading
+                sep.frame = NSRect(x: sepX, y: 6 + CGFloat(index) * height, width: max(0, contentWidth - sepX - 18), height: 0.5)
+                card.addSubview(sep)
+            }
             let row: NSView
             if let action = item.action {
                 let button = ConversationButton("", action: action)

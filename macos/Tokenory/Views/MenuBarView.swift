@@ -111,6 +111,7 @@ final class MenuBarController: NSObject {
         let panel = MenuBarPanel(contentRect: NSRect(origin: origin, size: size),
                                  styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.identifier = .init("menu-bar")
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.isReleasedWhenClosed = false
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -120,6 +121,7 @@ final class MenuBarController: NSObject {
         let surface = MenuBarSurface(content: content)
         panel.hasShadow = !surface.usesGlass
         panel.contentView = surface
+        panel.invalidateShadow()
         self.menu = content
         self.panel = panel
         button.highlight(true)
@@ -182,17 +184,17 @@ struct MenuBarGlassFeather: Equatable {
     var sampleCount: Int
 
     static let `default` = MenuBarGlassFeather(
-        startOpacity: 1.0,
+        startOpacity: 0.74,
         floorOpacity: 0.10,
-        anchorFraction: 0.16,
-        featherFraction: 0.44,
-        curveExponent: 1.50,
+        anchorFraction: 0.08,
+        featherFraction: 0.50,
+        curveExponent: 1.40,
         sampleCount: 28
     )
 
-    init(startOpacity: CGFloat = 1.0, floorOpacity: CGFloat = 0.10,
-         anchorFraction: CGFloat = 0.16, featherFraction: CGFloat = 0.44,
-         curveExponent: CGFloat = 1.50, sampleCount: Int = 28) {
+    init(startOpacity: CGFloat = 0.74, floorOpacity: CGFloat = 0.10,
+         anchorFraction: CGFloat = 0.08, featherFraction: CGFloat = 0.50,
+         curveExponent: CGFloat = 1.40, sampleCount: Int = 28) {
         self.startOpacity = min(max(startOpacity, 0), 1)
         self.floorOpacity = min(max(floorOpacity, 0), 0.70)
         let clampedAnchor = min(max(anchorFraction, 0), 1)
@@ -258,23 +260,29 @@ final class MenuBarSurface: NSView {
         let line = (!usesGlass || increaseContrast) ? Edge(increased: increaseContrast || reduceTransparency) : nil
         stroke = line
         super.init(frame: bounds)
+        wantsLayer = true
+        layer?.cornerCurve = .continuous
+        layer?.cornerRadius = Self.radius
+        layer?.masksToBounds = true
         appearance = NSAppearance(named: .darkAqua)
         content.appearance = NSAppearance(named: .darkAqua)
-        content.autoresizingMask = [.width, .height]
 
         if #available(macOS 26, *), usesGlass {
             let glass = NSGlassEffectView(frame: bounds)
             glass.style = .regular
             glass.cornerRadius = Self.radius
+            glass.wantsLayer = true
+            glass.layer?.cornerCurve = .continuous
+            glass.layer?.cornerRadius = Self.radius
+            glass.layer?.masksToBounds = true
             let stage = NSView(frame: bounds)
             stage.wantsLayer = true
             stage.layer?.cornerCurve = .continuous
             stage.layer?.cornerRadius = Self.radius
             stage.layer?.masksToBounds = true
             let overlay = FeatherLayerView(frame: bounds, feather: feather)
-            overlay.autoresizingMask = [.width, .height]
-            stage.addSubview(overlay)
-            stage.addSubview(content)
+            overlay.pin(to: stage)
+            content.pin(to: stage)
             stage.translatesAutoresizingMaskIntoConstraints = false
             glass.contentView = stage
             NSLayoutConstraint.activate([
@@ -283,6 +291,7 @@ final class MenuBarSurface: NSView {
             ])
             glass.pin(to: self)
         } else {
+            content.autoresizingMask = [.width, .height]
             let backdrop: NSView
             if reduceTransparency {
                 let solid = NSBox(frame: bounds)
@@ -422,17 +431,177 @@ private final class MenuHairline: NSView {
     }
 }
 
+/// Full-row horizontal fiber/band speed meter inspired by textured progress bars (Bands / Threads).
+/// Left side stays softly dimmed for crisp title legibility; staggered glowing tips pulse with live tok/s.
+private final class MenuSpeedFiberView: NSView {
+    private static let bandCount = 16
+    private static let phases: [CGFloat] = [
+        0.12, 1.48, 2.74, 0.65, 3.92, 1.95, 4.61, 0.38,
+        2.31, 5.14, 1.09, 3.45, 5.72, 2.08, 4.18, 0.87,
+    ]
+    private static let baseJitter: [CGFloat] = [
+        -0.06, 0.05, -0.02, 0.08, -0.04, 0.03, 0.07, -0.05,
+         0.04, -0.07, 0.06, -0.01, 0.05, -0.04, 0.02, -0.06,
+    ]
+
+    private let tint: NSColor
+    private let tipColor: NSColor
+    private let speed: Double?
+    private let targetFraction: CGFloat
+    private let angularVelocity: Double
+    private var timer: CADisplayLink?
+    private var startTime: CFTimeInterval = 0
+    private var elapsed: Double = 0
+    var highlighted = false { didSet { if oldValue != highlighted { needsDisplay = true } } }
+
+    init(frame: NSRect, client: String, speed: Double?) {
+        let base = WorkspaceStyle.toolColor(client)
+        let resolved: NSColor
+        if base == WorkspaceStyle.reasoningTokens {
+            let hue = client.utf8.reduce(0) { ($0 * 31 + Int($1)) % 360 }
+            resolved = NSColor(calibratedHue: CGFloat(hue) / 360, saturation: 0.40, brightness: 0.88, alpha: 1)
+        } else {
+            resolved = base.blended(withFraction: 0.22, of: .init(white: 0.82, alpha: 1)) ?? base
+        }
+        self.tint = resolved
+        self.tipColor = resolved.blended(withFraction: 0.72, of: .white) ?? .white
+        self.speed = speed
+        if let speed, speed.isFinite, speed > 0 {
+            self.targetFraction = CGFloat(min(0.95, 0.16 + 0.79 * (1.0 - exp(-speed / 58.0))))
+            self.angularVelocity = 1.45 + min(3.4, speed / 30.0)
+        } else {
+            self.targetFraction = 0.09
+            self.angularVelocity = 1.15
+        }
+        super.init(frame: frame)
+        setAccessibilityElement(false)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            startAnimating()
+        } else {
+            stopAnimating()
+        }
+    }
+
+    private func startAnimating() {
+        guard timer == nil else { return }
+        startTime = CACurrentMediaTime()
+        let link = displayLink(target: self, selector: #selector(step))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.add(to: .main, forMode: .common)
+        timer = link
+    }
+
+    private func stopAnimating() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    @objc private func step() {
+        elapsed = CACurrentMediaTime() - startTime
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext, bounds.width > 0, bounds.height > 0 else { return }
+        let live = (speed ?? 0) > 0
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let boost: CGFloat = highlighted ? 1.24 : 1.0
+
+        // Soft tinted track base so the row reads as one cohesive speed instrument.
+        tint.withAlphaComponent((highlighted ? 0.10 : 0.055)).setFill()
+        bounds.fill()
+
+        let verticalInset: CGFloat = 4
+        let usableHeight = max(1, bounds.height - verticalInset * 2)
+        let pitch = usableHeight / CGFloat(Self.bandCount)
+        let bandHeight = max(1.25, min(2.0, pitch * 0.56))
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+        let startAlpha = min(1, (live ? 0.07 : 0.04) * boost)
+        let midAlpha = min(1, (live ? 0.22 : 0.12) * boost)
+        let nearTipAlpha = min(1, (live ? 0.44 : 0.22) * boost)
+        let tipAlpha = min(1, (live ? 0.80 : 0.38) * boost)
+
+        let colors = [
+            tint.withAlphaComponent(startAlpha).cgColor,
+            tint.withAlphaComponent(midAlpha).cgColor,
+            tint.withAlphaComponent(nearTipAlpha).cgColor,
+            tipColor.withAlphaComponent(tipAlpha).cgColor,
+        ] as CFArray
+        let locations: [CGFloat] = [0.0, 0.62, 0.89, 1.0]
+        guard let gradient = CGGradient(colorsSpace: colorSpace, colors: colors, locations: locations) else { return }
+
+        for i in 0..<Self.bandCount {
+            let phase = Double(Self.phases[i])
+            let jitter = Self.baseJitter[i]
+            let wave: CGFloat
+            if reduceMotion {
+                wave = jitter * (live ? 1.0 : 0.45)
+            } else {
+                let primary = sin(elapsed * angularVelocity + phase)
+                let secondary = sin(elapsed * angularVelocity * 0.63 + phase * 1.7) * 0.45
+                let amplitude: CGFloat = live ? 0.058 : 0.026
+                wave = jitter * (live ? 0.85 : 0.35) + CGFloat(primary + secondary) * amplitude
+            }
+            let fraction = min(0.98, max(0.03, targetFraction + wave))
+            let width = max(4, bounds.width * fraction)
+            let y = verticalInset + CGFloat(i) * pitch + (pitch - bandHeight) / 2
+            let rect = CGRect(x: 0, y: y, width: width, height: bandHeight)
+            let radius = bandHeight / 2
+            let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+
+            ctx.saveGState()
+            ctx.addPath(path)
+            ctx.clip()
+            ctx.drawLinearGradient(
+                gradient,
+                start: CGPoint(x: 0, y: rect.midY),
+                end: CGPoint(x: rect.maxX, y: rect.midY),
+                options: []
+            )
+            ctx.restoreGState()
+        }
+
+        if highlighted {
+            let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), xRadius: 8, yRadius: 8)
+            tint.withAlphaComponent(0.38).setStroke()
+            border.lineWidth = 0.5
+            border.stroke()
+        }
+    }
+}
+
 /// The title and usage share a leading edge. The speed and tool totals share a trailing edge.
 private final class MenuConversationRow: ActionButton {
     let conversationID: UsageConversation.ID
+    private let fiber: MenuSpeedFiberView
+    private var hoverArea: NSTrackingArea?
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
     override var isFlipped: Bool { true }
 
     init(conversation: ConversationSummary, width: CGFloat, action: @escaping () -> Void) {
         conversationID = conversation.conversationID
+        let rowHeight: CGFloat = 56
+        fiber = MenuSpeedFiberView(frame: NSRect(x: 0, y: 0, width: width, height: rowHeight),
+                                   client: conversation.client, speed: conversation.speed)
         super.init("", action: action)
-        frame = NSRect(x: 0, y: 0, width: width, height: 58)
+        frame = NSRect(x: 0, y: 0, width: width, height: rowHeight)
+        wantsLayer = true
+        layer?.cornerCurve = .continuous
+        layer?.cornerRadius = 8
+        layer?.masksToBounds = true
         isBordered = false
+        hoverBackground = false
         hoverCornerRadius = 8
         setAccessibilityIdentifier("menu-active-conversation-\(conversation.rowID)")
         let count = conversation.records == 0 ? "—" : compactTokens(conversation.tokens)
@@ -443,38 +612,81 @@ private final class MenuConversationRow: ActionButton {
                                L("menubar.cost") + " " + conversation.costText,
                                L("menubar.speed") + " " + speed].joined(separator: ", "))
 
+        addSubview(fiber)
+
         let icon = BrandIcon(name: conversation.client, kind: .tool)
         if icon.image?.isTemplate == true { icon.contentTintColor = MenuGlassTokens.primaryInk }
-        icon.frame.origin = NSPoint(x: 10, y: 11)
+        icon.frame.origin = NSPoint(x: 10, y: 10)
         icon.setAccessibilityElement(false)
         addSubview(icon)
 
-        let title = UI.label(conversation.name, 13, .medium, MenuGlassTokens.primaryInk)
+        let shadow = MenuGlassTokens.textShadow
+        let title = UI.label("", 13, .medium, MenuGlassTokens.primaryInk)
+        let titleStyle = NSMutableParagraphStyle()
+        titleStyle.lineBreakMode = .byTruncatingTail
+        var titleAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+            .foregroundColor: MenuGlassTokens.primaryInk,
+            .paragraphStyle: titleStyle,
+        ]
+        if let shadow { titleAttrs[.shadow] = shadow }
+        title.attributedStringValue = NSAttributedString(string: conversation.name, attributes: titleAttrs)
         title.lineBreakMode = .byTruncatingTail
-        title.frame = NSRect(x: 34, y: 9, width: width - 44, height: 18)
+        title.frame = NSRect(x: 34, y: 8, width: width - 44, height: 18)
         if title.cell?.expansionFrame(withFrame: title.bounds, in: title).isEmpty == false {
             title.toolTip = conversation.name
         }
         title.setAccessibilityElement(false)
         addSubview(title)
 
-        let ink = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-            ? MenuGlassTokens.secondaryInk : NSColor(rgb: 0xA1A1A6)
+        let mutedInk = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            ? MenuGlassTokens.primaryInk.withAlphaComponent(0.84)
+            : NSColor.white.withAlphaComponent(0.74)
+        let toolColor = WorkspaceStyle.toolColor(conversation.client)
+        let speedInk: NSColor = (conversation.speed ?? 0) > 0
+            ? (toolColor.blended(withFraction: 0.48, of: .white) ?? MenuGlassTokens.emerald)
+            : mutedInk
         let column = floor(title.frame.width / 3)
         let alignments: [NSTextAlignment] = [.left, .center, .right]
         for (index, value) in values.enumerated() {
-            let label = UI.label(value, 11, .regular, ink)
-            label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            let label = UI.label("", 11, .regular, index == 2 ? speedInk : mutedInk)
+            let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: index == 2 && (conversation.speed ?? 0) > 0 ? .medium : .regular)
+            let para = NSMutableParagraphStyle()
+            para.alignment = alignments[index]
+            para.lineBreakMode = .byTruncatingTail
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: index == 2 ? speedInk : mutedInk,
+                .paragraphStyle: para,
+            ]
+            if let shadow { attrs[.shadow] = shadow }
+            label.attributedStringValue = NSAttributedString(string: value, attributes: attrs)
             label.alignment = alignments[index]
             label.identifier = .init("menu-metric-\(index)")
             let x = title.frame.minX + CGFloat(index) * column
-            label.frame = NSRect(x: x, y: 30, width: index == 2 ? title.frame.maxX - x : column, height: 17)
+            label.frame = NSRect(x: x, y: 29, width: index == 2 ? title.frame.maxX - x : column, height: 17)
             label.setAccessibilityElement(false)
             addSubview(label)
         }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard hoverArea == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited], owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        fiber.highlighted = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        fiber.highlighted = false
+    }
 }
 
 /// Single-layer dark inset container (No Glass-on-Glass, Liquid-Glass-Design-Spec §1 & components.md §4).
@@ -686,7 +898,7 @@ final class MenuBarView: TopView {
     private static let panelWidth: CGFloat = 400
     private static let horizontalInset: CGFloat = 20
     private static let contentWidth: CGFloat = 360
-    private static let topInset: CGFloat = 38
+    private static let topInset: CGFloat = 34
     private static let sectionGap: CGFloat = 18
     private static let actionRowHeight: CGFloat = 36
     private static let bottomInset: CGFloat = 16
@@ -695,6 +907,7 @@ final class MenuBarView: TopView {
     private let store: UsageStore
     private let hud: HUDPreferences
     private let updater: UpdateChecker
+    private let todayLabel = UI.label("", 12, .medium, MenuGlassTokens.secondaryInk)
     private let statusButton = MenuStatusPill()
     private let warning = MenuAction(glyph: .alert, size: 13, style: .iconGhost)
     private let viewport = NSScrollView()
@@ -729,7 +942,7 @@ final class MenuBarView: TopView {
         super.init(frame: NSRect(origin: .zero, size: Self.size(for: store.today, activeCount: store.conversations.live.count)))
         appearance = NSAppearance(named: .darkAqua)
         wantsLayer = true
-        for view in [statusButton, warning, viewport, stats, hudButton, updateButton, settings, quit] as [NSView] {
+        for view in [todayLabel, statusButton, warning, viewport, stats, hudButton, updateButton, settings, quit] as [NSView] {
             addSubview(view)
         }
         viewport.drawsBackground = false
@@ -778,8 +991,8 @@ final class MenuBarView: TopView {
     private static func size(for report: LiveUsage?, activeCount: Int) -> NSSize {
         let notes = ((report?.summary.partialDays ?? 0) > 0 ? 1 : 0) + ((report?.summary.unpricedTokens ?? 0) > 0 ? 1 : 0)
         let strip = report?.clients.isEmpty == true ? 0 : sectionGap + MenuToolStrip.height
-        let live = activeCount == 0 ? 0 : sectionGap + 21 + 8 + 62 * CGFloat(activeCount)
-        return NSSize(width: panelWidth, height: topInset + 48 + CGFloat(notes * 24) + live + strip + footerHeight)
+        let live = activeCount == 0 ? 0 : sectionGap + 21 + 12 + 56 * CGFloat(activeCount) + 4 * CGFloat(max(0, activeCount - 1))
+        return NSSize(width: panelWidth, height: topInset + 54 + CGFloat(notes * 24) + live + strip + footerHeight)
     }
 
     func beginPresentation(maximumHeight: CGFloat = .greatestFiniteMagnitude) {
@@ -830,13 +1043,15 @@ final class MenuBarView: TopView {
     }
 
     private func renderStatusStrip() {
+        todayLabel.stringValue = L("range.today")
+        todayLabel.frame = NSRect(x: Self.horizontalInset, y: 11, width: 120, height: 16)
         let status = CollectionStatusPresentation(
             store: store, healthy: MenuGlassTokens.emerald, warning: MenuGlassTokens.amber, stopped: MenuGlassTokens.coral)
         statusButton.configure(text: status.text, dotColor: status.dotColor, spinning: status.spinning,
                                reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         let pillWidth = statusButton.preferredWidth
         let rightEdge = Self.panelWidth - Self.horizontalInset + 8
-        statusButton.frame = NSRect(x: rightEdge - pillWidth, y: 11, width: pillWidth, height: 20)
+        statusButton.frame = NSRect(x: rightEdge - pillWidth, y: 9, width: pillWidth, height: 20)
         statusButton.setAccessibilityLabel(status.accessibilityLabel)
         statusButton.toolTip = status.toolTip
 
@@ -846,7 +1061,7 @@ final class MenuBarView: TopView {
         warning.setAccessibilityLabel(L(stopped ? "status.stopped" : "usage.report_failed"))
         warning.setAccessibilityIdentifier("workspace-warning")
         warning.toolTip = L(stopped ? "status.stopped" : "usage.report_failed")
-        warning.frame = NSRect(x: statusButton.frame.minX - 24, y: 10, width: 22, height: 22)
+        warning.frame = NSRect(x: statusButton.frame.minX - 24, y: 8, width: 22, height: 22)
     }
 
     private func fitContent() {
@@ -859,6 +1074,7 @@ final class MenuBarView: TopView {
             frame.size.height = height
             panel.setFrame(frame, display: false)
             panel.contentView?.layoutSubtreeIfNeeded()
+            panel.invalidateShadow()
         }
         if bounds.height != height { setFrameSize(NSSize(width: size.width, height: height)) }
         invalidateIntrinsicContentSize()
@@ -960,18 +1176,33 @@ final class MenuBarView: TopView {
 
         if !conversations.isEmpty {
             y += Self.sectionGap
+            let dot = NSView(frame: NSRect(x: 0, y: y + 5, width: 6, height: 6))
+            dot.wantsLayer = true
+            dot.layer?.cornerRadius = 3
+            dot.layer?.backgroundColor = MenuGlassTokens.emerald.cgColor
+            dot.layer?.shadowColor = MenuGlassTokens.emerald.cgColor
+            dot.layer?.shadowRadius = 3
+            dot.layer?.shadowOpacity = 0.65
+            dot.layer?.shadowOffset = .zero
+            dot.setAccessibilityElement(false)
+            readings.addSubview(dot)
             let heading = UI.label(L("conversation.active"), 11, .medium, MenuGlassTokens.secondaryInk)
-            heading.frame = NSRect(x: 0, y: y, width: Self.contentWidth, height: 16)
+            heading.frame = NSRect(x: 11, y: y, width: Self.contentWidth - 11, height: 16)
             readings.addSubview(heading)
             y += 21
             let inset: CGFloat = 6
-            let rowHeight: CGFloat = 58
+            let rowHeight: CGFloat = 56
             let rowGap: CGFloat = 4
             let count = CGFloat(conversations.count)
             let cardHeight = inset * 2 + rowHeight * count + rowGap * max(0, count - 1)
             let card = MenuInsetCard(frame: NSRect(x: 0, y: y, width: Self.contentWidth, height: cardHeight))
             var rowY = inset
-            for conversation in conversations {
+            for (index, conversation) in conversations.enumerated() {
+                if index > 0 {
+                    let divider = MenuHairline()
+                    divider.frame = NSRect(x: inset + 10, y: rowY - rowGap / 2, width: Self.contentWidth - (inset + 10) * 2, height: 0.5)
+                    card.addSubview(divider)
+                }
                 let id = conversation.conversationID
                 let row = MenuConversationRow(conversation: conversation, width: Self.contentWidth - inset * 2) { [weak self] in
                     guard let self else { return }
@@ -1135,7 +1366,7 @@ private final class MenuAction: ActionButton {
 
     init(symbolName: String, activeSymbolName: String? = nil, size: CGFloat = 15, style: Style) {
         self.style = style
-        let config = NSImage.SymbolConfiguration(pointSize: size, weight: .medium)
+        let config = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
         let base = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
             .withSymbolConfiguration(config)
         base?.isTemplate = true
@@ -1199,63 +1430,67 @@ private final class MenuAction: ActionButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let radius: CGFloat = style == .iconGhost ? 7 : 10
+        let radius: CGFloat = style == .iconGhost ? 7 : 11
         let rect = bounds.insetBy(dx: 0.25, dy: 0.25)
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
 
         switch style {
         case .primaryCTA:
-            let alpha: CGFloat = isHighlighted ? 0.80 : hovered ? 0.98 : 0.92
+            let alpha: CGFloat = isHighlighted ? 0.30 : hovered ? 0.24 : 0.16
             NSColor.white.withAlphaComponent(alpha).setFill()
             path.fill()
+            NSColor.white.withAlphaComponent(hovered ? 0.28 : 0.18).setStroke()
+            path.lineWidth = 0.5
+            path.stroke()
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-                .foregroundColor: MenuGlassTokens.onPrimaryButton,
+                .foregroundColor: MenuGlassTokens.primaryInk,
             ]
             let size = (title as NSString).size(withAttributes: attributes)
             (title as NSString).draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2),
                                      withAttributes: attributes)
 
         case .secondaryIcon:
-            let fillAlpha: CGFloat = !isEnabled ? 0.04 : isHighlighted ? 0.20 : hovered ? 0.14 : 0.08
+            let fillAlpha: CGFloat = !isEnabled ? 0.03 : isHighlighted ? 0.18 : hovered ? 0.12 : 0.06
             NSColor.white.withAlphaComponent(fillAlpha).setFill()
             path.fill()
-            NSColor.white.withAlphaComponent(!isEnabled ? 0.06 : hovered ? 0.18 : 0.10).setStroke()
-            path.lineWidth = 0.5
-            path.stroke()
-            super.draw(dirtyRect)
-
-        case .toggleIcon:
-            if checked {
-                let fillAlpha: CGFloat = isHighlighted ? 0.32 : hovered ? 0.26 : 0.20
-                MenuGlassTokens.emerald.withAlphaComponent(fillAlpha).setFill()
-                path.fill()
-                MenuGlassTokens.emerald.withAlphaComponent(hovered ? 0.65 : 0.50).setStroke()
-                path.lineWidth = 0.75
-                path.stroke()
-            } else {
-                let fillAlpha: CGFloat = isHighlighted ? 0.20 : hovered ? 0.14 : 0.08
-                NSColor.white.withAlphaComponent(fillAlpha).setFill()
-                path.fill()
-                NSColor.white.withAlphaComponent(hovered ? 0.18 : 0.10).setStroke()
+            if hovered || isHighlighted {
+                NSColor.white.withAlphaComponent(0.16).setStroke()
                 path.lineWidth = 0.5
                 path.stroke()
             }
             super.draw(dirtyRect)
 
+        case .toggleIcon:
+            if checked {
+                let fillAlpha: CGFloat = isHighlighted ? 0.30 : hovered ? 0.24 : 0.18
+                MenuGlassTokens.emerald.withAlphaComponent(fillAlpha).setFill()
+                path.fill()
+                MenuGlassTokens.emerald.withAlphaComponent(hovered ? 0.60 : 0.45).setStroke()
+                path.lineWidth = 0.75
+                path.stroke()
+            } else {
+                let fillAlpha: CGFloat = isHighlighted ? 0.18 : hovered ? 0.12 : 0.06
+                NSColor.white.withAlphaComponent(fillAlpha).setFill()
+                path.fill()
+                if hovered || isHighlighted {
+                    NSColor.white.withAlphaComponent(0.16).setStroke()
+                    path.lineWidth = 0.5
+                    path.stroke()
+                }
+            }
+            super.draw(dirtyRect)
+
         case .destructiveIcon:
             if hovered || isHighlighted {
-                MenuGlassTokens.coral.withAlphaComponent(isHighlighted ? 0.26 : 0.18).setFill()
+                MenuGlassTokens.coral.withAlphaComponent(isHighlighted ? 0.24 : 0.16).setFill()
                 path.fill()
-                MenuGlassTokens.coral.withAlphaComponent(0.36).setStroke()
+                MenuGlassTokens.coral.withAlphaComponent(0.34).setStroke()
                 path.lineWidth = 0.5
                 path.stroke()
             } else {
-                NSColor.white.withAlphaComponent(0.08).setFill()
+                NSColor.white.withAlphaComponent(0.06).setFill()
                 path.fill()
-                NSColor.white.withAlphaComponent(0.10).setStroke()
-                path.lineWidth = 0.5
-                path.stroke()
             }
             super.draw(dirtyRect)
 
@@ -1347,7 +1582,7 @@ private final class MenuUpdateButton: ActionButton {
         case .available: symbolName = "arrow.down.circle.fill"
         case .failed: symbolName = "exclamationmark.circle"
         }
-        let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .regular)
         let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
             .withSymbolConfiguration(config)
         img?.isTemplate = true
@@ -1397,15 +1632,17 @@ private final class MenuUpdateButton: ActionButton {
 
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 0.25, dy: 0.25)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 11, yRadius: 11)
         switch currentStatus {
         case .idle:
-            let fillAlpha: CGFloat = !isEnabled ? 0.04 : isHighlighted ? 0.20 : hovered ? 0.14 : 0.08
+            let fillAlpha: CGFloat = !isEnabled ? 0.03 : isHighlighted ? 0.18 : hovered ? 0.12 : 0.06
             NSColor.white.withAlphaComponent(fillAlpha).setFill()
             path.fill()
-            NSColor.white.withAlphaComponent(!isEnabled ? 0.06 : hovered ? 0.18 : 0.10).setStroke()
-            path.lineWidth = 0.5
-            path.stroke()
+            if hovered || isHighlighted {
+                NSColor.white.withAlphaComponent(0.16).setStroke()
+                path.lineWidth = 0.5
+                path.stroke()
+            }
         case .checking:
             MenuGlassTokens.blue.withAlphaComponent(0.18).setFill()
             path.fill()
@@ -1438,17 +1675,17 @@ private final class MenuUpdateButton: ActionButton {
 /// Three equal-width columns rendered in Maple Mono at one unified font size across all normal and abnormal states.
 @MainActor
 final class MenuBarSummary: TopView {
-    private(set) var readingSize: CGFloat = 17
+    private(set) var readingSize: CGFloat = 21
     private(set) var columnWidths: [CGFloat] = []
     private static let available: CGFloat = 360
     private static let gap: CGFloat = 12
-    private static let columnsHeight: CGFloat = 48
+    private static let columnsHeight: CGFloat = 54
     private static let valueSlotY: CGFloat = 18
-    private static let valueSlotHeight: CGFloat = 30
-    private static let candidates: [CGFloat] = [17, 16, 15, 14, 13, 12, 11]
+    private static let valueSlotHeight: CGFloat = 36
+    private static let candidates: [CGFloat] = [21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11]
 
     init(summary: UsageSummary?, turns: TurnPresentation?) {
-        super.init(frame: NSRect(x: 0, y: 0, width: Self.available, height: 48))
+        super.init(frame: NSRect(x: 0, y: 0, width: Self.available, height: Self.columnsHeight))
         let hasSpeed = summary != nil && turns?.averageSpeed != nil
         let speedTitle = hasSpeed ? "\(L("menubar.speed")) · tok/s" : L("menubar.speed")
         let titles = [L("usage.tokens"), L("menubar.cost"), speedTitle]
@@ -1499,7 +1736,7 @@ final class MenuBarSummary: TopView {
             let colWidth = columnWidths[i]
             if i > 0 {
                 let sep = MenuHairline()
-                sep.frame = NSRect(x: x - Self.gap / 2, y: 4, width: 0.5, height: Self.columnsHeight - 8)
+                sep.frame = NSRect(x: x - Self.gap / 2, y: 8, width: 0.5, height: Self.columnsHeight - 16)
                 columns.addSubview(sep)
             }
 
