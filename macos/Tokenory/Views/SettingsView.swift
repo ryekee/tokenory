@@ -569,8 +569,8 @@ final class SettingsView: NSViewController {
 }
 
 private final class PrefNavigation: NSView {
-    private let pill = PrefSurface(WorkspaceStyle.selection.withAlphaComponent(0.15), radius: 10,
-                                   strokeColor: WorkspaceStyle.selection.withAlphaComponent(0.24))
+    private let pill = PrefSurface(WorkspaceStyle.sidebarSelectionFill, radius: 10,
+                                   strokeColor: WorkspaceStyle.sidebarSelectionStroke)
     private var selected: SettingsSection
     private var labels: [NSTextField] = []
     private let change: (SettingsSection) -> Void

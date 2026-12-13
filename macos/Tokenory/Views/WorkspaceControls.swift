@@ -142,17 +142,54 @@ class TopView: NSView {
 
 class NativeCard: TopView {
     var fill: NSColor = WorkspaceStyle.surface { didSet { needsDisplay = true } }
-    var radius: CGFloat = WorkspaceStyle.panelRadius
+    var radius: CGFloat = WorkspaceStyle.panelRadius { didSet { needsLayout = true; needsDisplay = true } }
     var strokeColor: NSColor? { didSet { needsDisplay = true } }
-    override func draw(_ dirtyRect: NSRect) {
+    var showsShadow: Bool = true { didSet { needsLayout = true; needsDisplay = true } }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        updateShadowPath()
+    }
+
+    override func updateLayer() {
+        guard let layer else { return }
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), xRadius: radius, yRadius: radius)
-        fill.setFill()
-        path.fill()
-        let border = strokeColor ?? (dark ? NSColor.white.withAlphaComponent(0.085) : NSColor.black.withAlphaComponent(0.06))
-        border.setStroke()
-        path.lineWidth = 0.5
-        path.stroke()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer.cornerCurve = .continuous
+            layer.cornerRadius = radius
+            layer.backgroundColor = fill.cgColor
+            let border = strokeColor ?? WorkspaceStyle.cardBorder
+            layer.borderWidth = border.alphaComponent > 0 ? 0.5 : 0
+            layer.borderColor = border.cgColor
+            layer.shadowOpacity = (showsShadow && radius > 0) ? WorkspaceStyle.cardShadowOpacity(dark: dark) : 0
+            layer.shadowOffset = CGSize(width: 0, height: 2)
+            layer.shadowRadius = 6
+        }
+        updateShadowPath()
+    }
+
+    private func updateShadowPath() {
+        guard let layer else { return }
+        if showsShadow, radius > 0, bounds.width > 0, bounds.height > 0 {
+            let clamped = min(radius, min(bounds.width, bounds.height) / 2)
+            layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: clamped, cornerHeight: clamped, transform: nil)
+        } else {
+            layer.shadowPath = nil
+        }
     }
 }
 

@@ -54,6 +54,27 @@ enum WorkspaceStyle {
     static let otherDevices = emerald
     static let fastUsage = amber
 
+    static let cardBorder = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor.white.withAlphaComponent(0.085)
+            : NSColor.black.withAlphaComponent(0.06)
+    }
+    static let rowHairline = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor.white.withAlphaComponent(0.07)
+            : NSColor.black.withAlphaComponent(0.06)
+    }
+    static let sidebarSelectionFill = NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return selection.withAlphaComponent(dark ? 0.16 : 0.11)
+    }
+    static let sidebarSelectionStroke = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor.white.withAlphaComponent(0.07)
+            : selection.withAlphaComponent(0.08)
+    }
+    static func cardShadowOpacity(dark: Bool) -> Float { dark ? 0 : 0.045 }
+
     static func toolColor(_ key: String) -> NSColor {
         switch key {
         case "codex": localUsage

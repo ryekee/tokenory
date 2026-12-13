@@ -103,15 +103,19 @@ private final class ToolSegment: ActionButton {
         if color == WorkspaceStyle.reasoningTokens {
             // Stable across launches even for tools without a chart palette entry.
             let hue = key.utf8.reduce(0) { ($0 * 31 + Int($1)) % 360 }
-            tint = NSColor(calibratedHue: CGFloat(hue) / 360, saturation: 0.42, brightness: 0.90, alpha: 1)
+            tint = NSColor(calibratedHue: CGFloat(hue) / 360, saturation: 0.34, brightness: 0.86, alpha: 1)
         } else {
-            tint = color.blended(withFraction: 0.22, of: .lightGray) ?? color
+            tint = color.blended(withFraction: 0.28, of: .init(white: 0.78, alpha: 1)) ?? color
         }
         super.init("", action: action)
+        wantsLayer = true
+        layer?.cornerCurve = .continuous
+        layer?.cornerRadius = 12
         isBordered = false
         hoverBackground = false
-        if mark.image?.isTemplate == true { mark.contentTintColor = .white }
+        if mark.image?.isTemplate == true { mark.contentTintColor = NSColor.white.withAlphaComponent(0.94) }
         count.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        count.textColor = NSColor.white.withAlphaComponent(0.86)
         count.alignment = .center
         for view in [mark, name, count] as [NSView] {
             view.setAccessibilityElement(false)
@@ -147,6 +151,7 @@ private final class ToolSegment: ActionButton {
         mark.frame.origin = NSPoint(x: floor(center - (16 + labelWidth) / 2), y: 9)
         name.frame = NSRect(x: mark.frame.maxX + 6, y: 8, width: labelWidth, height: 18)
         count.frame = NSRect(x: 4, y: 29, width: bounds.width - 8, height: 17)
+        updateInk()
         needsDisplay = true
     }
 
@@ -158,17 +163,41 @@ private final class ToolSegment: ActionButton {
         area = region
     }
 
-    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+    override func mouseEntered(with event: NSEvent) { hovered = true; updateInk(); needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovered = false; updateInk(); needsDisplay = true }
+
+    private func updateInk() {
+        count.textColor = NSColor.white.withAlphaComponent(expanded || hovered ? 0.98 : 0.86)
+        name.textColor = NSColor.white.withAlphaComponent(0.96)
+    }
 
     override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), xRadius: 12, yRadius: 12)
-        NSColor.black.withAlphaComponent(0.25).setFill()
+        let insetRect = bounds.insetBy(dx: 0.25, dy: 0.25)
+        let path = NSBezierPath(roundedRect: insetRect, xRadius: 12, yRadius: 12)
+        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        NSColor.black.withAlphaComponent(reduceTransparency ? 0.45 : 0.30).setFill()
         path.fill()
-        tint.withAlphaComponent(expanded ? 0.34 : hovered || isHighlighted ? 0.29 : 0.19).setFill()
+
+        let tintAlpha: CGFloat = expanded ? 0.24 : isHighlighted ? 0.22 : hovered ? 0.18 : 0.11
+        tint.withAlphaComponent(tintAlpha).setFill()
         path.fill()
+
+        // Subtle semantic bottom accent bar so proportional tool colors remain legible without looking loud.
+        let barInset: CGFloat = min(10, max(6, bounds.width * 0.16))
+        let barWidth = max(8, bounds.width - barInset * 2)
+        let barRect = NSRect(x: (bounds.width - barWidth) / 2, y: bounds.height - 3.5, width: barWidth, height: 2)
+        let barAlpha: CGFloat = expanded ? 0.88 : hovered ? 0.70 : 0.48
+        tint.withAlphaComponent(barAlpha).setFill()
+        NSBezierPath(roundedRect: barRect, xRadius: 1, yRadius: 1).fill()
+
         path.lineWidth = 0.5
-        NSColor.white.withAlphaComponent(expanded || hovered ? 0.25 : 0.11).setStroke()
+        if expanded {
+            tint.withAlphaComponent(0.45).setStroke()
+        } else {
+            let strokeAlpha: CGFloat = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+                ? 0.30 : (hovered ? 0.18 : 0.08)
+            NSColor.white.withAlphaComponent(strokeAlpha).setStroke()
+        }
         path.stroke()
     }
 }
