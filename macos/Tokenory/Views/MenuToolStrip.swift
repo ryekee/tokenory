@@ -182,14 +182,6 @@ private final class ToolSegment: ActionButton {
         tint.withAlphaComponent(tintAlpha).setFill()
         path.fill()
 
-        // Subtle semantic bottom accent bar so proportional tool colors remain legible without looking loud.
-        let barInset: CGFloat = min(10, max(6, bounds.width * 0.16))
-        let barWidth = max(8, bounds.width - barInset * 2)
-        let barRect = NSRect(x: (bounds.width - barWidth) / 2, y: bounds.height - 3.5, width: barWidth, height: 2)
-        let barAlpha: CGFloat = expanded ? 0.88 : hovered ? 0.70 : 0.48
-        tint.withAlphaComponent(barAlpha).setFill()
-        NSBezierPath(roundedRect: barRect, xRadius: 1, yRadius: 1).fill()
-
         path.lineWidth = 0.5
         if expanded {
             tint.withAlphaComponent(0.45).setStroke()
