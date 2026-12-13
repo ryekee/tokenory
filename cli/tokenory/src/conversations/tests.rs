@@ -57,10 +57,8 @@ fn sample(
     turn: &str,
     time: &str,
     response: &str,
-    input: i64,
-    output: i64,
-    total_input: i64,
-    total_output: i64,
+    (input, output): (i64, i64),
+    (total_input, total_output): (i64, i64),
     turn_output: i64,
 ) {
     line(
@@ -138,10 +136,8 @@ async fn running_turn_updates_then_completion_and_cross_midnight_keep_same_sessi
         "turn-a",
         "2026-11-21T23:59:55Z",
         "r1",
-        100,
-        10,
-        100,
-        10,
+        (100, 10),
+        (100, 10),
         10,
     );
     changes(&mut db, &config, &mut cache, vec![file.clone()]).await;
@@ -155,10 +151,8 @@ async fn running_turn_updates_then_completion_and_cross_midnight_keep_same_sessi
         "turn-a",
         "2026-11-22T00:00:00Z",
         "r2",
-        200,
-        10,
-        300,
-        20,
+        (200, 10),
+        (300, 20),
         20,
     );
     changes(&mut db, &config, &mut cache, vec![file.clone()]).await;
@@ -201,10 +195,8 @@ async fn running_turn_updates_then_completion_and_cross_midnight_keep_same_sessi
         "turn-b",
         "2026-11-22T00:00:15Z",
         "r3",
-        50,
-        5,
-        350,
-        25,
+        (50, 5),
+        (350, 25),
         5,
     );
     changes(&mut db, &config, &mut cache, vec![file.clone()]).await;
@@ -249,17 +241,31 @@ async fn concurrent_sessions_abort_expiry_and_child_exclusion() {
     begin(&a, "a", "2026-11-21T23:59:50Z");
     begin(&b, "b", "2026-11-21T23:59:51Z");
     begin(&child, "child", "2026-11-21T23:59:52Z");
-    sample(&a, "a", "2026-11-21T23:59:55Z", "a1", 100, 10, 100, 10, 10);
-    sample(&b, "b", "2026-11-21T23:59:56Z", "b1", 200, 20, 200, 20, 20);
+    sample(
+        &a,
+        "a",
+        "2026-11-21T23:59:55Z",
+        "a1",
+        (100, 10),
+        (100, 10),
+        10,
+    );
+    sample(
+        &b,
+        "b",
+        "2026-11-21T23:59:56Z",
+        "b1",
+        (200, 20),
+        (200, 20),
+        20,
+    );
     sample(
         &child,
         "child",
         "2026-11-21T23:59:57Z",
         "c1",
-        300,
-        30,
-        300,
-        30,
+        (300, 30),
+        (300, 30),
         30,
     );
     let config = Config {
@@ -317,10 +323,8 @@ async fn old_priced_rows_gain_attribution_without_changing_archived_price_or_sav
         "turn-a",
         "2026-11-21T23:59:55Z",
         "r1",
-        100,
-        10,
-        100,
-        10,
+        (100, 10),
+        (100, 10),
         10,
     );
     let config = Config {
@@ -345,7 +349,7 @@ async fn old_priced_rows_gain_attribution_without_changing_archived_price_or_sav
         .as_object_mut()
         .unwrap()
         .remove("codexReportedMs");
-    old.estimated_cost_usd = Some(3.14);
+    old.estimated_cost_usd = Some(3.25);
     old.cost_basis = Some("historical quote".into());
     old.price_snapshot_id = Some("historical-snapshot".into());
     old.cache_savings_usd = Some(0.37);
@@ -368,7 +372,7 @@ async fn old_priced_rows_gain_attribution_without_changing_archived_price_or_sav
         updated.metadata["codexReportedMs"],
         ms("2026-11-21T23:59:55Z")
     );
-    assert_eq!(updated.estimated_cost_usd, Some(3.14));
+    assert_eq!(updated.estimated_cost_usd, old.estimated_cost_usd);
     assert_eq!(updated.cost_basis.as_deref(), Some("historical quote"));
     assert_eq!(
         updated.price_snapshot_id.as_deref(),
