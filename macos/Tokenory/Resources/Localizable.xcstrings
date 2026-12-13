@@ -1373,6 +1373,33 @@
         }
       }
     },
+    "nav.conversations": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Conversations"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "对话"}}}},
+    "conversation.timings": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Turn speeds"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "回合速度"}}}},
+    "conversation.usage_rows": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Usage records"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "用量记录"}}}},
+    "conversation.measured_help": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Average speed and work time use completed turns with timing data. Usage and cost include all records in this conversation."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "平均速度和工时仅统计有测速数据的已完成回合。用量与费用包含整段对话的所有记录。"}}}},
+    "conversation.turn_list": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Turns"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "回合"}}}},
+    "conversation.generated": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Generated"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "生成量"}}}},
+    "conversation.list": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Conversations"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "对话"}}}},
+    "conversation.copy_id": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Copy session ID"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "复制会话 ID"}}}},
+    "conversation.active": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "In progress"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "进行中"}}}},
+    "conversation.recent": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Recent conversations"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "最近对话"}}}},
+    "conversation.current": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Current turn"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "当前回合"}}}},
+    "conversation.turn_speed": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Turn speed"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "本轮速度"}}}},
+    "conversation.scope_help": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Dates and filters select conversations. Totals include the entire conversation on this Mac."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "按日期和筛选条件查找对话。读数包含本机整段对话的用量。"}}}},
+    "conversation.empty": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "No matching conversations on this Mac."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "本机没有符合条件的对话。"}}}},
+    "conversation.unavailable": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "This conversation is no longer available."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "此对话已不可用。"}}}},
+    "conversation.work": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Work time %@"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "工时 %@"}}}},
+    "conversation.aborted": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Stopped"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "已中止"}}}},
+    "conversation.unknown": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "No end time"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "无结束记录"}}}},
+    "conversation.unassigned": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Unassigned requests"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "未归属的请求"}}}},
+    "conversation.updated": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Updated %@"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "更新于 %@"}}}},
+    "conversation.waiting": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Waiting for usage"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "等待用量回报"}}}},
+    "conversation.no_requests": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "No recorded requests yet."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "暂未收到请求用量。"}}}},
+    "conversation.request_list": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Requests"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "请求记录"}}}},
+    "conversation.speed_help": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Generated tokens including reasoning divided by turn time, including tools and waiting. Live estimates stop at the latest usage report."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "生成量含推理，耗时含工具调用和等待。进行中的速度估算截至最近一次用量回报。"}}}},
+    "conversation.partial": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Only priced usage is included."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "仅包含已计价的用量。"}}}},
+    "conversation.requests": {"extractionState": "manual", "localizations": {"en": {"variations": {"plural": {"one": {"stringUnit": {"state": "translated", "value": "%lld request"}}, "other": {"stringUnit": {"state": "translated", "value": "%lld requests"}}}}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "%lld 次请求"}}}},
+    "conversation.turns": {"extractionState": "manual", "localizations": {"en": {"variations": {"plural": {"one": {"stringUnit": {"state": "translated", "value": "%lld turn"}}, "other": {"stringUnit": {"state": "translated", "value": "%lld turns"}}}}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "%lld 个回合"}}}},
     "nav.details": {
       "comment": "Tokenory UI: nav.details. Keep product names and technical IDs unchanged.",
       "extractionState": "manual",
@@ -1380,7 +1407,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Records"
+            "value": "Details"
           }
         },
         "zh-Hans": {
@@ -6823,6 +6850,10 @@
         }
       }
     },
+    "menubar.icon.title": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Menu bar icon"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "菜单栏图标风格"}}}},
+    "menubar.icon.color": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Color"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "色彩"}}}},
+    "menubar.icon.monochrome": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Monochrome"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "单色"}}}},
+    "menubar.icon.hidden": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Hidden"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "不显示"}}}},
     "menubar.cost": {
       "extractionState": "manual",
       "localizations": {

@@ -1,5 +1,5 @@
 // [INPUT]: Paged records, filter identity, selected record and archived time zone.
-// [OUTPUT]: Reusable AppKit rows with the shared Fast mark, exact totals, footer and a revision-aware inspector.
+// [OUTPUT]: Reusable AppKit rows with the shared Fast mark, exact totals, footer and a revision-aware inspector shared with conversation requests.
 // [POS]: Display effective rates for the selected row. Fetch the full archived catalog only for Copy JSON.
 import AppKit
 import Observation
@@ -1151,7 +1151,7 @@ struct ParsedCostBasis: Sendable, Equatable {
     }
 }
 
-private final class RecordInspector: NativeCard {
+final class RecordInspector: NativeCard {
     private var pricingTask: Task<Void, Never>?
     private var copyTask: Task<Void, Never>?
     private var pricing: RecordPricing?

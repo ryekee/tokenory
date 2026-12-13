@@ -1,0 +1,680 @@
+// [INPUT]: Local conversations, effective records, independent timing samples and Codex turn links.
+// [OUTPUT]: Aligned conversation and turn columns, inline elapsed time and a summary with a copyable session ID.
+// [POS]: The visible page changes when its data arrives. Only elapsed time ticks between samples.
+import AppKit
+import Observation
+import QuartzCore
+
+private final class ConversationButton: ActionButton {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+}
+
+final class ConversationsView: TopView {
+    private struct Page: Equatable {
+        let thread: UsageConversation.ID?
+        let turn: String?
+        let timings: Bool
+        let offset: Int
+        var depth: Int { thread == nil ? 0 : turn == nil && !timings ? 1 : 2 }
+    }
+
+    private let store: UsageStore
+    private var state: ConversationStore { store.conversations }
+    private let search = SearchBox(L("record.conversation_search"))
+    private let back = ActionButton("", action: {})
+    private let previous = ActionButton("", action: {})
+    private let next = ActionButton("", action: {})
+    private let pageLabel = UI.label("", 12, .medium, WorkspaceStyle.subtext)
+    private let viewport = NSScrollView()
+    private let body = TopView(frame: .zero)
+    private var running = false
+    private var observation = 0
+    private var contentWidth: CGFloat = 0
+    private var cursor: CGFloat = 0
+    private var elapsed: Task<Void, Never>?
+    private var displayed: Page?
+    private var returnPositions: [Int: (page: Page, origin: NSPoint)] = [:]
+    private let progress = UI.spinner()
+    private var pending: Task<Void, Never>?
+    private var sheet: NSWindow?
+    private var savedRows: (width: CGFloat, header: String, content: [Row], card: NativeCard)?
+
+    init(store: UsageStore) {
+        self.store = store
+        super.init(frame: .zero)
+        search.stringValue = state.searchText
+        search.didChange = { [weak self] in self?.state.find($0) }
+        search.setAccessibilityIdentifier("conversation-search")
+        back.image = UI.line(.chevronLeft, size: 14)
+        back.imagePosition = .imageLeading
+        back.isBordered = false
+        back.contentTintColor = WorkspaceStyle.selection
+        back.invoke = { [weak self] in
+            guard let self else { return }
+            if state.showingTimings { state.showTimings(false) }
+            else if state.turnID != nil { state.selectTurn(nil) }
+            else { state.open(nil) }
+        }
+        back.setAccessibilityIdentifier("conversation-back")
+        search.toolTip = L("conversation.scope_help")
+        for (button, glyph, label, step) in [(previous, DesktopLineGlyph.chevronLeft, "action.previous", -1),
+                                             (next, .chevronRight, "action.next", 1)] {
+            button.image = UI.line(glyph, size: 14)
+            button.imagePosition = .imageOnly
+            button.isBordered = false
+            button.setAccessibilityLabel(L(label))
+            button.setAccessibilityIdentifier("conversation-" + label)
+            button.invoke = { [weak self] in
+                guard let self else { return }
+                state.page(to: state.offset + step * ConversationQuery.pageSize)
+            }
+        }
+        pageLabel.alignment = .center
+        pageLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        viewport.hasVerticalScroller = true
+        viewport.autohidesScrollers = true
+        viewport.drawsBackground = false
+        viewport.wantsLayer = true
+        viewport.automaticallyAdjustsContentInsets = false
+        viewport.documentView = body
+        for view in [search, back, previous, next, pageLabel, viewport, progress] as [NSView] { addSubview(view) }
+    }
+
+    func activate(filter: UsageFilter) {
+        state.showPage(filter: filter)
+        if !running {
+            running = true
+            observe()
+        }
+    }
+
+    func pause() {
+        running = false
+        observation += 1
+        elapsed?.cancel()
+        finishWaiting()
+        viewport.layer?.removeAnimation(forKey: "page-slide")
+        viewport.layer?.removeAnimation(forKey: "content")
+        state.pause()
+    }
+
+    override func layout() {
+        super.layout()
+        search.frame = NSRect(x: 0, y: 0, width: min(264, bounds.width * 0.56), height: 26)
+        next.frame = NSRect(x: bounds.width - 26, y: 0, width: 26, height: 26)
+        pageLabel.frame = NSRect(x: next.frame.minX - 78, y: 4, width: 78, height: 18)
+        previous.frame = NSRect(x: pageLabel.frame.minX - 26, y: 0, width: 26, height: 26)
+        back.frame = NSRect(x: -3, y: 0, width: min(bounds.width, back.intrinsicContentSize.width + 12), height: 26)
+        progress.frame = NSRect(x: bounds.width - 21, y: 5, width: 16, height: 16)
+        viewport.frame = NSRect(x: 0, y: 36, width: bounds.width, height: max(0, bounds.height - 36))
+        let width = viewport.contentSize.width
+        if width > 0, width != contentWidth {
+            contentWidth = width
+            if running { render() }
+        }
+    }
+
+    private func observe() {
+        observation += 1
+        let ticket = observation
+        withObservationTracking {
+            _ = state.report
+            _ = state.error
+            _ = state.threadID
+            _ = state.turnID
+            _ = state.showingTimings
+            _ = state.offset
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.running, ticket == self.observation else { return }
+                self.observe()
+            }
+        }
+        render()
+    }
+
+    // Keep the last page on screen while the worker reads its destination. Only
+    // the back/search controls remain interactive, including on a slow read.
+    private func waitForPage() {
+        guard pending == nil else { return }
+        viewport.setAccessibilityHidden(true)
+        for case let row as ConversationButton in body.subviews.flatMap(\.subviews) { row.isEnabled = false }
+        pending = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            self?.viewport.alphaValue = 0.5
+            self?.progress.startAnimation(nil)
+        }
+    }
+
+    private func finishWaiting() {
+        guard let pending else { return }
+        pending.cancel()
+        self.pending = nil
+        progress.stopAnimation(nil)
+        viewport.alphaValue = 1
+        viewport.setAccessibilityHidden(false)
+        for case let row as ConversationButton in body.subviews.flatMap(\.subviews) { row.isEnabled = true }
+    }
+
+    private func enter(_ page: Page) -> NSPoint {
+        let origin = viewport.contentView.bounds.origin
+        defer { displayed = page }
+        guard let old = displayed else { return .zero }
+        guard page != old else { return origin }
+        let direction = page.depth - old.depth
+        if direction > 0 { returnPositions[old.depth] = (old, origin) }
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            UI.fade(viewport, duration: DashboardMotion.paginationDuration)
+            if direction != 0 {
+                let slide = CABasicAnimation(keyPath: "transform.translation.x")
+                slide.fromValue = direction > 0 ? 16 : -16
+                slide.toValue = 0
+                slide.duration = DashboardMotion.panelDuration
+                slide.timingFunction = DashboardMotion.rangeTimingFunction
+                viewport.layer?.add(slide, forKey: "page-slide")
+            }
+        }
+        if direction < 0, let saved = returnPositions[page.depth], saved.page == page { return saved.origin }
+        return .zero
+    }
+
+    private func render() {
+        guard contentWidth > 0 else { needsLayout = true; return }
+        back.isHidden = state.threadID == nil
+        back.title = L(state.turnID == nil && !state.showingTimings ? "conversation.list" : "record.conversation")
+        search.isHidden = !back.isHidden
+        pagination(0)
+        needsLayout = true
+        elapsed?.cancel()
+        if state.report == nil, state.error == nil, displayed != nil {
+            waitForPage()
+            return
+        }
+        finishWaiting()
+        let page = Page(thread: state.threadID, turn: state.turnID, timings: state.showingTimings, offset: state.offset)
+        let origin = state.report == nil && state.error == nil ? .zero : enter(page)
+        let focused = (window?.firstResponder as? ConversationButton)?.identifier
+        body.subviews = []
+        cursor = 0
+        if let error = state.error {
+            let retry = ActionButton(L("action.retry")) { [weak self] in self?.state.refreshPage() }
+            let card = UI.card(UI.row([UI.label(error, 12, .regular, WorkspaceStyle.warning), UI.gap(), retry]), insets: 10,
+                               color: WorkspaceStyle.warningSurface)
+            add(card, height: 48)
+        }
+        if let report = state.report {
+            if report.sessions.isEmpty {
+                message(L(state.threadID == nil ? "conversation.empty" : "conversation.unavailable"))
+            } else if let thread = report.sessions.first, state.threadID != nil {
+                if state.showingTimings {
+                    timingPage(thread, report: report)
+                } else if let turnID = state.turnID, let turn = report.turns.first(where: { $0.id == turnID }) {
+                    requestPage(thread, turn: turn, report: report)
+                } else {
+                    history(thread, report: report)
+                }
+            } else { list(report) }
+        } else if state.error == nil {
+            let spinner = UI.spinner()
+            spinner.frame.origin = NSPoint(x: (contentWidth - 16) / 2, y: 36)
+            spinner.startAnimation(nil)
+            body.addSubview(spinner)
+            cursor = 80
+        }
+        body.frame.size = NSSize(width: contentWidth, height: max(0, cursor - 12))
+        viewport.contentView.scroll(to: NSPoint(x: 0, y: min(origin.y, max(0, body.frame.height - viewport.bounds.height))))
+        viewport.reflectScrolledClipView(viewport.contentView)
+        if let focused, let row = body.subviews.lazy.flatMap(\.subviews).first(where: { $0.identifier == focused }) {
+            window?.makeFirstResponder(row)
+        }
+    }
+
+    private func add(_ view: NSView, height: CGFloat) {
+        view.frame = NSRect(x: 0, y: cursor, width: contentWidth, height: height)
+        body.addSubview(view)
+        cursor += height + 12
+    }
+
+    private func message(_ text: String) {
+        let label = UI.label(text, 13, .regular, WorkspaceStyle.subtext)
+        label.alignment = .center
+        add(label, height: 80)
+    }
+
+    private func inspect(_ detail: UsageDetail) {
+        guard let window, window.attachedSheet == nil else { return }
+        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 600), styleMask: [.titled],
+                             backing: .buffered, defer: false)
+        sheet.isReleasedWhenClosed = false
+        let inspector = RecordInspector(store: store, detail: detail, sheet: true) { [weak sheet] in
+            if let sheet { sheet.sheetParent?.endSheet(sheet) }
+        }
+        inspector.frame.size = sheet.contentLayoutRect.size
+        sheet.contentView = inspector
+        self.sheet = sheet
+        window.beginSheet(sheet) { [weak self] _ in self?.sheet = nil }
+    }
+
+    private func list(_ report: ConversationReport) {
+        for active in [true, false] {
+            let items = report.sessions.filter { $0.active == active }.map { thread in
+                let time = thread.lastMs > 0 ? ConversationText.moment(thread.lastMs) : "—"
+                let metadata = Metadata(model: thread.model, requests: thread.requests,
+                                        detail: .conversation(client: thread.client, time: time))
+                return Row(id: thread.rowID, title: thread.name, metadata: metadata,
+                           values: [amount(thread), thread.costText, thread.speedText], active: active,
+                           action: { [weak self] in self?.state.open(thread.id, client: thread.client) })
+            }
+            if !items.isEmpty {
+                rows(items, heading: L(active ? "conversation.active" : "conversation.recent"),
+                     columns: [L("usage.tokens"), L("menubar.cost"), L(active ? "conversation.turn_speed" : "turns.average_speed")],
+                     reusable: !active)
+            }
+        }
+        pagination(report.total)
+    }
+
+    private func amount(_ thread: ConversationSummary) -> String {
+        thread.records > 0 ? compactTokens(thread.tokens) : "—"
+    }
+
+    private func history(_ thread: ConversationSummary, report: ConversationReport) {
+        let codex = thread.client == "codex"
+        let subtitle = [thread.title == nil ? nil : clientName(thread.client),
+                        codex ? LF("conversation.turns", Int64(thread.turnCount)) : nil,
+                        thread.requests.map { LF("conversation.requests", $0) }].compactMap { $0 }.joined(separator: "  ·  ")
+        let work = summary(thread, subtitle: subtitle, tokens: thread.records > 0 ? thread.tokens : nil,
+                           cost: thread.costText, speed: ConversationText.speed(thread.averageSpeed),
+                           canShowTimings: !codex && thread.turnCount > 0)
+        if thread.durationMs > 0 {
+            work.stringValue = LF("conversation.work", TurnFormat.clockDuration(thread.durationMs))
+        }
+        guard codex else {
+            records(report.details, heading: L("conversation.usage_rows"))
+            pagination(thread.records)
+            return
+        }
+        let page = report.turns.dropFirst(state.offset).prefix(ConversationQuery.pageSize)
+        let items = page.map { turn in
+            let live = turn.status == .active
+            let title = live ? L("conversation.current") : turnTitle(turn)
+            let status: String? = switch turn.status {
+            case .active: updated(turn)
+            case .aborted, .unknown: L("conversation." + turn.status.rawValue)
+            case .completed, .unassigned: nil
+            }
+            let duration = live ? nil : (turn.durationMs.map(TurnFormat.clockDuration) ?? "—")
+            let metadata = Metadata(model: turn.model, requests: turn.requests,
+                                    detail: .turn(fixedDuration: duration, status: status))
+            return Row(id: turn.id, title: title, metadata: metadata,
+                       values: [turn.records == 0 ? "—" : compactTokens(turn.tokens), turn.costText, turn.speedText],
+                       active: live, action: { [weak self] in self?.state.selectTurn(turn.id) })
+        }
+        let clock = rows(items, heading: L("conversation.turn_list"),
+                         columns: [L("usage.tokens"), L("menubar.cost"), L("menubar.speed")])
+        if let current = report.turns.first, current.status == .active {
+            tick(current, clock: clock, work: work, completed: thread.durationMs - (current.durationMs ?? 0))
+        }
+        pagination(report.turns.count)
+    }
+
+    private func turnTitle(_ turn: ConversationTurn) -> String {
+        turn.startMs > 0 ? ConversationText.moment(turn.startMs) : L("conversation.unassigned")
+    }
+
+    private func updated(_ turn: ConversationTurn) -> String {
+        turn.reportedMs.map { LF("conversation.updated", ConversationText.moment($0, date: false)) }
+            ?? L("conversation.waiting")
+    }
+
+    private func tick(_ turn: ConversationTurn, clock: NSTextField?, work: NSTextField? = nil, completed: Int64 = 0) {
+        elapsed = Task { [weak clock, weak work] in
+            while !Task.isCancelled, clock != nil || work != nil {
+                let ms = max(0, Int64(Date.now.timeIntervalSince1970 * 1000) - turn.startMs)
+                let reading = TurnFormat.clockDuration(ms)
+                clock?.stringValue = reading
+                (clock?.superview as? ConversationButton)?.setAccessibilityValue(reading)
+                work?.stringValue = LF("conversation.work", TurnFormat.clockDuration(completed + ms))
+                do { try await Task.sleep(for: .seconds(1)) } catch { break }
+            }
+        }
+    }
+
+    private func requestPage(_ thread: ConversationSummary, turn: ConversationTurn, report: ConversationReport) {
+        let active = turn.status == .active
+        let subtitle = [active ? L("conversation.current") : turnTitle(turn), turn.model,
+                        turn.requests.map { LF("conversation.requests", $0) }, active ? updated(turn) : nil]
+            .compactMap { $0 }.joined(separator: "  ·  ")
+        let clock = summary(thread, subtitle: subtitle, tokens: turn.records == 0 ? nil : turn.tokens,
+                            cost: turn.costText, speed: turn.speedText, turn: true)
+        if active { tick(turn, clock: clock) }
+        else { clock.stringValue = turn.durationMs.map(TurnFormat.clockDuration) ?? "" }
+        records(report.details, heading: L("conversation.request_list"))
+        pagination(turn.records)
+    }
+
+    private func records(_ details: [UsageDetail], heading: String) {
+        if details.isEmpty { message(L("conversation.no_requests")); return }
+        rows(details.map { detail in
+            let time = (detail.metadata["codexReportedMs"].int ?? detail.timestampMs).map { ConversationText.moment($0) }
+            return Row(id: detail.id, title: detail.model, subtitle: time ?? detail.date,
+                       values: [compactTokens(detail.total), ConversationText.price(detail.estimatedCostUsd, partial: false)],
+                       hint: detail.total.formatted() + " Tokens", action: { [weak self] in self?.inspect(detail) })
+        }, heading: heading, columns: [L("usage.tokens"), L("menubar.cost")])
+    }
+
+    private func timingPage(_ thread: ConversationSummary, report: ConversationReport) {
+        let subtitle = [thread.title == nil ? nil : clientName(thread.client), LF("conversation.turns", Int64(thread.turnCount))]
+            .compactMap { $0 }.joined(separator: "  ·  ")
+        let clock = summary(thread, subtitle: subtitle, tokens: thread.tokens, cost: thread.costText,
+                            speed: thread.speedText)
+        clock.stringValue = LF("conversation.work", TurnFormat.clockDuration(thread.durationMs))
+        let items = report.timings.map { timing in
+            let metadata = Metadata(model: timing.model, requests: timing.requests, detail: .timing)
+            return Row(id: timing.id, title: ConversationText.moment(timing.startMs), metadata: metadata,
+                       values: [TurnFormat.clockDuration(timing.durationMs), compactTokens(timing.generatedTokens),
+                                ConversationText.speed(timing.speed)], action: nil)
+        }
+        rows(items, heading: L("conversation.timings"),
+             columns: [L("turns.duration"), L("conversation.generated"), L("menubar.speed")])
+        pagination(thread.turnCount)
+    }
+
+    private func summary(_ thread: ConversationSummary, subtitle: String, tokens: Int64?, cost: String,
+                         speed: String, turn: Bool = false, canShowTimings: Bool = false) -> NSTextField {
+        let card = NativeCard()
+        add(card, height: 122)
+        let icon = BrandIcon(name: thread.client, kind: .tool, size: 18)
+        icon.frame.origin = NSPoint(x: 18, y: 16)
+        icon.setAccessibilityLabel(clientName(thread.client))
+        card.addSubview(icon)
+        let title = UI.label(thread.name, 15, .semibold, WorkspaceStyle.text)
+        // NSTextField's intrinsic width omits the cell's horizontal drawing insets.
+        let titleWidth = ceil(title.cell?.cellSize.width ?? title.intrinsicContentSize.width)
+        title.frame = NSRect(x: 42, y: 14, width: min(titleWidth, max(0, contentWidth - 86)), height: 21)
+        title.toolTip = titleWidth > title.bounds.width ? thread.name : nil
+        card.addSubview(title)
+        let copy = Self.copyIDButton(thread.id)
+        copy.frame = NSRect(x: title.frame.maxX + 4, y: 13, width: 22, height: 22)
+        card.addSubview(copy)
+        let clock = UI.label("", 11, .regular, WorkspaceStyle.subtext)
+        clock.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        clock.alignment = .right
+        let clockWidth: CGFloat = turn ? 72 : (thread.active || thread.durationMs > 0 ? 126 : 0)
+        clock.frame = NSRect(x: contentWidth - 18 - clockWidth, y: 37, width: clockWidth, height: 17)
+        card.addSubview(clock)
+        let context = UI.label(subtitle, 11, .regular, WorkspaceStyle.subtext)
+        context.frame = NSRect(x: 42, y: 37, width: max(0, clock.frame.minX - 50), height: 17)
+        context.setAccessibilityLabel(subtitle)
+        fitCaption(context, width: context.frame.width)
+        if context.stringValue != subtitle || context.cell?.expansionFrame(withFrame: context.bounds, in: context).isEmpty == false {
+            context.toolTip = subtitle
+        }
+        card.addSubview(context)
+
+        let metrics = [(L("usage.tokens"), tokens.map { compactTokens($0) } ?? "—", tokens?.formatted()),
+                       (L("menubar.cost"), cost, cost.hasPrefix("≈") ? L("conversation.partial") : nil),
+                       (L(turn ? "conversation.turn_speed" : "turns.average_speed"), speed,
+                        L(thread.client == "codex" ? "conversation.speed_help" : "conversation.measured_help"))]
+        let w = floor((contentWidth - 36) / 3)
+        for (index, metric) in metrics.enumerated() {
+            let x = 18 + CGFloat(index) * w
+            let link = canShowTimings && index == 2
+            let label = UI.label(metric.0, 11, .medium, WorkspaceStyle.subtext)
+            label.frame = NSRect(x: x, y: 62, width: w, height: 16)
+            label.toolTip = metric.2
+            let value = UI.label(metric.1, 20, .semibold, metric.1 == "—" ? WorkspaceStyle.subtext : WorkspaceStyle.text)
+            var size: CGFloat = contentWidth < 630 ? 18 : 20
+            let available = w - (link ? 22 : 8)
+            repeat {
+                value.font = .monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+                size -= 1
+            } while value.intrinsicContentSize.width > available && size >= 12
+            if index == 2, metric.1.hasSuffix(" tok/s"), let font = value.font {
+                let reading = NSMutableAttributedString(string: metric.1, attributes: [
+                    .font: font, .foregroundColor: WorkspaceStyle.text,
+                ])
+                reading.addAttributes([.font: NSFont.systemFont(ofSize: 12, weight: .medium),
+                                       .foregroundColor: WorkspaceStyle.subtext],
+                                      range: (metric.1 as NSString).range(of: " tok/s"))
+                value.attributedStringValue = reading
+            }
+            value.frame = NSRect(x: x, y: 80, width: available, height: 27)
+            value.toolTip = metric.2
+            card.addSubview(label)
+            card.addSubview(value)
+            if link {
+                let button = ConversationButton("") { [weak self] in self?.state.showTimings(true) }
+                button.isBordered = false
+                button.frame = NSRect(x: x - 6, y: 58, width: w + 6, height: 53)
+                button.setAccessibilityIdentifier("conversation-timings")
+                button.setAccessibilityLabel(L("conversation.timings") + ", " + metric.1)
+                button.toolTip = L("conversation.timings") + "\n" + L("conversation.measured_help")
+                let arrow = DesktopLineSymbol(.chevronRight, size: 14)
+                arrow.frame.origin = NSPoint(x: min(w - 9, value.intrinsicContentSize.width + 12), y: 28)
+                button.addSubview(arrow)
+                card.addSubview(button)
+            }
+        }
+        return clock
+    }
+
+    static func copyIDButton(_ id: String, pasteboard: NSPasteboard = .general) -> ActionButton {
+        let button = UI.icon("doc.on.doc", L("conversation.copy_id"), {})
+        button.setAccessibilityIdentifier("conversation-copy-id")
+        button.contentTintColor = WorkspaceStyle.subtext
+        let copyImage = button.image
+        button.invoke = { [weak button] in
+            pasteboard.clearContents()
+            guard pasteboard.setString(id, forType: .string) else { NSSound.beep(); return }
+            button?.image = UI.line(.check, size: 13)
+            Task { [weak button] in
+                try? await Task.sleep(for: .seconds(1))
+                button?.image = copyImage
+            }
+        }
+        return button
+    }
+
+    // Keep timestamps and counts intact in detail captions. VoiceOver retains the full text.
+    private func fitCaption(_ label: NSTextField, width: CGFloat) {
+        while (label.cell?.cellSize.width ?? label.intrinsicContentSize.width) > width,
+              let separator = label.stringValue.range(of: "  ·  ", options: .backwards) {
+            label.stringValue = String(label.stringValue[..<separator.lowerBound])
+        }
+    }
+
+    private struct Metadata: Equatable {
+        enum Detail: Equatable {
+            case conversation(client: String, time: String)
+            // A live clock supplies its own value. A finished turn with no measurement keeps "—".
+            case turn(fixedDuration: String?, status: String?)
+            case timing
+        }
+
+        let model: String
+        let requests: String
+        let detail: Detail
+
+        init(model: String?, requests: Int64?, detail: Detail) {
+            self.model = model ?? "—"
+            self.requests = requests.map { LF("conversation.requests", $0) } ?? "—"
+            self.detail = detail
+        }
+
+        var spoken: [String] {
+            switch detail {
+            case let .conversation(client, time): [clientName(client), model, time, requests]
+            case let .turn(duration, status): [model, duration, requests, status].compactMap { $0 }
+            case .timing: [model, requests]
+            }
+        }
+    }
+
+    private struct Row {
+        let id: String
+        let title: String
+        var subtitle = ""
+        var metadata: Metadata?
+        let values: [String]
+        var active = false
+        var hint: String? = nil
+        let action: (() -> Void)?
+    }
+
+    // Column edges depend only on the table, never on a particular row or the live clock.
+    private struct MetadataColumns {
+        let model: NSRect
+        let time: NSRect
+        let requests: NSRect
+        let status: NSRect
+
+        var trailing: CGFloat { status.isEmpty ? requests.maxX : status.maxX }
+
+        init(_ detail: Metadata.Detail) {
+            let chinese = Localization.identifier == "zh-Hans"
+            let leading, timeWidth, requestWidth, statusWidth: CGFloat
+            switch detail {
+            case .conversation:
+                (leading, timeWidth, requestWidth, statusWidth) = (38, chinese ? 110 : 130, 100, 0)
+            case .turn:
+                (leading, timeWidth, requestWidth, statusWidth) = (12, 64, chinese ? 84 : 100, chinese ? 100 : 132)
+            case .timing:
+                (leading, timeWidth, requestWidth, statusWidth) = (12, 0, 100, 0)
+            }
+            model = NSRect(x: leading, y: 29, width: 104, height: 16)
+            time = NSRect(x: model.maxX + 12, y: 29, width: timeWidth, height: 16)
+            requests = NSRect(x: (time.isEmpty ? model : time).maxX + 12, y: 29, width: requestWidth, height: 16)
+            status = NSRect(x: requests.maxX + 12, y: 29, width: statusWidth, height: 16)
+        }
+
+        @MainActor func add(_ metadata: Metadata, to row: NSView) -> NSTextField? {
+            func field(_ name: String, _ text: String, _ frame: NSRect) -> NSTextField {
+                let label = UI.label(text, 11, .regular, WorkspaceStyle.subtext)
+                label.identifier = .init("conversation-" + name)
+                label.frame = frame
+                row.addSubview(label)
+                return label
+            }
+            field("model", metadata.model, model).lineBreakMode = .byTruncatingMiddle
+            let digits = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            field("requests", metadata.requests, requests).font = digits
+            switch metadata.detail {
+            case let .conversation(client, timestamp):
+                let icon = BrandIcon(name: client, kind: .tool, size: 17)
+                icon.frame.origin = NSPoint(x: 12, y: 18)
+                icon.setAccessibilityLabel(clientName(client))
+                row.addSubview(icon)
+                field("time", timestamp, time).font = digits
+            case let .turn(duration, note):
+                if let note { field("status", note, status).font = digits }
+                let timer = field("duration", duration ?? "", time)
+                timer.font = digits
+                if duration == nil {
+                    timer.textColor = WorkspaceStyle.outputTokens
+                    return timer
+                }
+            case .timing: break
+            }
+            return nil
+        }
+    }
+
+    // One set of column edges for section headings, active readings and history.
+    @discardableResult
+    private func rows(_ items: [Row], heading: String, columns: [String], reusable: Bool = false) -> NSTextField? {
+        guard !items.isEmpty else { return nil }
+        let height: CGFloat = 54
+        let cardHeight = CGFloat(items.count) * height + 12
+        let widths: [CGFloat] = contentWidth < 640 ? [70, 76, 100] : [106, 106, 120]
+        let start = contentWidth - 42 - widths.prefix(columns.count).reduce(0, +)
+        let metadataColumns = items.first?.metadata.map { MetadataColumns($0.detail) }
+        let leading = metadataColumns?.model.minX ?? 12
+        // In a narrow window, give the caption the whole second line under the readings.
+        let stackReadings = (metadataColumns?.trailing ?? 0) > start - 12
+        var edge = start
+        let header = TopView(frame: .zero)
+        let name = UI.label(heading, 13, .semibold, WorkspaceStyle.text)
+        name.frame = NSRect(x: 0, y: 6, width: max(0, start), height: 18)
+        header.addSubview(name)
+        var frames: [NSRect] = []
+        for (index, column) in columns.enumerated() {
+            let width = widths[index]
+            let label = UI.label(column, 11, .medium, WorkspaceStyle.subtext)
+            label.alignment = .right
+            label.frame = NSRect(x: edge, y: 8, width: width, height: 16)
+            label.toolTip = index == 2 ? L("conversation.speed_help") : nil
+            header.addSubview(label)
+            frames.append(NSRect(x: edge - 6, y: stackReadings ? 9 : 17, width: width, height: 20))
+            edge += width
+        }
+        add(header, height: 24)
+        if reusable, let old = savedRows, old.width == contentWidth, old.header == heading,
+           items.elementsEqual(old.content, by: {
+               $0.id == $1.id && $0.metadata == $1.metadata && $0.title == $1.title && $0.subtitle == $1.subtitle
+                   && $0.values == $1.values && $0.hint == $1.hint
+           }) {
+            add(old.card, height: cardHeight)
+            return nil
+        }
+        let card = NativeCard()
+        if reusable { savedRows = (contentWidth, heading, items, card) }
+        add(card, height: cardHeight)
+        var clock: NSTextField?
+        for (index, item) in items.enumerated() {
+            let row: NSView
+            if let action = item.action {
+                let button = ConversationButton("", action: action)
+                button.isBordered = false
+                button.hoverCornerRadius = 10
+                button.setAccessibilityIdentifier((item.active ? "conversation-open-" : "conversation-row-") + item.id)
+                let context = item.metadata?.spoken ?? [item.subtitle]
+                let readings = zip(columns, item.values).map { $0 + " " + $1 }
+                button.setAccessibilityLabel(([item.title] + context + readings + [item.hint].compactMap { $0 }).joined(separator: ", "))
+                let arrow = DesktopLineSymbol(.chevronRight, size: 13)
+                arrow.frame.origin = NSPoint(x: contentWidth - 34, y: 21)
+                button.addSubview(arrow)
+                row = button
+            } else {
+                row = TopView(frame: .zero)
+            }
+            row.identifier = .init(item.id)
+            row.frame = NSRect(x: 6, y: 6 + CGFloat(index) * height, width: contentWidth - 12, height: height)
+            card.addSubview(row)
+            let textWidth = max(0, start - leading - 12)
+            if let metadata = item.metadata, let metadataColumns {
+                if let timer = metadataColumns.add(metadata, to: row) { clock = timer }
+            } else {
+                let caption = UI.label(item.subtitle, 11, .regular, WorkspaceStyle.subtext)
+                fitCaption(caption, width: textWidth)
+                caption.frame = NSRect(x: leading, y: 29, width: textWidth, height: 16)
+                row.addSubview(caption)
+            }
+            let title = UI.label(item.title, 13, .medium, WorkspaceStyle.text)
+            title.identifier = .init("conversation-title")
+            title.frame = NSRect(x: leading, y: 8, width: textWidth, height: 18)
+            row.addSubview(title)
+            if title.cell?.expansionFrame(withFrame: title.bounds, in: title).isEmpty == false {
+                title.toolTip = item.title
+            }
+            for (i, text) in item.values.enumerated() {
+                let color = item.active && i == 2 ? WorkspaceStyle.outputTokens : WorkspaceStyle.text
+                let value = UI.label(text, 12, .medium, text == "—" ? WorkspaceStyle.subtext : color)
+                value.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+                value.alignment = .right
+                value.frame = frames[i]
+                row.addSubview(value)
+            }
+        }
+        return clock
+    }
+
+    private func pagination(_ count: Int) {
+        let size = ConversationQuery.pageSize, offset = state.offset
+        for view in [previous, pageLabel, next] as [NSView] { view.isHidden = count <= size }
+        previous.isEnabled = offset > 0
+        next.isEnabled = offset + size < count
+        pageLabel.stringValue = "\(offset / size + 1) / \((count + size - 1) / size)"
+    }
+}

@@ -1,15 +1,16 @@
 // [INPUT]: Observable ledger, device scope, dashboard visibility and toolbar actions.
-// [OUTPUT]: Retained AppKit pages, a unified native toolbar and a resizable sidebar.
+// [OUTPUT]: Retained pages, separate Conversations and Details sidebar entries, a unified native toolbar and a resizable sidebar.
 // [POS]: Sizes pages before their first report and pauses queries and sidebar time updates while hidden.
 import AppKit
 import Observation
 
 enum DashboardSection: String, CaseIterable {
-    case overview, details, turns
+    case overview, conversations, details, turns
     var title: String { L("nav." + rawValue) }
     var icon: DesktopGlyph {
         switch self {
         case .overview: .overview
+        case .conversations: .conversation
         case .details: .records
         case .turns: .speed
         }
@@ -225,6 +226,7 @@ private final class TabButton: ActionButton {
         hoverBackground = false
         isBordered = false
         setAccessibilityLabel(section.title)
+        setAccessibilityIdentifier("sidebar-" + section.rawValue)
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -253,11 +255,11 @@ private final class TabButton: ActionButton {
             fraction: key ? 1 : 0.45, respectFlipped: true, hints: nil)
         let textColor = (active ? WorkspaceStyle.selection : WorkspaceStyle.text).withAlphaComponent(key ? 1 : 0.45)
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 13, weight: active ? .semibold : .medium),
+            .font: NSFont.systemFont(ofSize: bounds.width < 136 ? 12 : 13, weight: active ? .semibold : .medium),
             .foregroundColor: textColor,
         ]
         let size = (title as NSString).size(withAttributes: attrs)
-        (title as NSString).draw(at: CGPoint(x: 40, y: floor((bounds.height - size.height) / 2)), withAttributes: attrs)
+        (title as NSString).draw(at: CGPoint(x: bounds.width < 136 ? 36 : 40, y: floor((bounds.height - size.height) / 2)), withAttributes: attrs)
     }
 }
 
@@ -306,6 +308,13 @@ final class DashboardView: TopView, NSToolbarDelegate {
     private var retainedOverview: UsageReport?
     private var overview: OverviewView?
     private var records: RecordWorkspace?
+    private var conversationPage: ConversationsView?
+
+    func openConversation(_ id: String) {
+        store.conversations.open(id)
+        if section == .conversations { refresh() } else { show(.conversations) }
+    }
+
     private var turns: TurnsView?
     private var fallbackView: NSView?
     private var warnings: [WorkspaceWarning] = []
@@ -381,6 +390,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard let window else {
+            conversationPage?.pause()
             observing = false
             observation += 1
             remoteTask?.cancel()
@@ -389,7 +399,9 @@ final class DashboardView: TopView, NSToolbarDelegate {
             setStatusTimer(active: false)
             return
         }
-        if toolbar == nil { installToolbar(window) }
+        if toolbar == nil {
+            installToolbar(window)
+        }
         store.recordsAreActive = section == .details
         observing = true
         refresh()
@@ -453,9 +465,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
         ]
     }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarAllowedItemIdentifiers(toolbar).filter {
-            ($0.rawValue != "conversation" || section == .details) && $0.rawValue != "reconnect"
-        }
+        toolbarAllowedItemIdentifiers(toolbar)
     }
     func toolbar(
         _ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool
@@ -484,11 +494,12 @@ final class DashboardView: TopView, NSToolbarDelegate {
         }
         return item
     }
-    private func showToolbarItem(_ name: String, at index: Int, show: Bool) {
-        guard let toolbar else { return }
-        let location = toolbar.items.firstIndex { $0.itemIdentifier.rawValue == name }
-        if show, location == nil { toolbar.insertItem(withItemIdentifier: .init(name), at: min(index, toolbar.items.count)) }
-        if !show, let location { toolbar.removeItem(at: location) }
+    // A toolbar identifier is shared by retained and replacement windows.
+    // Changing visibility locally avoids inserting the same item in both.
+    private func showToolbarItem(_ name: String, show: Bool) {
+        guard let item = toolbar?.items.first(where: { $0.itemIdentifier.rawValue == name }),
+              item.isHidden == show else { return }
+        item.isHidden = !show
     }
 
     func show(_ value: DashboardSection) {
@@ -499,6 +510,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
         filters.popup?.close()
         conversation.popup?.close()
         store.recordsAreActive = section == .details
+        if old == .conversations { conversationPage?.pause() }
         if old == .turns { turns?.pause() }
         if old == .details, let report = store.report { records?.update(report: report, active: false) }
         for (item, b) in tabs { b.active = item == value }
@@ -532,11 +544,14 @@ final class DashboardView: TopView, NSToolbarDelegate {
             setStatusTimer(active: false)
             if let report = retainedOverview { overview?.update(report: report, scope: scope, isActive: false) }
             turns?.pause()
+            conversationPage?.pause()
             remoteTask?.cancel()
             remoteTask = nil
             return
         }
         let scope = self.scope
+        let threads = section == .conversations
+        let inspectingThread = threads && store.conversations.threadID != nil
         let filter = store.reportSelection
         let remote: Bool
         if case .remote = scope { remote = section == .overview } else { remote = false }
@@ -562,7 +577,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
         } else {
             remoteTask?.cancel()
             remoteTask = nil
-            if section != .turns, changed, !first || store.connected,
+            if section != .turns, !threads, changed, !first || store.connected,
                 filter != store.reportFilter || store.loading || (store.reportIsProvisional && !allowPreview)
             {
                 reportTask?.cancel()
@@ -577,7 +592,9 @@ final class DashboardView: TopView, NSToolbarDelegate {
         previous.isEnabled = store.steppedDateRange(.earlier) != nil
         next.isEnabled = store.steppedDateRange(.later) != nil
         conversation.refresh()
-        showToolbarItem("conversation", at: 2, show: section == .details)
+        showToolbarItem("filters", show: !inspectingThread)
+        showToolbarItem("conversation", show: section == .details)
+        showToolbarItem("dates", show: !inspectingThread)
         var report: UsageReport?
         if remote, case .remote(let id) = scope {
             report = store.cloud.remote(for: filter)[id]
@@ -586,15 +603,15 @@ final class DashboardView: TopView, NSToolbarDelegate {
         {
             report = store.report
         }
-        let error = allowPreview && store.reportIsProvisional && store.reportFilter == filter ? nil : store.reportLoadError
-        let waiting = section != .turns && error == nil && (report == nil || (!remote && store.loading))
+        let error = threads || (allowPreview && store.reportIsProvisional && store.reportFilter == filter) ? nil : store.reportLoadError
+        let waiting = section != .turns && !threads && error == nil && (report == nil || (!remote && store.loading))
         setProgress(waiting, first: report == nil)
         let spinning = store.scanRequested || (progressStart != nil && !firstLoad && error == nil && section != .turns)
         if spinning { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
         scan.image = spinning ? NSImage(size: .init(width: 16, height: 16)) : UI.line(.refresh)
         scan.isEnabled = !store.scanInProgress && store.connected
         scan.setAccessibilityValue(store.scanInProgress ? L("status.scanning") : spinning ? L("usage.loading_stats") : "")
-        showToolbarItem("reconnect", at: 10, show: !store.connected && store.errorAction != .reconnect && error == nil)
+        showToolbarItem("reconnect", show: !store.connected && store.errorAction != .reconnect && error == nil)
         var issues: [WorkspaceWarning] = []
         if section != .turns, report != nil, let error {
             let range = store.reportFilter.flatMap { f in
@@ -622,7 +639,12 @@ final class DashboardView: TopView, NSToolbarDelegate {
         statusTrigger.isHidden = !issues.isEmpty
         updateSidebarStatus()
         let openDate: () -> Void = { [weak self] in self?.dates.performClick(nil) }
-        if section == .turns {
+        if threads {
+            let page = conversationPage ?? ConversationsView(store: store)
+            conversationPage = page
+            displayPage(page)
+            page.activate(filter: filter)
+        } else if section == .turns {
             let page = turns ?? TurnsView(store: store, openDatePicker: openDate)
             turns = page
             displayPage(page)
@@ -765,7 +787,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
             return NSRect(x: area.midX - 8, y: area.midY - 8, width: 16, height: 16)
         }
         let insetWidth = max(0, area.width - 44)
-        if page === records {
+        if page === records || page === conversationPage {
             return NSRect(x: area.minX + 22, y: top, width: insetWidth, height: max(0, area.height - 22))
         }
         return NSRect(x: area.minX + 22, y: top + 4, width: insetWidth,

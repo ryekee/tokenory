@@ -1,4 +1,4 @@
-// [INPUT]: 接收用量存储、更新服务及系统登录项状态。
+// [INPUT]: 接收用量存储、更新服务、菜单栏图标偏好及系统登录项状态。
 // [OUTPUT]: 设置侧栏显示待处理错误，切换分区时从首张卡片的顶边距开始显示。价格目录按分区加载，区分费率刷新失败和重估预览失败。
 // [POS]: 设置窗口按就绪的滚动区域宽度布局卡片，价格目录交给 PriceCatalogView 展示。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -677,18 +677,25 @@ extension PrefSession {
     }
 
     private func generalOptions() -> NSView {
-        let width = Pref.dropdownWidth(AppLanguage.allCases.map(\.title) + AppAppearance.allCases.map(\.title))
+        let width = Pref.dropdownWidth(AppLanguage.allCases.map(\.title) + AppAppearance.allCases.map(\.title)
+                                       + MenuBarIconStyle.allCases.map(\.title))
         let current = AppAppearance(rawValue: UserDefaults.standard.string(forKey: AppAppearance.defaultsKey) ?? "") ?? .system
         let appearance = Pref.dropdown("appearance.title", current, AppAppearance.allCases, width: width, title: { $0.title }) {
             UserDefaults.standard.set($0.rawValue, forKey: AppAppearance.defaultsKey)
             $0.apply()
         }
+        let menuIcon = Pref.dropdown("menubar.icon.title", MenuBarIconStyle.current(), MenuBarIconStyle.allCases,
+                                     width: width, title: { $0.title }) { $0.save() }
+        // Reserve the preview column for Hidden as well, so the three titles line up.
+        menuIcon.icon = { $0.image ?? NSImage(size: NSSize(width: 18, height: 18)) }
+        menuIcon.setAccessibilityIdentifier("settings-menu-bar-icon")
         let language = Pref.dropdown("language.title", Localization.language, AppLanguage.allCases, width: width, title: { $0.title }) {
             UserDefaults.standard.set($0.rawValue, forKey: "appLanguage")
             NotificationCenter.default.post(name: .init("TokenoryLanguageChanged"), object: nil)
         }
         var rows: [NSView] = [
             Pref.row([Pref.text(L("appearance.title")), Pref.space(), appearance]), Pref.divider(),
+            Pref.row([Pref.text(L("menubar.icon.title")), Pref.space(), menuIcon]), Pref.divider(),
             Pref.row([Pref.text(L("language.title")), Pref.space(), language]), Pref.divider(),
             Pref.row([Pref.text(L("currency.title")), Pref.space(), Pref.note(L("currency.usd"), size: 13)]), Pref.divider(),
             Pref.toggleRow("settings.login", value: login.enabled) { [self] value in

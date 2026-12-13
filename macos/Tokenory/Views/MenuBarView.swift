@@ -1,5 +1,5 @@
-// [INPUT]: Today-only usage, weighted turn speed, collection state, Sparkle update availability and persisted HUD visibility.
-// [OUTPUT]: Liquid Glass menu bar panel and shared collection status for the menu and dashboard.
+// [INPUT]: The saved menu bar icon style, today-only usage, weighted turn speed, active conversations, collection state, Sparkle updates and HUD visibility.
+// [OUTPUT]: Compact status item, top-anchored panel, aligned conversations with clipped-title help and a proportional tool strip.
 // [POS]: Status item lifecycle and native menu content. The global store owns clock and timezone changes.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -7,43 +7,105 @@ import Combine
 import Observation
 import QuartzCore
 
+enum MenuBarIconStyle: String, CaseIterable {
+    case color, monochrome, hidden
+
+    private static let key = "menuBarIconStyle"
+    static let didChange = Notification.Name("TokenoryMenuBarIconStyleChanged")
+    var title: String { L("menubar.icon." + rawValue) }
+
+    static func current(in defaults: UserDefaults = .standard) -> Self {
+        defaults.string(forKey: key).flatMap(Self.init(rawValue:)) ?? .color
+    }
+
+    @MainActor func save(to defaults: UserDefaults = .standard) {
+        defaults.set(rawValue, forKey: Self.key)
+        NotificationCenter.default.post(name: Self.didChange, object: defaults)
+    }
+
+    @MainActor var image: NSImage? {
+        switch self {
+        case .color: NativeImage.asset("MenuBarIcon", size: 18, template: false)
+        case .monochrome: NativeImage.asset("MenuBarIconTemplate", size: 18, template: true)
+        case .hidden: nil
+        }
+    }
+}
+
 @MainActor
 final class MenuBarController: NSObject {
-    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private(set) var item: NSStatusItem?
+    private let defaults: UserDefaults
     private let store: UsageStore
     private var panel: MenuBarPanel?
+    private var opening: Task<Void, Never>?
     private var menu: MenuBarView?
     private var outsideClick: Any?
     private var localEvent: Any?
 
-    init(store: UsageStore) {
+    init(store: UsageStore, defaults: UserDefaults = .standard) {
         self.store = store
+        self.defaults = defaults
         super.init()
-        if let button = item.button {
-            button.image = NativeImage.asset("MenuBarIcon", size: 18, template: false)
-            button.setAccessibilityLabel("Tokenory")
-            button.target = self
-            button.action = #selector(toggle)
-            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
-        }
+        applyIconStyle()
+        NotificationCenter.default.addObserver(self, selector: #selector(applyIconStyle),
+                                               name: MenuBarIconStyle.didChange, object: defaults)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(close),
                                                             name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(close),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
 
+    @objc private func applyIconStyle() {
+        guard let image = MenuBarIconStyle.current(in: defaults).image else {
+            close()
+            if let item { NSStatusBar.system.removeStatusItem(item) }
+            item = nil
+            return
+        }
+        // Only tighten the layout bounds. A 14 pt button would clip the 18 pt artwork.
+        image.alignmentRect = NSRect(origin: .zero, size: image.size).insetBy(dx: 2, dy: 0)
+        if item == nil { item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength) }
+        guard let button = item?.button else { return }
+        button.imagePosition = .imageOnly
+        button.image = image
+        button.setAccessibilityLabel("Tokenory")
+        button.target = self
+        button.action = #selector(toggle)
+        button.sendAction(on: [.leftMouseDown, .rightMouseDown])
+    }
+
     @objc private func toggle() {
-        if panel != nil { close() } else { show() }
+        if panel != nil || opening != nil { close() } else { show() }
     }
 
     func show() {
-        guard panel == nil, let button = item.button, let anchor = button.window,
-              let screen = anchor.screen ?? NSScreen.main else { return }
+        guard item != nil, panel == nil, opening == nil else { return }
+        // Wait briefly for the initial row count. Late changes resize the open panel.
+        item?.button?.highlight(true)
+        opening = Task { [weak self, store] in
+            guard !Task.isCancelled else { return }
+            await store.conversations.prepareMenu()
+            guard !Task.isCancelled else { return }
+            self?.presentMenu()
+        }
+        Task { [weak self, opening] in
+            try? await Task.sleep(for: .milliseconds(60))
+            guard opening?.isCancelled == false else { return }
+            self?.presentMenu()
+        }
+    }
+
+    private func presentMenu() {
+        opening?.cancel()
+        opening = nil
+        guard panel == nil, let button = item?.button, let anchor = button.window,
+              let screen = anchor.screen ?? NSScreen.main else { close(); return }
         let content = MenuBarView(store: store)
         content.dismiss = { [weak self] in self?.close() }
-        content.beginPresentation()
-        let size = content.fittingSize
         let itemRect = anchor.convertToScreen(button.convert(button.bounds, to: nil))
+        content.beginPresentation(maximumHeight: floor(itemRect.minY - screen.visibleFrame.minY - 11))
+        let size = content.fittingSize
         let x = min(max(screen.frame.minX + 6, itemRect.midX - size.width / 2), screen.frame.maxX - size.width - 6)
         let origin = NSPoint(x: round(x), y: itemRect.minY - size.height - 5)
         let panel = MenuBarPanel(contentRect: NSRect(origin: origin, size: size),
@@ -77,7 +139,7 @@ final class MenuBarController: NSObject {
                     return nil
                 }
                 if command, self.menu?.performKeyEquivalent(with: event) == true { return nil }
-            } else if event.window !== self.panel, event.window !== self.item.button?.window,
+            } else if event.window !== self.panel, event.window !== self.item?.button?.window,
                       event.window !== self.menu?.warningWindow {
                 self.close()
             }
@@ -87,11 +149,15 @@ final class MenuBarController: NSObject {
 
     func containsScreenPoint(_ point: NSPoint) -> Bool {
         panel?.frame.contains(point) == true
-            || item.button?.window?.frame.contains(point) == true
+            || item?.button?.window?.frame.contains(point) == true
             || menu?.warningWindow?.frame.contains(point) == true
     }
 
     @objc func close() {
+        opening?.cancel()
+        opening = nil
+        item?.button?.highlight(false)
+        store.conversations.setMenuVisible(false)
         guard let panel else { return }
         if let outsideClick { NSEvent.removeMonitor(outsideClick) }
         if let localEvent { NSEvent.removeMonitor(localEvent) }
@@ -102,7 +168,7 @@ final class MenuBarController: NSObject {
         panel.contentView = nil
         self.panel = nil
         menu = nil
-        item.button?.highlight(false)
+        item?.button?.highlight(false)
     }
 }
 
@@ -210,7 +276,11 @@ final class MenuBarSurface: NSView {
             stage.addSubview(overlay)
             stage.addSubview(content)
             stage.translatesAutoresizingMaskIntoConstraints = false
-            glass.contentView = stage.sized(bounds.width, bounds.height)
+            glass.contentView = stage
+            NSLayoutConstraint.activate([
+                stage.widthAnchor.constraint(equalTo: glass.widthAnchor),
+                stage.heightAnchor.constraint(equalTo: glass.heightAnchor),
+            ])
             glass.pin(to: self)
         } else {
             let backdrop: NSView
@@ -352,91 +422,58 @@ private final class MenuHairline: NSView {
     }
 }
 
-/// Spacious tool breakdown row with a frosted glass hover frame.
-private final class MenuToolRow: TopView {
-    private let frost = NSVisualEffectView()
-    private let highlight = NSView()
-    private let valueLabel: NSTextField
-    private var area: NSTrackingArea?
+/// The title and usage share a leading edge. The speed and tool totals share a trailing edge.
+private final class MenuConversationRow: ActionButton {
+    let conversationID: String
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+    override var isFlipped: Bool { true }
 
-    init(frame: NSRect, clientKey: String, tokens: Int64) {
-        let value = UI.label(compactTokens(tokens), 13, .regular, MenuGlassTokens.secondaryInk)
-        self.valueLabel = value
-        super.init(frame: frame)
-        wantsLayer = true
+    init(conversation: ConversationSummary, width: CGFloat, action: @escaping () -> Void) {
+        conversationID = conversation.id
+        super.init("", action: action)
+        frame = NSRect(x: 0, y: 0, width: width, height: 58)
+        isBordered = false
+        hoverCornerRadius = 8
+        setAccessibilityIdentifier("menu-active-conversation-\(conversation.id)")
+        let count = conversation.records == 0 ? "—" : compactTokens(conversation.tokens)
+        let speed = conversation.speedText
+        let values = [count + " toks", conversation.costText, speed]
+        setAccessibilityLabel([conversation.name, L("usage.tokens") + " " + count,
+                               L("menubar.cost") + " " + conversation.costText,
+                               L("menubar.speed") + " " + speed].joined(separator: ", "))
 
-        frost.frame = bounds
-        frost.autoresizingMask = [.width, .height]
-        frost.material = .hudWindow
-        frost.state = .active
-        frost.blendingMode = .withinWindow
-        frost.wantsLayer = true
-        frost.layer?.cornerCurve = .continuous
-        frost.layer?.cornerRadius = 8
-        frost.layer?.masksToBounds = true
-        frost.alphaValue = 0
-        frost.setAccessibilityElement(false)
-        addSubview(frost)
-
-        highlight.frame = bounds
-        highlight.autoresizingMask = [.width, .height]
-        highlight.wantsLayer = true
-        highlight.layer?.cornerCurve = .continuous
-        highlight.layer?.cornerRadius = 8
-        highlight.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.09).cgColor
-        highlight.layer?.borderWidth = 0.5
-        highlight.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
-        highlight.alphaValue = 0
-        highlight.setAccessibilityElement(false)
-        addSubview(highlight)
-
-        let icon = BrandIcon(name: clientKey, kind: .tool)
+        let icon = BrandIcon(name: conversation.client, kind: .tool)
         if icon.image?.isTemplate == true { icon.contentTintColor = MenuGlassTokens.primaryInk }
-        icon.frame.origin = NSPoint(x: 10, y: floor((bounds.height - icon.frame.height) / 2))
+        icon.frame.origin = NSPoint(x: 10, y: 11)
+        icon.setAccessibilityElement(false)
         addSubview(icon)
 
-        let label = UI.label(clientName(clientKey), 13, .medium, MenuGlassTokens.primaryInk)
-        label.lineBreakMode = .byTruncatingTail
+        let title = UI.label(conversation.name, 13, .medium, MenuGlassTokens.primaryInk)
+        title.lineBreakMode = .byTruncatingTail
+        title.frame = NSRect(x: 34, y: 9, width: width - 44, height: 18)
+        if title.cell?.expansionFrame(withFrame: title.bounds, in: title).isEmpty == false {
+            title.toolTip = conversation.name
+        }
+        title.setAccessibilityElement(false)
+        addSubview(title)
 
-        value.font = DisplayNumberFont.native(size: 13)
-        value.alignment = .right
-        let valueWidth = min(180, ceil(value.intrinsicContentSize.width) + 4)
-        let textY = floor((bounds.height - 18) / 2)
-        label.frame = NSRect(x: 34, y: textY, width: max(40, bounds.width - 52 - valueWidth), height: 18)
-        value.frame = NSRect(x: bounds.width - 10 - valueWidth, y: textY, width: valueWidth, height: 18)
-        addSubview(label)
-        addSubview(value)
+        let ink = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            ? MenuGlassTokens.secondaryInk : NSColor(rgb: 0xA1A1A6)
+        let column = floor(title.frame.width / 3)
+        let alignments: [NSTextAlignment] = [.left, .center, .right]
+        for (index, value) in values.enumerated() {
+            let label = UI.label(value, 11, .regular, ink)
+            label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            label.alignment = alignments[index]
+            label.identifier = .init("menu-metric-\(index)")
+            let x = title.frame.minX + CGFloat(index) * column
+            label.frame = NSRect(x: x, y: 30, width: index == 2 ? title.frame.maxX - x : column, height: 17)
+            label.setAccessibilityElement(false)
+            addSubview(label)
+        }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        guard area == nil else { return }
-        let tracking = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited], owner: self)
-        addTrackingArea(tracking)
-        area = tracking
-    }
-
-    override func mouseEntered(with event: NSEvent) { setHovered(true) }
-    override func mouseExited(with event: NSEvent) { setHovered(false) }
-
-    private func setHovered(_ hovered: Bool) {
-        let alpha: CGFloat = hovered ? 1 : 0
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if reduceMotion {
-            frost.alphaValue = alpha
-            highlight.alphaValue = alpha
-        } else {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.14
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                frost.animator().alphaValue = alpha
-                highlight.animator().alphaValue = alpha
-            }
-        }
-        valueLabel.textColor = hovered ? MenuGlassTokens.primaryInk : MenuGlassTokens.secondaryInk
-    }
 }
 
 /// Single-layer dark inset container (No Glass-on-Glass, Liquid-Glass-Design-Spec §1 & components.md §4).
@@ -668,12 +705,17 @@ final class MenuBarView: TopView {
     private let quit = MenuAction(glyph: .power, size: 16, style: .destructiveIcon)
     private var observationID = 0
     private var displayedReadings: DisplayedReadings?
+    private var displayedConversations: [ConversationSummary] = []
+    private let tools = MenuToolStrip(width: MenuBarView.contentWidth)
+    private let toolViewport = NSScrollView()
+    private var maximumHeight: CGFloat = .greatestFiniteMagnitude
     private var presenting = false
     private var refreshTask: Task<Void, Never>?
     private var relativeTimeTask: Task<Void, Never>?
     private var updateSubscriptions: Set<AnyCancellable> = []
     private var retrying = false
     var dismiss: () -> Void = {}
+    var openThread: (String) -> Void = { openConversation($0) }
     var showingWarning: Bool { warning.popup?.isShown == true }
     var warningWindow: NSWindow? { warning.popup?.contentViewController?.view.window }
     override var fittingSize: NSSize { frame.size }
@@ -683,7 +725,7 @@ final class MenuBarView: TopView {
         self.store = store
         self.hud = hud
         self.updater = updater
-        super.init(frame: NSRect(origin: .zero, size: Self.size(for: store.today)))
+        super.init(frame: NSRect(origin: .zero, size: Self.size(for: store.today, activeCount: store.conversations.live.count)))
         appearance = NSAppearance(named: .darkAqua)
         wantsLayer = true
         for view in [statusButton, warning, viewport, stats, hudButton, updateButton, settings, quit] as [NSView] {
@@ -695,6 +737,13 @@ final class MenuBarView: TopView {
         viewport.autohidesScrollers = true
         viewport.scrollerStyle = .overlay
         viewport.documentView = readings
+        toolViewport.drawsBackground = false
+        toolViewport.automaticallyAdjustsContentInsets = false
+        toolViewport.hasHorizontalScroller = true
+        toolViewport.autohidesScrollers = true
+        toolViewport.scrollerStyle = .overlay
+        toolViewport.usesPredominantAxisScrolling = true
+        toolViewport.documentView = tools
 
         warning.contentTintColor = MenuGlassTokens.amber
         statusButton.invoke = { [store] in
@@ -725,19 +774,18 @@ final class MenuBarView: TopView {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    // The initial report determines the viewport. Subsequent reports may scroll, but
-    // cannot move bottom actions while the menu is open.
-    private static func size(for report: LiveUsage?) -> NSSize {
-        let rows = min(6, report?.clients.count ?? 3)
+    private static func size(for report: LiveUsage?, activeCount: Int) -> NSSize {
         let notes = ((report?.summary.partialDays ?? 0) > 0 ? 1 : 0) + ((report?.summary.unpricedTokens ?? 0) > 0 ? 1 : 0)
-        let list = rows == 0 ? 0 : Int(sectionGap) + 8 + 44 * rows
-        return NSSize(width: panelWidth, height: topInset + 48 + CGFloat(list + 24 * notes) + footerHeight)
+        let strip = report?.clients.isEmpty == true ? 0 : sectionGap + MenuToolStrip.height
+        let live = activeCount == 0 ? 0 : sectionGap + 21 + 8 + 62 * CGFloat(activeCount)
+        return NSSize(width: panelWidth, height: topInset + 48 + CGFloat(notes * 24) + live + strip + footerHeight)
     }
 
-    func beginPresentation() {
+    func beginPresentation(maximumHeight: CGFloat = .greatestFiniteMagnitude) {
+        self.maximumHeight = max(210, maximumHeight)
         presenting = true
-        setFrameSize(Self.size(for: store.today))
-        invalidateIntrinsicContentSize()
+        store.conversations.setMenuVisible(true)
+        fitContent()
         viewport.contentView.scroll(to: .zero)
         refresh()
         refreshTask?.cancel()
@@ -754,6 +802,7 @@ final class MenuBarView: TopView {
 
     func endPresentation() {
         presenting = false
+        store.conversations.setMenuVisible(false)
         observationID += 1
         refreshTask?.cancel()
         refreshTask = nil
@@ -799,13 +848,31 @@ final class MenuBarView: TopView {
         warning.frame = NSRect(x: statusButton.frame.minX - 24, y: 10, width: 22, height: 22)
     }
 
+    private func fitContent() {
+        let size = Self.size(for: store.today, activeCount: store.conversations.live.count)
+        let height = min(maximumHeight, size.height)
+        guard height != bounds.height else { return }
+        if let panel = window, panel.contentView is MenuBarSurface {
+            var frame = panel.frame
+            frame.origin.y = frame.maxY - height
+            frame.size.height = height
+            panel.setFrame(frame, display: false)
+            panel.contentView?.layoutSubtreeIfNeeded()
+        }
+        if bounds.height != height { setFrameSize(NSSize(width: size.width, height: height)) }
+        invalidateIntrinsicContentSize()
+    }
+
     private func render() {
+        // Numeric refreshes keep the footer still. Changes to the number of live
+        // conversations change the document itself and need a new viewport.
+        if store.today != nil || displayedConversations.count != store.conversations.live.count { fitContent() }
         let footerY = bounds.height - Self.footerHeight
 
         renderStatusStrip()
 
         viewport.frame = NSRect(x: Self.horizontalInset, y: Self.topInset,
-                                width: Self.contentWidth, height: max(52, footerY - Self.topInset))
+                                width: Self.contentWidth, height: max(0, footerY - Self.topInset))
         updateReadings()
 
         // Single-row compact bottom action bar: Open Tokenory + HUD + Check Updates + Settings + Quit
@@ -875,9 +942,13 @@ final class MenuBarView: TopView {
 
     private func updateReadings() {
         let current = store.today.map { DisplayedReadings($0, store.todayTurns) }
-        if current != nil, current == displayedReadings { return }
+        let conversations = store.conversations.live
+        if current != nil, current == displayedReadings, conversations == displayedConversations { return }
         displayedReadings = current
+        displayedConversations = conversations
         let offset = viewport.contentView.bounds.origin.y
+        let focusedConversation = (window?.firstResponder as? MenuConversationRow)?.conversationID
+        var replacementFocus: MenuConversationRow?
         readings.subviews = []
         var y: CGFloat = 0
 
@@ -886,32 +957,42 @@ final class MenuBarView: TopView {
         readings.addSubview(summary)
         y = summary.frame.height
 
+        if !conversations.isEmpty {
+            y += Self.sectionGap
+            let heading = UI.label(L("conversation.active"), 11, .medium, MenuGlassTokens.secondaryInk)
+            heading.frame = NSRect(x: 0, y: y, width: Self.contentWidth, height: 16)
+            readings.addSubview(heading)
+            y += 21
+            let inset: CGFloat = 6
+            let rowHeight: CGFloat = 58
+            let rowGap: CGFloat = 4
+            let count = CGFloat(conversations.count)
+            let cardHeight = inset * 2 + rowHeight * count + rowGap * max(0, count - 1)
+            let card = MenuInsetCard(frame: NSRect(x: 0, y: y, width: Self.contentWidth, height: cardHeight))
+            var rowY = inset
+            for conversation in conversations {
+                let id = conversation.id
+                let row = MenuConversationRow(conversation: conversation, width: Self.contentWidth - inset * 2) { [weak self] in
+                    guard let self else { return }
+                    self.dismiss()
+                    self.openThread(id)
+                }
+                row.frame.origin = NSPoint(x: inset, y: rowY)
+                card.addSubview(row)
+                if focusedConversation == id { replacementFocus = row }
+                rowY += rowHeight + rowGap
+            }
+            readings.addSubview(card)
+            y += cardHeight
+        }
+
         if let report = store.today {
+            tools.update(report.clients)
             if !report.clients.isEmpty {
                 y += Self.sectionGap
-                let inset: CGFloat = 6
-                let rowHeight: CGFloat = 40
-                let rowGap: CGFloat = 4
-                let count = CGFloat(report.clients.count)
-                let cardHeight = inset * 2 + rowHeight * count + rowGap * max(0, count - 1)
-                let card = MenuInsetCard(frame: NSRect(x: 0, y: y, width: Self.contentWidth, height: cardHeight))
-                var rowY = inset
-                for (index, group) in report.clients.enumerated() {
-                    if index > 0 {
-                        let hairline = MenuHairline()
-                        hairline.frame = NSRect(x: 16, y: rowY - rowGap / 2 - 0.25, width: Self.contentWidth - 32, height: 0.5)
-                        card.addSubview(hairline)
-                    }
-                    let row = MenuToolRow(
-                        frame: NSRect(x: inset, y: rowY, width: Self.contentWidth - inset * 2, height: rowHeight),
-                        clientKey: group.key,
-                        tokens: group.summary.tokens
-                    )
-                    card.addSubview(row)
-                    rowY += rowHeight + rowGap
-                }
-                readings.addSubview(card)
-                y += cardHeight
+                toolViewport.frame = NSRect(x: 0, y: y, width: Self.contentWidth, height: MenuToolStrip.height)
+                readings.addSubview(toolViewport)
+                y += tools.frame.height
             }
         } else if let issue {
             y += 18
@@ -921,7 +1002,7 @@ final class MenuBarView: TopView {
             y += box.frame.height
         } else {
             y += 18
-            let card = MenuInsetCard(frame: NSRect(x: 0, y: y, width: Self.contentWidth, height: 52))
+            let card = MenuInsetCard(frame: NSRect(x: 0, y: y, width: Self.contentWidth, height: MenuToolStrip.height))
             let loading = UI.spinner()
             loading.frame = NSRect(x: 16, y: 18, width: 16, height: 16)
             loading.startAnimation(nil)
@@ -936,6 +1017,7 @@ final class MenuBarView: TopView {
         readings.setFrameSize(NSSize(width: Self.contentWidth, height: max(viewport.bounds.height, y)))
         viewport.contentView.scroll(to: NSPoint(x: 0, y: max(0, min(offset, y - viewport.bounds.height))))
         viewport.reflectScrolledClipView(viewport.contentView)
+        if let replacementFocus { window?.makeFirstResponder(replacementFocus) }
     }
 
     private struct Issue {

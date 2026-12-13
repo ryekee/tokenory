@@ -7,7 +7,7 @@ launch_latest.swift: 正常退出 Tokenory 和本项目的 QA 应用，安装已
 generate_brand_icons.py: 从 `assets/brand/glyphs.json`、vendor 品牌素材和供应商图标生成原生资源，展开 CoreSVG 无法区分的紧凑弧线标志。
 generate_line_icons.mjs: 把 assets/line 中选用的轮廓 SVG 生成桌面模板图像资源。
 generate_duotone_icons.mjs: 从 assets/duotone/icons.json 生成适配明暗主题的 macOS 双色功能图标。
-generate_icons.py: 从品牌源图生成应用和菜单栏图标。强调色由原生资源目录独立维护。
+generate_icons.py: 从品牌源图生成应用图标，并复用 menu-icon.svg 的轮廓和滚轮数字生成菜单栏原色与镂空模板图标。强调色由原生资源目录独立维护。
 package_release.sh: 校验双语更新说明，核对 Developer ID 与 Production CloudKit 签名，公证并生成签名更新包。通过 TOKENORY_RELEASE_BUILD_SUFFIX=1 为同版本新构建生成独立目录和文件名。
 sign_cloudkit_app.sh: 本地试用及发布共用，从内到外签名并严格验证签名和 CloudKit 权限。
 cloudkit_release_profile.py: 匹配 Hiko 的签名证书、正式 App ID 与 iCloud 容器，提取 XML 并核对签名权限。可用 TOKENORY_DEVELOPER_ID_PROFILE 指定描述文件；本地启动也可从保留的试用包及发布包匹配。

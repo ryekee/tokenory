@@ -747,7 +747,7 @@ final class HUDTests: XCTestCase {
         }
     }
 
-    func testMenuScrollKeepsHUDActionAndUnchangedReadingsInPlace() throws {
+    func testMenuToolStripKeepsHUDActionAndUnchangedReadingsInPlace() throws {
         let name = "Tokenory-menu-HUD-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
@@ -764,14 +764,17 @@ final class HUDTests: XCTestCase {
         let document = try XCTUnwrap(scroll.documentView)
         store.today = LiveUsage(revision: 1, summary: summary, clients: (0..<20).map { .init(key: "tool-\($0)", summary: summary) })
         menu.refresh()
-        XCTAssertGreaterThan(document.frame.height, scroll.bounds.height)
-        scroll.contentView.scroll(to: .init(x: 0, y: 100))
+        XCTAssertEqual(document.frame.height, scroll.bounds.height, accuracy: 0.5)
+        let strip = try XCTUnwrap(document.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? MenuToolStrip }.first)
+        XCTAssertEqual(strip.subviews.count, 20)
+        try XCTUnwrap(strip.subviews.last as? NSButton).performClick(nil)
         let original = try XCTUnwrap(document.subviews.first)
         button.invoke()
         menu.refresh()
         XCTAssertTrue(preferences.enabled)
         XCTAssertTrue(original === document.subviews.first)
-        XCTAssertEqual(scroll.contentView.bounds.minY, 100, accuracy: 1)
+        XCTAssertEqual(strip.selection, "tool-19")
+        XCTAssertEqual(scroll.contentView.bounds.minY, 0, accuracy: 1)
         XCTAssertEqual(button.frame, frame)
     }
 

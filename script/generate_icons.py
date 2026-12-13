@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Generate the macOS app and menu bar assets from their brand originals."""
+"""Generate the macOS app icon, color status icon and knockout template from brand originals."""
 import json
 import pathlib
 import shutil
 import subprocess
+import xml.etree.ElementTree as ET
 root = pathlib.Path(__file__).resolve().parent.parent
 assets = root / 'macos/Tokenory/Resources/Assets.xcassets'
 assets.mkdir(parents=True, exist_ok=True)
@@ -31,10 +32,23 @@ for size in (16, 32, 128, 256, 512):
         images.append({'filename': filename, 'idiom': 'mac', 'scale': f'{scale}x', 'size': f'{size}x{size}'})
 manifest(app_icon, {'images': images})
 
-menu_icon = assets / 'MenuBarIcon.imageset'
-menu_icon.mkdir(exist_ok=True)
-shutil.copyfile(brand / 'menu-icon.svg', menu_icon / 'icon.svg')
-manifest(menu_icon, {
-    'images': [{'filename': 'icon.svg', 'idiom': 'mac'}],
-    'properties': {'preserves-vector-representation': True, 'template-rendering-intent': 'original'},
-})
+# Both status icons share the same case and drum shapes. For the system
+# template, cut the counter digits out of the case to leave transparent ink.
+source = brand / 'menu-icon.svg'
+paths = ET.parse(source).getroot().findall('{http://www.w3.org/2000/svg}path')
+case, _, _, tens, units, next_digit = paths
+cutouts = ' '.join(path.attrib['d'] for path in (case, tens, units, next_digit))
+for name, intent in [('MenuBarIcon', 'original'), ('MenuBarIconTemplate', 'template')]:
+    folder = assets / (name + '.imageset')
+    folder.mkdir(exist_ok=True)
+    if intent == 'original':
+        shutil.copyfile(source, folder / 'icon.svg')
+    else:
+        (folder / 'icon.svg').write_text(
+            '<svg width="18" height="18" viewBox="0 0 18 18" xmlns="http://www.w3.org/2000/svg">\n'
+            f'  <path fill="#000" fill-rule="evenodd" d="{cutouts}"/>\n</svg>\n'
+        )
+    manifest(folder, {
+        'images': [{'filename': 'icon.svg', 'idiom': 'mac'}],
+        'properties': {'preserves-vector-representation': True, 'template-rendering-intent': intent},
+    })

@@ -1,5 +1,5 @@
 // [INPUT]: 接收引擎报告、目录和设置协议。
-// [OUTPUT]: 当日实时刷新只读取用量和工具分组。复用后台设备快照投影，按设备读取洞察、活动日历与历史趋势，区分所选维度的全年读取、空态与重试；后台整理回合与价格目录，按设置分区取数。
+// [OUTPUT]: 对话动态按可见区域读取。当日实时刷新只读取用量和工具分组。复用后台设备快照投影，按设备读取洞察、活动日历与历史趋势，区分所选维度的全年读取、空态与重试；后台整理回合与价格目录，按设置分区取数。
 // [POS]: 原生界面与 worker 的状态边界。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -38,6 +38,7 @@ final class UsageStore {
 
     static let shared = UsageStore()
     let engine: EngineClient
+    let conversations: ConversationStore
     let cloud: DeviceSyncStore
     var combinedOverview: UsageReport? { cloud.overview(for: reportFilter) }
     var cloudLocalOverview: UsageReport? { cloud.local(for: reportFilter) }
@@ -226,6 +227,9 @@ final class UsageStore {
         let directory = directory ?? ProcessInfo.processInfo.environment["TOKENORY_DATA_DIR"].map { URL(fileURLWithPath: $0) } ?? primaryLedger
         dataDirectory = directory
         self.engine = engine ?? EngineClient(helper: Bundle.main.bundleURL.appending(path: "Contents/Helpers/tokenory"), directory: directory)
+        self.conversations = ConversationStore { [engine = self.engine] query in
+            try await engine.request("conversationReport", payload: .encode(query), as: ConversationReport.self)
+        }
         self.cloud = cloud ?? DeviceSyncStore(engine: self.engine, usesDefaultLedger: directory.standardizedFileURL.path == primaryLedger.standardizedFileURL.path)
         self.cloud.localProjectionChanged = { [weak self] in self?.alignReportWithLocalProjection() }
         updateDateRange()
@@ -648,6 +652,7 @@ final class UsageStore {
         await refreshVisibleAgentTurns()
     }
     private func invalidateLedgerReports() {
+        conversations.reset()
         prefetchTask?.cancel()
         prefetchTask = nil
         reportCache.removeAll(keepingCapacity: true)
@@ -827,9 +832,12 @@ final class UsageStore {
         switch event.event {
         case "ready":
             connected = true
+            conversations.changed()
             if errorAction == .reconnect { dismissError() }
         case "scanStarted": scanning = true
+        case "conversationChanged": conversations.changed(revision: event.revision)
         case "scanFinished":
+            conversations.changed(revision: event.payload?["revision"].int)
             let userRequested = scanRequested
             scanning = false
             let previous = failure
@@ -856,7 +864,10 @@ final class UsageStore {
             }
             await refreshVisibleAgentTurns()
         case "todayUsageChanged": cloud.markDirty(); await refreshToday()
-        case "usageChanged": cloud.refresh(localChanged: true); await refresh()
+        case "usageChanged":
+            conversations.ledgerChanged(revision: event.revision)
+            cloud.refresh(localChanged: true)
+            await refresh()
         case "pricesUpdated":
             if priceCatalog != nil || readingPrices { await loadManagement(.prices, notifyOnFailure: false) }
         case "scanFailed":
@@ -865,6 +876,7 @@ final class UsageStore {
             scanning = false
             if let message = event.message { recordFailure(message, recovery: .scan, action: action) }
         case "stopped":
+            conversations.reset()
             connected = false
             scanRequested = false
             scanning = false

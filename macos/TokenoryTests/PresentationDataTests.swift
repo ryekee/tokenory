@@ -1,5 +1,5 @@
 // [INPUT]: AppKit windows, fixture reports, collection states and native assets.
-// [OUTPUT]: Verify labels, disclosure alignment, layout, theme colors and interaction state across the desktop UI.
+// [OUTPUT]: Verify status item sizing and style changes, labels, disclosure alignment, layout, theme colors and interaction state across the desktop UI.
 // [POS]: Native presentation and window lifecycle regressions.
 import AppKit
 import CoreText
@@ -74,6 +74,166 @@ final class PresentationDataTests: XCTestCase {
         }
     }
 
+    @MainActor func testMenuBarIconStyleAndFootprint() async throws {
+        let suite = "Tokenory.menu-style." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let controller = MenuBarController(store: store, defaults: defaults)
+        let original = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        defer {
+            NSStatusBar.system.removeStatusItem(original)
+            MenuBarIconStyle.hidden.save(to: defaults)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        XCTAssertEqual(MenuBarIconStyle.current(in: defaults), .color)
+        let item = try XCTUnwrap(controller.item)
+        let button = try XCTUnwrap(item.button)
+        let image = try XCTUnwrap(button.image)
+        original.button?.image = MenuBarIconStyle.color.image
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertFalse(image.isTemplate)
+        XCTAssertTrue(image.isValid)
+        XCTAssertEqual(image.size, NSSize(width: 18, height: 18))
+        XCTAssertEqual(item.length, NSStatusItem.variableLength)
+        let width = try XCTUnwrap(button.window?.frame.width)
+        let square = try XCTUnwrap(original.button?.window?.frame.width)
+        XCTAssertLessThanOrEqual(width, square)
+        XCTAssertEqual(image.alignmentRect, NSRect(x: 2, y: 0, width: 14, height: 18))
+        XCTAssertEqual(button.cell?.imageRect(forBounds: button.bounds).size, image.alignmentRect.size)
+        XCTAssertGreaterThanOrEqual(button.bounds.width, image.size.width)
+        let reference = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        reference.button?.image = MenuBarIconStyle.color.image
+        defer { NSStatusBar.system.removeStatusItem(reference) }
+        try await Task.sleep(for: .milliseconds(140))
+        let fullWidth = try XCTUnwrap(reference.button?.window?.frame.width)
+        XCTAssertEqual(fullWidth - width, 4, accuracy: 0.5)
+        print("Status item widths, square, default and compact", square, fullWidth, width)
+        MenuBarIconStyle.monochrome.save(to: defaults)
+        try await Task.sleep(for: .milliseconds(140))
+        XCTAssertTrue(controller.item === item)
+        let template = try XCTUnwrap(button.image)
+        XCTAssertTrue(template.isTemplate)
+        XCTAssertTrue(template.isValid)
+        XCTAssertEqual(template.size, image.size)
+        XCTAssertEqual(button.window?.frame.width, width)
+        XCTAssertEqual(MenuBarIconStyle.current(in: try XCTUnwrap(UserDefaults(suiteName: suite))), .monochrome)
+        controller.show()
+        MenuBarIconStyle.hidden.save(to: defaults)
+        XCTAssertNil(controller.item)
+        let restored = MenuBarController(store: store, defaults: defaults)
+        XCTAssertNil(restored.item)
+        MenuBarIconStyle.color.save(to: defaults)
+        XCTAssertEqual(controller.item?.button?.image?.isTemplate, false)
+        XCTAssertEqual(restored.item?.button?.image?.isTemplate, false)
+        MenuBarIconStyle.hidden.save(to: defaults)
+    }
+
+    @MainActor func testMenuBarIconPickerInGeneralSettings() async throws {
+        let previous = UserDefaults.standard.object(forKey: "appLanguage")
+        defer { UserDefaults.standard.set(previous, forKey: "appLanguage") }
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap { descendants($0) } }
+        func capture(_ view: NSView, _ name: String) throws {
+            view.layoutSubtreeIfNeeded()
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let shot = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
+            shot.name = name + ".png"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        for (language, appearance) in [("zh-Hans", NSAppearance.Name.darkAqua), ("en", .aqua)] {
+            UserDefaults.standard.set(language, forKey: "appLanguage")
+            let settings = SettingsView(store: store)
+            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 780, height: 560),
+                                  styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.appearance = NSAppearance(named: appearance)
+            window.contentViewController = settings
+            window.orderBack(nil)
+            try await Task.sleep(for: .milliseconds(180))
+            try capture(settings.view, "general-" + language)
+            let menu = try XCTUnwrap(descendants(settings.view).compactMap { $0 as? WorkspaceDropdown<MenuBarIconStyle> }.first)
+            XCTAssertEqual(menu.selection, MenuBarIconStyle.current())
+            XCTAssertEqual(menu.accessibilityLabel(), L("menubar.icon.title"))
+            menu.performClick(nil)
+            try await Task.sleep(for: .milliseconds(240))
+            let picker = try XCTUnwrap(menu.popup?.contentViewController?.view)
+            let choices = descendants(picker).compactMap { $0 as? ChoiceRow }
+            XCTAssertEqual(choices.map(\.title), MenuBarIconStyle.allCases.map(\.title))
+            XCTAssertEqual(choices.prefix(2).compactMap { $0.image?.isTemplate }, [false, true])
+            XCTAssertTrue(choices.allSatisfy { $0.image?.size.width == 18 })
+            try capture(picker, "styles-" + language)
+            menu.popup?.close()
+        }
+    }
+
+    @MainActor func testToolStripAllocatesAllToolsAndExpandsInPlace() throws {
+        let strip = MenuToolStrip(width: 360)
+        let window = NSWindow(contentRect: strip.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let scroller = NSScrollView(frame: strip.bounds)
+        scroller.documentView = strip
+        window.contentView = scroller
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.orderBack(nil)
+        let names = ["codex", "claude", "antigravity", "gemini", "copilot", "devin-cli"]
+        func update(_ amounts: [Int64]) throws {
+            let rows = amounts.enumerated().map { i, n in
+                let usage = UsageSummary(tokens: n, tokenBreakdown: .init(input: n, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),
+                                         knownEstimatedCostUsd: nil, unpricedTokens: 0, costStatus: "complete",
+                                         recordCount: 1, activeDays: 1, partialDays: nil, requests: 1)
+                return UsageGroup(key: i < names.count ? names[i] : "tool-\(i)", summary: usage)
+            }
+            strip.update(rows)
+            strip.layoutSubtreeIfNeeded()
+            XCTAssertEqual(strip.subviews.count, amounts.count)
+            var edge: CGFloat = 0
+            for (index, button) in strip.subviews.enumerated() {
+                XCTAssertEqual(button.frame.minX, edge + (index == 0 ? 0 : MenuToolStrip.gap))
+                XCTAssertGreaterThanOrEqual(button.frame.width, 40)
+                edge = button.frame.maxX
+                let icon = try XCTUnwrap(button.subviews.compactMap { $0 as? BrandIcon }.first)
+                let count = try XCTUnwrap(button.subviews.compactMap { $0 as? NSTextField }.first { $0.alignment == .center })
+                XCTAssertFalse(icon.isHidden || count.isHidden)
+                XCTAssertLessThan(icon.frame.maxY, count.frame.minY)
+                XCTAssertEqual(count.font?.pointSize, 11)
+                if strip.selection == nil { XCTAssertEqual(icon.frame.midX, count.frame.midX, accuracy: 0.5) }
+                for field in button.subviews.compactMap({ $0 as? NSTextField }) where !field.isHidden {
+                    XCTAssertLessThanOrEqual(field.intrinsicContentSize.width, field.frame.width + 0.5)
+                    XCTAssertTrue(button.bounds.contains(field.frame))
+                }
+            }
+            if !amounts.isEmpty { XCTAssertEqual(edge, strip.bounds.width) }
+        }
+        try update([300, 100])
+        XCTAssertEqual(strip.subviews.map { $0.frame.width }, [266, 88])
+        try update([0, 0, 0])
+        XCTAssertEqual(strip.subviews.map { $0.frame.width }, [116, 116, 116])
+        try update([1_000_000, 33_000, 100, 1])
+        let tiny = try XCTUnwrap(strip.subviews.last as? NSButton)
+        let collapsed = tiny.frame.width
+        tiny.performClick(nil)
+        XCTAssertEqual(strip.selection, "gemini")
+        XCTAssertGreaterThan(tiny.frame.width, collapsed)
+        try update([2_000_000, 900, 500, 10])
+        XCTAssertEqual(strip.selection, "gemini")
+        XCTAssertEqual(tiny.accessibilityValue() as? String, "10 toks")
+        tiny.performClick(nil)
+        XCTAssertNil(strip.selection)
+        try update([1_000_000_000] + Array(repeating: 1, count: 40))
+        let last = try XCTUnwrap(strip.subviews.last as? NSButton)
+        last.performClick(nil)
+        XCTAssertGreaterThan(last.frame.width, 70)
+        XCTAssertTrue(strip.visibleRect.contains(last.frame))
+        XCTAssertEqual(strip.frame.height, MenuToolStrip.height)
+        try update([10])
+        XCTAssertNil(strip.selection)
+        try update([])
+    }
+
     @MainActor func testOpenMenuKeepsItsFootprintAsReadingsAndErrorsChange() {
         let store = UsageStore(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
         let summary = UsageSummary(tokens: 100, tokenBreakdown: .init(input: 100, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),
@@ -91,15 +251,20 @@ final class PresentationDataTests: XCTestCase {
         }
         let opening = size()
         XCTAssertEqual(opening.width, 400, accuracy: 1)
-        for count in [0, 1, 3, 20] {
+        store.today = report(0)
+        let empty = size()
+        store.today = report(1)
+        let populated = size()
+        XCTAssertEqual(populated.height - empty.height, 18 + MenuToolStrip.height, accuracy: 1)
+        for count in [3, 20] {
             store.today = report(count)
-            XCTAssertEqual(size().height, opening.height, accuracy: 1)
+            XCTAssertEqual(size().height, populated.height, accuracy: 1)
         }
         store.fail(NSError(domain: "MenuFixture", code: 1,
                            userInfo: [NSLocalizedDescriptionKey: String(repeating: "Failed to connect. ", count: 40)]))
-        XCTAssertEqual(size().height, opening.height, accuracy: 1)
+        XCTAssertEqual(size().height, populated.height, accuracy: 1)
         store.today = nil
-        XCTAssertEqual(size().height, opening.height, accuracy: 1)
+        XCTAssertEqual(size().height, populated.height, accuracy: 1)
     }
 
     @MainActor func testPartialCollectionAndResumeInMenuAndNarrowSidebar() async throws {

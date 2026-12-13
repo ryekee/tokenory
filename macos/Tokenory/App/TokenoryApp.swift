@@ -1,5 +1,5 @@
 // [INPUT]: AppKit window controllers and native window lifecycle events.
-// [OUTPUT]: Present the retained dashboard and Settings window with native unified title bars.
+// [OUTPUT]: Dashboard access even without a status item, direct conversation navigation and separate Settings.
 import AppKit
 import Combine
 
@@ -28,6 +28,11 @@ final class SystemClockObserver: NSObject {
 
 @MainActor
 func openDashboard() { (NSApp.delegate as? AppDelegate)?.showDashboard() }
+
+@MainActor
+func openConversation(_ id: String) {
+    (NSApp.delegate as? AppDelegate)?.showConversation(id)
+}
 
 @MainActor
 func openSettings() { (NSApp.delegate as? AppDelegate)?.showSettings() }
@@ -119,7 +124,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UsageStore.shared.start()
         HUDController.shared.start()
         UpdateChecker.shared.start()
-        if ProcessInfo.processInfo.arguments.contains("--show-dashboard") { showDashboard() }
+        let loginLaunch = NSAppleEventManager.shared().currentAppleEvent?
+            .paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+        if ProcessInfo.processInfo.arguments.contains("--show-dashboard")
+            || (MenuBarIconStyle.current() == .hidden && !loginLaunch) {
+            showDashboard()
+        }
     }
     @objc private func workspaceOpened(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window.canBecomeMain, !(window is NSPanel) else { return }
@@ -181,6 +191,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             prepareDashboard(window)
         }
         if let dashboard { bringForward(dashboard) }
+    }
+
+    func showConversation(_ id: String) {
+        showDashboard()
+        (dashboard?.contentView as? DashboardView)?.openConversation(id)
     }
 
     @objc func showSettings() {
