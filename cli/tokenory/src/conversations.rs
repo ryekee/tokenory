@@ -1,5 +1,5 @@
 // [INPUT]: Local main-turn and recovery events, effective priced records and completed turns.
-// [OUTPUT]: Shared live and historical conversation lists, lifetime totals, records and measured turns.
+// [OUTPUT]: Start-ordered menu and recency-ordered dashboard lists, lifetime totals, records and measured turns.
 // [POS]: Read-only ledger projection. Live status stays in the worker and is never synced or restored.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -502,20 +502,28 @@ pub(crate) fn report(
             {
                 continue;
             }
-            let live = if client == "codex" {
-                active.contains_key(id.as_str())
+            let start = if client == "codex" {
+                active.get(id.as_str()).map(|(_, marker)| marker.start)
             } else {
                 other_live
                     .get(client.as_str())
-                    .is_some_and(|sessions| sessions.contains_key(id.as_str()))
+                    .and_then(|sessions| sessions.get(id.as_str()))
+                    .map(|turn| turn.start_ms)
             };
-            ordered.push((!live, std::cmp::Reverse(last), client.clone(), id, title));
+            // Menu updates must not move a row under the pointer. Break ties by
+            // tool and session ID before considering any changing sample fields.
+            let order = if q.active_only {
+                start.unwrap_or(i64::MAX)
+            } else {
+                last.saturating_neg()
+            };
+            ordered.push((start.is_none(), order, client.clone(), id, last, title));
         }
     }
     ordered.sort_unstable();
     result.total = ordered.len();
     let paged = !q.active_only && selected.is_none();
-    for (_, std::cmp::Reverse(last), client, id, title) in ordered
+    for (_, _, client, id, last, title) in ordered
         .into_iter()
         .skip(if paged { q.offset as usize } else { 0 })
         .take(if paged { PAGE } else { usize::MAX })

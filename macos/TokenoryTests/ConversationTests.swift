@@ -1,5 +1,5 @@
 // [INPUT]: Isolated Codex and Claude logs, the bundled engine, real AppKit views and controlled asynchronous replies.
-// [OUTPUT]: Tool-scoped live menu and dashboard navigation, stable activity rows, aligned columns, paging, pricing and lifecycle regressions.
+// [OUTPUT]: Tool-scoped live menu and dashboard navigation, start-ordered activity rows, aligned columns, paging, pricing and lifecycle regressions.
 import AppKit
 import XCTest
 @testable import Tokenory
@@ -383,7 +383,8 @@ final class ConversationTests: XCTestCase {
         store.selectDateRange(.all)
         await store.refreshToday()
         await store.conversations.prepareMenu()
-        let summary = try XCTUnwrap(store.conversations.live.first)
+        XCTAssertEqual(store.conversations.live.map(\.id), [ids[2], ids[0]])
+        let summary = try XCTUnwrap(store.conversations.live.first { $0.id == ids[0] })
         XCTAssertEqual(summary.id, ids[0])
         XCTAssertEqual(summary.tokens, 318020)
         XCTAssertEqual(summary.name, names[0])
@@ -558,10 +559,7 @@ final class ConversationTests: XCTestCase {
                 XCTAssertEqual(id, UsageConversation.ID(client: "codex", sessionId: ids[0]))
                 dashboard?.openConversation(id)
             }
-            let currentButton = try XCTUnwrap(views(menu).compactMap { $0 as? NSButton }.first {
-                $0.accessibilityIdentifier().hasPrefix("menu-active-")
-            })
-            currentButton.performClick(nil)
+            try XCTUnwrap(menuRow(ids[0])).performClick(nil)
             XCTAssertTrue(dismissed)
             try await waitFor { store.conversations.report?.sessions.first?.id == ids[0] }
             XCTAssertFalse(store.recordsAreActive)
@@ -573,14 +571,18 @@ final class ConversationTests: XCTestCase {
         // Apply the language change above before testing a usage-only refresh.
         menu.refresh()
         let unchanged = try XCTUnwrap(menuRow(ids[2]))
+        let originalY = unchanged.frame.minY
+        XCTAssertLessThan(originalY, try XCTUnwrap(menuRow(ids[0])).frame.minY)
         let handle = try FileHandle(forWritingTo: files[0])
         try handle.seekToEnd()
         let sample2 = sample("second", 140, 1000, 90, 315400, 3710, turnOutput: 2790)
         try handle.write(contentsOf: Data(sample2.utf8))
-        try await waitFor { store.conversations.live.first?.tokens == 319110 }
-        XCTAssertEqual(try XCTUnwrap(store.conversations.live.first?.speed), 31, accuracy: 0.01)
+        try await waitFor { store.conversations.live.first { $0.id == ids[0] }?.tokens == 319110 }
+        XCTAssertEqual(try XCTUnwrap(store.conversations.live.first { $0.id == ids[0] }?.speed), 31, accuracy: 0.01)
         try await waitFor { menuRow(ids[0])?.accessibilityLabel()?.contains("31.0 tok/s") == true }
         XCTAssertTrue(menuRow(ids[2]) === unchanged)
+        XCTAssertEqual(unchanged.frame.minY, originalY)
+        XCTAssertEqual(store.conversations.live.map(\.id), [ids[2], ids[0]])
         XCTAssertEqual(readings(try XCTUnwrap(menuRow(ids[0]))).map(\.frame), frames)
         menu.removeFromSuperview()
         let glass = MenuBarSurface(content: menu, reduceTransparency: false)
@@ -594,6 +596,7 @@ final class ConversationTests: XCTestCase {
         XCTAssertEqual(menuWindow.frame.maxY, initialMenuFrame.maxY, accuracy: 0.5)
         try other.write(contentsOf: Data(start("fourth", 148).utf8))
         try await waitFor { menuRow(ids[2]) != nil }
+        XCTAssertEqual(store.conversations.live.map(\.id), [ids[0], ids[2]])
         XCTAssertEqual(menuWindow.frame, initialMenuFrame)
         XCTAssertEqual(menu.bounds.size, glass.bounds.size)
         let extra = try FileHandle(forWritingTo: files[1])

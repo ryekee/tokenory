@@ -1,5 +1,5 @@
 // [INPUT]: Isolated worker scans, local ledger rows and main-session progress observations.
-// [OUTPUT]: Cross-tool and resumed activity, totals, filtering, child exclusion, expiry and timing regressions.
+// [OUTPUT]: Stable menu ordering, cross-tool and resumed activity, totals, filtering, child exclusion, expiry and timing regressions.
 use super::{report, ActivityBatch, Query, TurnActivity};
 use crate::{
     collector::{collect_live_changes, collect_once, persist, DiagnosticCache},
@@ -1035,4 +1035,53 @@ fn session_timing_uses_verified_turns_without_manufacturing_priced_matches() {
     assert_eq!(first["total"], 24);
     assert_eq!(first["sessions"].as_array().unwrap().len(), 20);
     assert_eq!(last["sessions"].as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn menu_keeps_start_order_when_tools_alternate_reports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = Database::open(tmp.path()).unwrap();
+    let start = ms("2026-11-21T12:00:00Z");
+    let now = "2026-11-21T12:00:15Z";
+    for (pi, claude) in [(4000, 6000), (8000, 6000), (8000, 10000)] {
+        let mut batch = ActivityBatch::new();
+        for (client, id, offset, last) in [
+            ("pi", MAIN, 0, pi),
+            ("claude", SECOND, 1000, 5000),
+            ("claude", MAIN, 1000, claude),
+        ] {
+            batch.entry(client).or_default().observe(
+                id,
+                TurnActivity {
+                    turn_id: "current".into(),
+                    start_ms: start + offset,
+                    last_ms: start + last,
+                    model: None,
+                    sample: Some((40, start + last)),
+                    active: true,
+                },
+            );
+        }
+        db.conversations.record_other(batch, false, &[]);
+        let read = |active_only| {
+            snapshot(
+                &db,
+                tmp.path(),
+                Query {
+                    active_only,
+                    ..Default::default()
+                },
+                now,
+            )
+        };
+        let menu = read(true);
+        let rows = menu["sessions"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["client"], "pi");
+        assert_eq!(rows[0]["lastMs"], start + pi);
+        assert_eq!(rows[1]["id"], MAIN);
+        assert_eq!(rows[1]["lastMs"], start + claude);
+        assert_eq!(rows[2]["id"], SECOND);
+        assert_eq!(read(false)["sessions"][0]["lastMs"], start + pi.max(claude));
+    }
 }

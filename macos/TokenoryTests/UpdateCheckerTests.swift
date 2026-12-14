@@ -1,6 +1,7 @@
 // [INPUT]: An isolated Sparkle bundle, a local appcast and the menu bar update button.
-// [OUTPUT]: Check probe feedback, retry, skip, cancellation, preferences and feed selection.
+// [OUTPUT]: Check busy button contrast, probe feedback, retry, skip, cancellation, preferences and feed selection.
 // [POS]: Native update lifecycle regressions.
+import AppKit
 import XCTest
 import Sparkle
 @testable import Tokenory
@@ -117,6 +118,63 @@ final class UpdateCheckerTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTFail("Local update check did not finish")
+    }
+
+    @MainActor
+    func testBusyMenuButtonsKeepContrastOnWhiteAndBlack() async throws {
+        let bundle = try makeBundle(serveFeed: true)
+        let checker = UpdateChecker(bundle: bundle, userDriver: LocalUpdateDriver(hostBundle: bundle, delegate: nil))
+        checker.setAutomaticChecks(false)
+        let store = UsageStore(directory: bundle.bundleURL)
+        store.connected = true
+        store.scanning = true
+        let menu = MenuBarView(store: store, updater: checker)
+        let window = NSWindow(contentRect: menu.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = menu
+        defer { menu.endPresentation(); window.close() }
+        window.orderFrontRegardless()
+        checker.start()
+        menu.beginPresentation()
+        XCTAssertFalse(checker.checkInline())
+        XCTAssertEqual(checker.inlineStatus, .checking)
+        menu.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+
+        func luminance(_ color: NSColor) throws -> CGFloat {
+            let rgb = try XCTUnwrap(color.usingColorSpace(.sRGB))
+            func linear(_ v: CGFloat) -> CGFloat {
+                v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
+        }
+        for id in ["menu-refresh-status", "menu-check-updates"] {
+            let button = try XCTUnwrap(menu.subviews.first { $0.accessibilityIdentifier() == id })
+            let layer = try XCTUnwrap(button.layer)
+            let icon = try XCTUnwrap(layer.sublayers?.first { $0.mask?.contents != nil })
+            let key = id == "menu-refresh-status" ? "tokenory.refresh.spin" : "tokenory.spin"
+            XCTAssertEqual(icon.animation(forKey: key) != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+            XCTAssertFalse(icon.isHidden)
+            XCTAssertEqual(icon.opacity, 1)
+            let tint = try XCTUnwrap(NSColor(cgColor: XCTUnwrap(icon.backgroundColor)))
+            XCTAssertEqual(tint.alphaComponent, 1)
+            let ink = try luminance(tint)
+            for backdrop in [NSColor.white, .black] {
+                let bitmap = try XCTUnwrap(button.bitmapImageRepForCachingDisplay(in: button.bounds))
+                let graphics = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = graphics
+                backdrop.setFill()
+                button.bounds.fill()
+                button.draw(button.bounds)
+                NSGraphicsContext.restoreGraphicsState()
+                let fill = try luminance(XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)))
+                let ratio = (max(ink, fill) + 0.05) / (min(ink, fill) + 0.05)
+                print("contrast ratio", id, backdrop, ratio)
+                XCTAssertGreaterThanOrEqual(ratio, 4.5, id)
+            }
+        }
+        try await finishCheck(checker)
     }
 
     @MainActor

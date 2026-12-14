@@ -1,5 +1,5 @@
 // [INPUT]: Scanner roots for tools with turn evidence, configured paths and filesystem notifications.
-// [OUTPUT]: Tool-scoped transcript and SQLite changes. Ignore read-lock files and coalesce WAL events.
+// [OUTPUT]: Tool-scoped transcript and SQLite changes. Keep tracked Codex JSONL observable across idle periods and ignore SQLite read locks.
 // [POS]: Live ingestion trigger; periodic scans remain the recovery path.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::config::Config;
@@ -248,11 +248,12 @@ fn file_stamp(path: &Path) -> std::io::Result<FileStamp> {
 }
 
 /// FSEvents may coalesce repeated writes until a writer closes its file (or
-/// appends to a SQLite `-wal`). Poll recently active logs and databases for
-/// the same ten minutes as the live rows. The watcher can re-add them later.
+/// appends to a SQLite `-wal`). A Codex writer can keep the same handle
+/// across turns. Keep polling only previously tracked Codex text logs
+/// until removal or exclusion from scan roots, even after their rows expire.
 pub struct ActiveFiles {
     roots: WatchRoots,
-    files: HashMap<PathBuf, FileStamp>,
+    files: HashMap<PathBuf, (FileStamp, bool)>,
 }
 
 impl ActiveFiles {
@@ -263,36 +264,55 @@ impl ActiveFiles {
         }
     }
 
+    pub fn reconfigure(&mut self, config: &Config) {
+        let roots = WatchRoots::from_config(config);
+        if roots.roots == self.roots.roots {
+            return;
+        }
+        // Keep the old stamp so a concurrent append remains detectable.
+        self.files.retain(|path, (_, keep_when_idle)| {
+            let Some((client, _)) = roots.classify_file(path) else {
+                return false;
+            };
+            *keep_when_idle = client == ClientId::Codex && is_jsonl_path(path);
+            true
+        });
+        self.roots = roots;
+    }
+
     pub fn track(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         for path in paths {
-            let Some((_, target)) = self.roots.classify_file(&path) else {
+            let Some((client, target)) = self.roots.classify_file(&path) else {
                 continue;
             };
             let target = normalized(&target);
             if let Ok(stamp) = file_stamp(&target) {
-                self.files.entry(target).or_insert(stamp);
+                let keep_when_idle = client == ClientId::Codex && is_jsonl_path(&target);
+                self.files.entry(target).or_insert((stamp, keep_when_idle));
             }
         }
     }
 
     pub fn changed(&mut self) -> Vec<PathBuf> {
         let mut changed = Vec::new();
-        self.files.retain(|path, previous| match file_stamp(path) {
-            Ok(current) => {
-                if current != *previous {
-                    changed.push(path.clone());
-                    *previous = current;
+        self.files
+            .retain(|path, (previous, keep_when_idle)| match file_stamp(path) {
+                Ok(current) => {
+                    if current != *previous {
+                        changed.push(path.clone());
+                        *previous = current;
+                    }
+                    let latest = current.2.map_or(current.1, |(_, wal)| wal.max(current.1));
+                    *keep_when_idle
+                        || latest.elapsed().unwrap_or_default().as_millis()
+                            < crate::conversations::INACTIVE_MS as u128
                 }
-                let latest = current.2.map_or(current.1, |(_, wal)| wal.max(current.1));
-                latest.elapsed().unwrap_or_default().as_millis()
-                    < crate::conversations::INACTIVE_MS as u128
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => {
-                eprintln!("Active live file metadata {}: {error}", path.display());
-                false
-            }
-        });
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => {
+                    eprintln!("Active live file metadata {}: {error}", path.display());
+                    false
+                }
+            });
         changed
     }
 }
@@ -355,6 +375,54 @@ mod tests {
         ] {
             assert_eq!(roots.classify_file(&home.path().join(name)), None);
         }
+    }
+
+    #[test]
+    fn idle_codex_writer_resumes_without_a_new_filesystem_event() {
+        use std::io::Write;
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".codex/sessions");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("rollout-test.jsonl");
+        let mut writer = std::fs::File::create(&path).unwrap();
+        let mut files = ActiveFiles::new(&Config {
+            home_dir: home.path().into(),
+            ..Default::default()
+        });
+        files.track([path.clone()]);
+        writer
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(700))
+            .unwrap();
+        files.changed();
+        assert!(files.changed().is_empty());
+        let mut config = Config {
+            home_dir: home.path().into(),
+            interval_seconds: 120,
+            ..Default::default()
+        };
+        files.reconfigure(&config);
+        for _ in 0..3 {
+            writer.write_all(b"{}\n").unwrap();
+            assert_eq!(files.changed(), vec![normalized(&path)]);
+            assert!(files.changed().is_empty());
+        }
+        writer.write_all(b"{}\n").unwrap();
+        config
+            .extra_scan_paths
+            .insert("claude".into(), vec![home.path().join("extra")]);
+        files.reconfigure(&config);
+        assert_eq!(files.changed(), vec![normalized(&path)]);
+        config.home_dir = home.path().join("new-home");
+        files.reconfigure(&config);
+        assert!(files.files.is_empty());
+        config.home_dir = home.path().into();
+        files.reconfigure(&config);
+        files.track([path.clone()]);
+        assert_eq!(files.files.len(), 1);
+        drop(writer);
+        std::fs::remove_file(path).unwrap();
+        assert!(files.changed().is_empty());
+        assert!(files.files.is_empty());
     }
 
     #[test]

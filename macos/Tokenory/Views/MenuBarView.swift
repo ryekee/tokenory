@@ -1,5 +1,5 @@
 // [INPUT]: The saved menu bar icon style, today-only usage, weighted turn speed, active conversations, collection state, Sparkle updates and HUD visibility.
-// [OUTPUT]: Top-anchored menu, visible live speed meters, expandable tool shares and clockwise footer activity icons.
+// [OUTPUT]: Top-anchored menu, visible live speed meters, expandable tool shares and high-contrast clockwise footer activity icons.
 // [POS]: Status item lifecycle and native menu content. The global store owns clock and timezone changes.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -397,6 +397,9 @@ private enum MenuGlassTokens {
     static let placeholderInk = NSColor.white.withAlphaComponent(0.50)
     static let onPrimaryButton = NSColor(srgbRed: 15 / 255, green: 15 / 255, blue: 15 / 255, alpha: 1)
 
+    // Keep progress legible even when the glass is over a white window.
+    static let progressInk = NSColor.white
+    static let progressFill = NSColor(srgbRed: 38 / 255, green: 94 / 255, blue: 196 / 255, alpha: 1)
     static let blue = NSColor(srgbRed: 92 / 255, green: 148 / 255, blue: 250 / 255, alpha: 1)
     static let emerald = NSColor(srgbRed: 76 / 255, green: 219 / 255, blue: 144 / 255, alpha: 1)
     static let amber = NSColor(srgbRed: 250 / 255, green: 190 / 255, blue: 82 / 255, alpha: 1)
@@ -940,7 +943,7 @@ private final class MenuRefreshButton: ActionButton {
         case .healthy, .waiting:
             iconLayer.setTint(NSColor.white.withAlphaComponent(hovered ? 1.0 : 0.86))
         case .scanning:
-            iconLayer.setTint(MenuGlassTokens.blue)
+            iconLayer.setTint(MenuGlassTokens.progressInk)
         case .warning:
             iconLayer.setTint(MenuGlassTokens.amber)
         case .stopped:
@@ -962,11 +965,8 @@ private final class MenuRefreshButton: ActionButton {
                 path.stroke()
             }
         case .scanning:
-            MenuGlassTokens.blue.withAlphaComponent(0.18).setFill()
+            MenuGlassTokens.progressFill.setFill()
             path.fill()
-            MenuGlassTokens.blue.withAlphaComponent(0.45).setStroke()
-            path.lineWidth = 0.5
-            path.stroke()
         case .warning:
             MenuGlassTokens.amber.withAlphaComponent(hovered ? 0.22 : 0.14).setFill()
             path.fill()
@@ -1750,7 +1750,9 @@ private final class MenuUpdateButton: ActionButton {
         switch currentStatus {
         case .idle:
             iconLayer.setTint(NSColor.white.withAlphaComponent(isEnabled ? (hovered ? 1.0 : 0.86) : 0.36))
-        case .checking, .available:
+        case .checking:
+            iconLayer.setTint(MenuGlassTokens.progressInk)
+        case .available:
             iconLayer.setTint(MenuGlassTokens.blue)
         case .upToDate:
             iconLayer.setTint(MenuGlassTokens.emerald)
@@ -1773,11 +1775,8 @@ private final class MenuUpdateButton: ActionButton {
                 path.stroke()
             }
         case .checking:
-            MenuGlassTokens.blue.withAlphaComponent(0.18).setFill()
+            MenuGlassTokens.progressFill.setFill()
             path.fill()
-            MenuGlassTokens.blue.withAlphaComponent(0.45).setStroke()
-            path.lineWidth = 0.5
-            path.stroke()
         case .upToDate:
             MenuGlassTokens.emerald.withAlphaComponent(0.20).setFill()
             path.fill()
