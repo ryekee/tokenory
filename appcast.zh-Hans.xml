@@ -3,21 +3,18 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.3.0</title>
-            <pubDate>Sun, 13 Dec 2026 20:21:49 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.3.0</link>
-            <sparkle:version>40</sparkle:version>
-            <sparkle:shortVersionString>0.3.0</sparkle:shortVersionString>
+            <title>0.3.1</title>
+            <pubDate>Mon, 14 Dec 2026 14:34:08 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.3.1</link>
+            <sparkle:version>41</sparkle:version>
+            <sparkle:shortVersionString>0.3.1</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.3.0/Tokenory-0.3.0-macOS-arm64.zip" length="21373964" type="application/octet-stream" sparkle:edSignature="lpIdwEupnIBgwkKtWr+BEk4NJauACXN5ULh94Mpbd2t6rlsNVx/4dw82WDPHYHCYXtccEdhN06jOsL/7JESwBg==" />
-        <description xml:lang="zh-Hans" sparkle:format="markdown">## 新功能
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.3.1/Tokenory-0.3.1-macOS-arm64.zip" length="21364786" type="application/octet-stream" sparkle:edSignature="Iugu7qDpKscY9pan/q2Ea+dRMeBAaQnjmF4+yNqIZ0/QEZkXBiZMDmwS5AabdCZRoqiEMC6h+PfKTN/A16phCQ==" />
+        <description xml:lang="zh-Hans" sparkle:format="markdown">## 修复
 
-- 打开菜单栏或「对话」页，就能看到这台 Mac 上「进行中」的对话。每行显示整段对话的累计 Tokens 和估算费用，有测速数据时还会显示本轮速度。点击即可查看详情。
-- 「进行中」支持 14 种工具，包括 Codex、Claude Code、Antigravity、Antigravity CLI、Cline、Devin CLI、Gemini CLI、Kilo CLI、Kimi CLI、MiMo Code、OpenCode、OpenClaw、Pi 和 Qwen CLI。Tokenory 通过本地日志识别进行中的回合。如果工具只在回合结束后写入记录，对话会直接出现在历史记录里。
-- 在侧栏打开「对话」，按标题或会话 ID 搜索。即使聊了好几天，也能看到整段对话的用量和费用。Codex 可以按回合查看每笔请求。其他工具有测速记录时，点击「平均速度」可查看各回合的耗时和速度。
-- 菜单栏把今天用过的工具排在一行。悬停查看用量占比，点击展开工具名和精确的 Token 数。再点一次收起，也可以直接点另一项。
-- 在「设置 → 通用」中，可以把菜单栏图标设为「色彩」「单色」或「不显示」。图标占用的空间也更小了。
+- 修复了会话闲置 10 分钟以上后继续使用时，统计更新延迟的问题。
+- 修复了菜单栏中的样式问题。
 </description></item>
     </channel>
 </rss>
