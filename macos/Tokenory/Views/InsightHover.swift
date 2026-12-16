@@ -1,5 +1,5 @@
 // [INPUT]: A card explanation, exact shape geometry and per-mark readings.
-// [OUTPUT]: Solid and dashed marks with immediate focus and on-demand date readings for hover and VoiceOver.
+// [OUTPUT]: Solid marks, dashed bars and a cached forecast area with immediate focus and on-demand date readings for hover and VoiceOver.
 // [POS]: Insight cards and local work-time distribution share this renderer.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -45,12 +45,14 @@ class OVInsightSurface: OVTrackingView {
         }
     }
     private var marks: [Mark] = []
+    private var forecast: (line: NSBezierPath, area: NSBezierPath)?
     var explanation: InsightReading?
     var focused: String? {
         didSet {
             guard focused != oldValue else { return }
             for mark in marks where mark.matches(focused) || mark.matches(oldValue) {
-                setNeedsDisplay(mark.rect.insetBy(dx: -1, dy: -1))
+                let margin: CGFloat = forecast == nil ? 1 : 4
+                setNeedsDisplay(mark.rect.insetBy(dx: -margin, dy: -margin))
             }
         }
     }
@@ -75,7 +77,47 @@ class OVInsightSurface: OVTrackingView {
         }, hit: hit ?? rect, group: nil, dashed: projected))
     }
 
-    func resetMarks() { marks.removeAll(keepingCapacity: true) }
+    func resetMarks() {
+        marks.removeAll(keepingCapacity: true)
+        forecast = nil
+    }
+
+    // Join the same day slots used for hover and VoiceOver, including zero days.
+    func connectForecastDays() {
+        guard let first = marks.first?.rect, let last = marks.last?.rect else { return }
+        let line = NSBezierPath()
+        line.move(to: CGPoint(x: first.minX, y: first.minY))
+        for mark in marks {
+            line.line(to: CGPoint(x: mark.rect.midX, y: mark.rect.minY))
+        }
+        line.line(to: CGPoint(x: last.maxX, y: last.minY))
+        let area = NSBezierPath()
+        area.append(line)
+        area.line(to: CGPoint(x: last.maxX, y: last.maxY))
+        area.line(to: CGPoint(x: first.minX, y: first.maxY))
+        area.close()
+        line.lineWidth = 1.2
+        line.lineCapStyle = .round
+        line.lineJoinStyle = .round
+        line.setLineDash([3, 2.7], count: 2, phase: 0)
+        forecast = (line, area)
+    }
+
+    private func drawForecast(line: NSBezierPath, area: NSBezierPath) {
+        guard let tint = marks.first?.color else { return }
+        tint.withAlphaComponent(0.15).setFill()
+        area.fill()
+        tint.withAlphaComponent(0.95).setStroke()
+        line.stroke()
+        guard let rect = marks.first(where: { $0.matches(focused) })?.rect else { return }
+        let point = CGPoint(x: rect.midX, y: rect.minY)
+        OVText.line(from: point, to: CGPoint(x: point.x, y: rect.maxY), color: tint, width: 1)
+        let dot = NSBezierPath(ovalIn: CGRect(x: point.x - 2.5, y: point.y - 2.5, width: 5, height: 5))
+        tint.setFill()
+        dot.fill()
+        WorkspaceStyle.surface.setStroke()
+        dot.stroke()
+    }
 
     func legendRow(_ reading: InsightReading, value: String, color: NSColor, y: CGFloat, size: CGFloat = 11) {
         let x: CGFloat = 18
@@ -101,6 +143,10 @@ class OVInsightSurface: OVTrackingView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        if let forecast {
+            drawForecast(line: forecast.line, area: forecast.area)
+            return
+        }
         for mark in marks where mark.rect.intersects(dirtyRect) {
             var fill = mark.color
             if mark.matches(focused) {

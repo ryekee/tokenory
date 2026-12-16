@@ -1,5 +1,5 @@
 // [INPUT]: Opaque device usage summaries, local authorization and the signed CloudKit private database.
-// [OUTPUT]: Versioned device snapshots, explicit registration, pause and revocation.
+// [OUTPUT]: Versioned device snapshots, explicit registration, pause, revocation and actionable sync errors.
 // [POS]: macOS cloud transport. The caller creates the privacy-filtered summary.
 import CloudKit
 import CryptoKit
@@ -51,10 +51,55 @@ struct DeviceCloudWrite: Sendable {
 
 enum DeviceCloudError: String, LocalizedError {
     case unavailable, noAccount, accountChanged, stopped, revoked, conflict, invalidData, staleRevision, unconfirmedDeletion, deletionStillPresent
+    case accountRestricted, accountUnavailable
+
+    static func accountFailure(_ status: CKAccountStatus) -> DeviceCloudError? {
+        switch status {
+        case .available: return nil
+        case .restricted: return .accountRestricted
+        case .noAccount: return .noAccount
+        default: return .accountUnavailable
+        }
+    }
+
     var errorDescription: String? {
+        if self == .accountRestricted { return L("sync.issue.access") }
+        if self == .accountUnavailable { return L("sync.issue.retry") }
         let selected = Bundle.main.path(forResource: Localization.identifier, ofType: "lproj")
         let bundle = selected.flatMap(Bundle.init(path:)) ?? .main
         return bundle.localizedString(forKey: rawValue, value: nil, table: "DeviceCloudErrors")
+    }
+}
+
+// Keep transport errors intact for retry and conflict handling. Only map them at the UI boundary.
+enum CloudFailure {
+    static func message(_ error: Error) -> String {
+        if let known = error as? DeviceCloudError {
+            switch known {
+            case .unavailable: return L("sync.issue.unavailable")
+            case .invalidData: return L("sync.issue.verify")
+            case .unconfirmedDeletion: return L("sync.issue.pendingDeletion")
+            default: return known.localizedDescription
+            }
+        }
+        if let cloud = error as? CKError {
+            switch cloud.code {
+            case .partialFailure:
+                let causes = cloud.partialErrorsByItemID?.values.filter { ($0 as? CKError)?.code != .batchRequestFailed } ?? []
+                if causes.count == 1, let cause = causes.first { return message(cause) }
+            case .networkUnavailable, .networkFailure: return L("sync.issue.connection")
+            case .quotaExceeded: return L("sync.issue.quota")
+            case .notAuthenticated: return DeviceCloudError.noAccount.localizedDescription
+            case .permissionFailure: return L("sync.issue.access")
+            case .serverRecordChanged: return DeviceCloudError.conflict.localizedDescription
+            default: break
+            }
+        }
+        if error is URLError { return L("sync.issue.connection") }
+        if (error as? CocoaError)?.code == .fileWriteOutOfSpace { return L("sync.issue.disk") }
+        if error is DecodingError { return L("sync.issue.verify") }
+        if error is EngineError { return L("sync.issue.local") }
+        return L("sync.issue.retry")
     }
 }
 
@@ -435,7 +480,7 @@ struct CloudKitDeviceTransport: DeviceCloudTransport {
 
     func accountID() async throws -> String {
         let cloud = try container()
-        guard try await cloud.accountStatus() == .available else { throw DeviceCloudError.noAccount }
+        if let failure = DeviceCloudError.accountFailure(try await cloud.accountStatus()) { throw failure }
         return try await cloud.userRecordID().recordName
     }
 

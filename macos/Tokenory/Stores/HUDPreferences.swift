@@ -1,9 +1,20 @@
 // [INPUT]: UserDefaults and HUD/Settings controls.
-// [OUTPUT]: Shared persistent visibility, optional idle hiding, triple-click action, placement, metric and audio settings.
-// [POS]: Main-actor preferences boundary for the mechanical HUD.
+// [OUTPUT]: Shared theme, paired instrument layout, size, independent anchors and persistent visibility, optional idle hiding, triple-click action, placement, metric and audio settings.
+// [POS]: Main-actor preferences boundary for both HUD instruments.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
 import Observation
+
+enum HUDTheme: String, CaseIterable {
+    case mechanical, rams, nixie, liquidGlass
+    var label: String { L("hud.theme." + rawValue) }
+    var soundKey: String { self == .mechanical ? "hud" : "hud." + rawValue }
+}
+
+enum HUDPairing: String, CaseIterable {
+    case stacked, sideBySide, independent
+    var label: String { L("hud.pair." + rawValue) }
+}
 
 enum HUDDismissal: String, CaseIterable {
     case disable, seconds30, minute1, minutes5, ignore
@@ -49,6 +60,32 @@ final class HUDPreferences {
     static let shared = HUDPreferences()
     @ObservationIgnored private let defaults: UserDefaults
     var enabled: Bool { didSet { defaults.set(enabled, forKey: "hud.enabled") } }
+    var theme: HUDTheme { didSet { defaults.set(theme.rawValue, forKey: "hud.theme") } }
+    var compact: Bool { didSet { defaults.set(compact, forKey: "hud.compact") } }
+    var speedEnabled: Bool { didSet { defaults.set(speedEnabled, forKey: "hud.speedometer.enabled") } }
+    var pairing: HUDPairing { didSet { defaults.set(pairing.rawValue, forKey: "hud.pairingMode") } }
+    var speedAnchor: HUDDockAnchor {
+        didSet {
+            defaults.set(speedAnchor.edge.rawValue, forKey: "hud.speedometer.anchor.edge")
+            defaults.set(speedAnchor.along, forKey: "hud.speedometer.anchor.along")
+        }
+    }
+    var speedDisplayID: UInt32? {
+        didSet { defaults.set(speedDisplayID.map { Int($0) }, forKey: "hud.speedometer.display") }
+    }
+    var anyEnabled: Bool { enabled || speedEnabled }
+    var grouped: Bool { enabled && speedEnabled && pairing != .independent }
+    func toggleGroup() {
+        if anyEnabled {
+            defaults.set((enabled ? 1 : 0) + (speedEnabled ? 2 : 0), forKey: "hud.lastGroup")
+            enabled = false
+            speedEnabled = false
+        } else {
+            let mask = defaults.integer(forKey: "hud.lastGroup")
+            enabled = mask == 0 || mask & 1 != 0
+            speedEnabled = mask & 2 != 0
+        }
+    }
     var autoHideWhenIdle: Bool { didSet { defaults.set(autoHideWhenIdle, forKey: "hud.autoHideWhenIdle") } }
     var followPointer: Bool { didSet { defaults.set(followPointer, forKey: "hud.followPointer") } }
     var dismissal: HUDDismissal { didSet { defaults.set(dismissal.rawValue, forKey: "hud.dismissal") } }
@@ -82,6 +119,16 @@ final class HUDPreferences {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         enabled = defaults.bool(forKey: "hud.enabled")
+        theme = HUDTheme(rawValue: defaults.string(forKey: "hud.theme") ?? "") ?? .mechanical
+        compact = defaults.bool(forKey: "hud.compact")
+        speedEnabled = defaults.bool(forKey: "hud.speedometer.enabled")
+        pairing = HUDPairing(rawValue: defaults.string(forKey: "hud.pairingMode") ?? "") ?? .stacked
+        speedDisplayID = (defaults.object(forKey: "hud.speedometer.display") as? Int).flatMap { UInt32(exactly: $0) }
+        if let edge = HUDEdge(rawValue: defaults.string(forKey: "hud.speedometer.anchor.edge") ?? "") {
+            speedAnchor = HUDDockAnchor(edge: edge, along: defaults.double(forKey: "hud.speedometer.anchor.along"))
+        } else {
+            speedAnchor = HUDPlacement.topRight.anchor
+        }
         autoHideWhenIdle = defaults.bool(forKey: "hud.autoHideWhenIdle")
         followPointer = defaults.object(forKey: "hud.followPointer") as? Bool ?? true
         dismissal = HUDDismissal(rawValue: defaults.string(forKey: "hud.dismissal") ?? "") ?? .disable

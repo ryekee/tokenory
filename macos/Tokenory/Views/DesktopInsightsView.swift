@@ -1,5 +1,5 @@
 // [INPUT]: Selected usage, trailing week, measured request sizes and work time when this Mac is included.
-// [OUTPUT]: Adjacent cost cards with period and full-month comparisons, plus accessible daily readings.
+// [OUTPUT]: Stable readout and caption positions during insight retries, adjacent cost cards with period and full-month comparisons, plus a daily forecast area with accessible readings.
 // [POS]: Overview panel. The selected end date anchors the seven-day rhythm.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -113,16 +113,23 @@ class OVInsightTile: OVInsightSurface {
         let tile = OVInsightTile(titleKey: key, glyph: glyph, width: width)
         guard show else { tile.valueLabel("—"); return tile }
         if case .failed(let message, let retry) = state {
-            tile.surface = WorkspaceStyle.warningSurface
-            let detail = NSTextField(wrappingLabelWithString: message)
-            detail.maximumNumberOfLines = 4
+            tile.valueLabel("—")
+            let detail = UI.label(message, 11, .regular, WorkspaceStyle.subtext, wrap: true)
             detail.isSelectable = true
             detail.toolTip = message
-            tile.place(detail, 18, 46, width - 36, 78)
+            let available = max(1, width - 36)
+            let height = ceil(detail.sizeThatFits(.init(width: available, height: 1000)).height)
             let button = OVButton(L("action.retry"), action: retry)
-            button.isBordered = true
             button.bezelStyle = .rounded
-            tile.place(button, 18, 138, button.intrinsicContentSize.width + 8, 24)
+            button.controlSize = .small
+            button.isBordered = true
+            button.contentTintColor = nil
+            let buttonWidth = ceil(button.intrinsicContentSize.width) + 4
+            let titleWidth = (tile.heading as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium)]).width
+            let fitsHeader = 40 + titleWidth + 8 + buttonWidth <= width - 13
+            tile.place(detail, 18, 68, available, min(fitsHeader ? 114 : 84, height))
+            tile.place(button, fitsHeader ? width - 13 - buttonWidth : 13, fitsHeader ? 15 : 158, buttonWidth, 22)
+            tile.setAccessibilityHelp(message)
         } else {
             let spinner = NSProgressIndicator()
             spinner.controlSize = .small
@@ -218,7 +225,7 @@ private final class UsageInsightCard: OVInsightTile {
             caption(compactTokens(forecast.tokens) + " Tokens")
             if let forecastComparison { caption(forecastComparison, 88) }
             else if forecast.cost == nil { caption(L("insight.forecast_unpriced"), 88) }
-            forecastBars(forecast.days)
+            forecastArea(forecast.days)
         case .activeDay:
             valueLabel(i.activeDayTokens.map { compactTokens(Int64($0.rounded())) + " Tokens" } ?? "—")
             if let cost = i.activeDayCost { caption(LF("insight.active_day_cost", usd(cost))) }
@@ -321,19 +328,20 @@ private final class UsageInsightCard: OVInsightTile {
     }
     required init?(coder: NSCoder) { nil }
 
-    private func forecastBars(_ days: [InsightDay]) {
+    private func forecastArea(_ days: [InsightDay]) {
         guard let maximum = days.map(\.tokens).max(), maximum > 0 else { return }
         chartTitle = L("insight.forecast_tokens")
         let step = (bounds.width - 36) / CGFloat(days.count)
         for (index, day) in days.enumerated() {
             let x = 18 + CGFloat(index) * step
-            let height = 48 * CGFloat(day.tokens) / CGFloat(maximum)
-            addDayMark(.init(x: x + step * 0.14, y: 182 - height, width: step * 0.72, height: height),
-                       day: day.key, color: WorkspaceStyle.localUsage.withAlphaComponent(0.72), radius: 1.5,
+            let height = 47.2 * CGFloat(day.tokens) / CGFloat(maximum)
+            addDayMark(.init(x: x, y: 182 - height, width: step, height: height),
+                       day: day.key, color: WorkspaceStyle.localUsage,
                        hit: .init(x: x, y: 134, width: step, height: 48), projected: true) {
                 (day.cost.map { usd($0) + " · " } ?? "") + compactTokens(day.tokens) + " Tokens"
             }
         }
+        connectForecastDays()
     }
 
     private func monthlyBars(_ days: [InsightCostDay]) {

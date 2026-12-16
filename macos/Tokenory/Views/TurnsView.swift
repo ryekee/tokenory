@@ -1,5 +1,5 @@
 // [INPUT]: Whole-range turn presentation, active query, bucket, ordering and selected ID.
-// [OUTPUT]: Compact speed estimates, timeline, compact search and sort control, and turn titles with a trailing Fast symbol.
+// [OUTPUT]: Centered first-load recovery, compact speed estimates, timeline, compact search and sort control with a moving chevron, and turn titles with a trailing Fast symbol.
 // [POS]: The page owns cancellation and selection. Filtering and sorting stay in TurnListOrdering.
 import AppKit
 
@@ -73,13 +73,12 @@ final class AgentCoveragePopover: OVBox {
 
 final class TurnPickerButton: ActionButton {
     private let label = UI.label("", 12, .regular, .labelColor)
-    private let chevron = NSImageView(image: NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)!)
+    private let chevron = DesktopLineSymbol(.chevronDown, size: 12)
 
     init(action: @escaping () -> Void) {
         super.init("", action: action)
         label.lineBreakMode = .byTruncatingTail
         label.setAccessibilityElement(false)
-        chevron.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
         chevron.contentTintColor = .secondaryLabelColor
         chevron.setAccessibilityElement(false)
         addSubview(label)
@@ -258,6 +257,11 @@ final class TurnsView: TopView {
         super.layout()
         scroll.frame = bounds
         let w = scroll.contentSize.width
+        if renderedWidth == w, let recovery = doc.subviews.first as? WorkspaceRecoveryView {
+            doc.frame.size = scroll.contentSize
+            recovery.frame = doc.bounds
+            return
+        }
         guard w >= 200, renderedWidth != w else { return }
         renderedWidth = w
         let width = w - 44
@@ -286,8 +290,8 @@ final class TurnsView: TopView {
                 doc.place(b, (w - b.fittingSize.width) / 2, bounds.midY + 22, b.fittingSize.width, 30)
             case "": break
             default:
-                let card = Self.warning(phase, store: store).card(width: width)
-                doc.place(card, 22, 4, width, max(74, card.fittingSize.height))
+                let recovery = WorkspaceRecoveryView(Self.warning(phase, store: store), glyph: .speed)
+                doc.place(recovery, 0, 0, w, doc.bounds.height)
             }
             return
         }

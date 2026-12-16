@@ -29,6 +29,20 @@ final class HUDTests: XCTestCase {
         XCTAssertFalse(reading(10, status: "partial").partial)
         XCTAssertNil(reading(10, metric: .cost, cost: .infinity).value)
     }
+    func testCostPrefixAndWidthStayStableWhenPricingBecomesPartial() {
+        let full = reading(10, metric: .cost)
+        let partial = reading(10, metric: .cost, status: "partial")
+        XCTAssertEqual(partial.metric.displayPrefix, "$")
+        XCTAssertEqual(partial.formatted, "$18.65")
+        XCTAssertEqual(HUDMetric.tokens.displayPrefix, "")
+        XCTAssertEqual(HUDDrumView.minimumCompactWidth(digits: 6, reading: full),
+                       HUDDrumView.minimumCompactWidth(digits: 6, reading: partial))
+        for compact in [false, true] {
+            XCTAssertEqual(RamsFlapView.minimumWidth(for: full, compact: compact),
+                           RamsFlapView.minimumWidth(for: partial, compact: compact))
+        }
+    }
+
     func testLocalDayUsesDeviceZoneAndDSTMidnights() {
         let parse = ISO8601DateFormatter()
         let instant = parse.date(from: "2026-11-06T02:00:00Z")!
@@ -441,6 +455,11 @@ final class HUDTests: XCTestCase {
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = HUDPreferences(defaults: defaults)
+        // A real pointer over the test case suspends its idle deadline.
+        let pointer = NSEvent.mouseLocation
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) {
+            preferences.placement = pointer.x > screen.frame.midX ? .bottomLeft : .bottomRight
+        }
         let store = UsageStore()
         func report(_ tokens: Int64, cost: Double) -> LiveUsage {
             let summary = UsageSummary(tokens: tokens, tokenBreakdown: TokenBreakdown(input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0),
@@ -649,7 +668,7 @@ final class HUDTests: XCTestCase {
         XCTAssertEqual(dismissals, 0)
     }
 
-    func testMenuReadingsShareOneFontAndOnlyMeasuredSpeedShowsItsUnit() throws {
+    func testMenuReadingsShareOneFontAndKeepSpeedHeadingUnitFree() throws {
         let turn = AgentTurn(id: "turn", sessionId: "session", turnId: "turn", project: "project", model: "model",
                              effort: "medium", startMs: 0, endMs: 5000, durationMs: 5000, ttftMs: nil, generatedTokens: 262,
                              reasoningTokens: nil, requests: 1, toolCalls: 0, toolWaitMs: 0)
@@ -673,11 +692,10 @@ final class HUDTests: XCTestCase {
             }
             let speedTitle = try XCTUnwrap(titles.last)
             let speedValue = try XCTUnwrap(values.last)
+            XCTAssertEqual(speedTitle.stringValue, L("menubar.speed"))
             if summary != nil, let measurement {
-                XCTAssertTrue(speedTitle.stringValue.contains("tok/s"))
                 XCTAssertEqual(speedValue.stringValue, TurnFormat.number(measurement.averageSpeed))
             } else {
-                XCTAssertFalse(speedTitle.stringValue.contains("tok/s"))
                 XCTAssertEqual(speedValue.stringValue, "—")
             }
             XCTAssertEqual(view.frame.height, columns.frame.height + expectedNotesHeight)
@@ -793,8 +811,12 @@ final class HUDTests: XCTestCase {
         // Start fading out, then immediately re-enable before the 140ms fade completes.
         preferences.enabled = false
         try await Task.sleep(for: .milliseconds(40))
+        preferences.theme = .liquidGlass
+        preferences.compact = true
         preferences.enabled = true
         try await Task.sleep(for: .milliseconds(220))
+        XCTAssertTrue(panel.contentView is GlassHUDView)
+        XCTAssertEqual(panel.frame.height, GlassHUDView.soloHeight(true) + 10)
         XCTAssertTrue(panel.isVisible, "Stale fade-out completion must not orderOut a re-shown HUD")
         XCTAssertNotNil(panel.contentView)
 

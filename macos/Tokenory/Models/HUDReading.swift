@@ -1,5 +1,5 @@
 // [INPUT]: Today's all-agent summary and selected display metric.
-// [OUTPUT]: Device-local day windows, exact drum targets, approved braking curve and velocity-continuous retargeting.
+// [OUTPUT]: Device-local day windows, shared visual prefixes, exact drum targets, approved braking curve and velocity-continuous retargeting.
 // [POS]: Pure HUD presentation and motion model; tokens remain exact integers; costs use display-only cents.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -23,7 +23,11 @@ struct LocalUsageDay {
     }
 }
 
-enum HUDMetric: String, CaseIterable { case tokens, cost }
+enum HUDMetric: String, CaseIterable {
+    case tokens, cost
+
+    var displayPrefix: String { self == .cost ? "$" : "" }
+}
 
 struct HUDReading: Equatable {
     let day: String

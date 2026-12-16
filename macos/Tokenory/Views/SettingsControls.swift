@@ -1,5 +1,5 @@
 // [INPUT]: Native controls and the current workspace palette.
-// [OUTPUT]: Settings cards with exterior shadows, edge-aligned disclosure headers, value rows and cancellable native alerts.
+// [OUTPUT]: Click-animated setting controls, cards with exterior shadows, edge-aligned disclosure headers, contextual help and stable captions, value rows and cancellable native alerts.
 // [POS]: Shared presentation helpers for the five preference panes.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -100,7 +100,7 @@ final class PrefSurface: NSView {
 }
 
 @MainActor
-class PrefButton: NSButton {
+class PrefButton: IconButton {
     var callback: (PrefButton) -> Void
     var hover = false
     var isHovered = false
@@ -229,11 +229,30 @@ enum Pref {
         text(value, size: size, color: .secondaryLabelColor, wrap: true, selectable: selectable)
     }
 
-    static func explanation(_ title: String, _ detail: String, selectable: Bool = false) -> NSStackView {
-        column([text(title, size: 12, weight: .semibold), note(detail, selectable: selectable)], gap: 6)
+    static func explanation(_ title: String, _ detail: String, feedback: String? = nil, selectable: Bool = false) -> NSStackView {
+        let message = note(feedback ?? detail, selectable: selectable)
+        if feedback != nil {
+            // Reserve the original caption's wrapped height at the current width.
+            let original = note(detail)
+            original.isHidden = true
+            original.translatesAutoresizingMaskIntoConstraints = false
+            message.addSubview(original)
+            NSLayoutConstraint.activate([
+                original.leadingAnchor.constraint(equalTo: message.leadingAnchor),
+                original.topAnchor.constraint(equalTo: message.topAnchor),
+                original.widthAnchor.constraint(equalTo: message.widthAnchor),
+                message.heightAnchor.constraint(greaterThanOrEqualTo: original.heightAnchor)
+            ])
+        }
+        return column([text(title, size: 12, weight: .semibold), message], gap: 6)
     }
 
     static func symbol(_ name: String, size: CGFloat = 14) -> NSImageView {
+        if name == "chevron.down" || name == "chevron.right" {
+            let glyph = DesktopLineSymbol(name == "chevron.down" ? .chevronDown : .chevronRight, size: size + 2)
+            glyph.contentTintColor = .secondaryLabelColor
+            return glyph
+        }
         let view = NSImageView(image: NSImage(systemSymbolName: name, accessibilityDescription: nil) ?? NSImage())
         view.symbolConfiguration = .init(pointSize: size, weight: .regular)
         view.contentTintColor = .secondaryLabelColor
@@ -265,16 +284,15 @@ enum Pref {
         row([symbol("checkmark.circle"), note(message), space()])
     }
 
-    static func warning(_ title: String, detail: String? = nil, action: NSView? = nil) -> NSView {
-        let box = PrefSurface(WorkspaceStyle.warningSurface, radius: WorkspaceStyle.fieldRadius)
-        let icon = symbol("exclamationmark.circle", size: 12).sized(16, 16)
-        icon.contentTintColor = WorkspaceStyle.warning
-        var labels: [NSView] = [text(title, weight: .semibold, color: WorkspaceStyle.text, wrap: true, selectable: true)]
-        if let detail { labels.append(text(detail, size: 12, color: WorkspaceStyle.subtext, wrap: true, selectable: true)) }
-        var elements: [NSView] = [row([icon, column(labels, gap: 6)], gap: 10, top: true)]
-        if let action { elements.append(action) }
-        pin(row(elements, gap: 16), in: box, x: 10, y: 10)
-        return box
+    static func cancelRecovery(_ cancel: @escaping () -> Void) -> ActionButton {
+        let button = ActionButton(L("action.cancel"), action: cancel)
+        button.bezelStyle = .rounded
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        return button
+    }
+
+    static func retryRow(_ title: String, action: NSView) -> NSView {
+        row([note(title), space(), action])
     }
 
     static func button(_ title: String, enabled: Bool = true, prominent: Bool = false,
@@ -299,8 +317,30 @@ enum Pref {
         return control
     }
 
-    static func toggleRow(_ key: String, value: Bool, change: @escaping (Bool) -> Void) -> NSView {
-        row([text(L(key)), space(), toggle(key, value: value, change: change)])
+    // Non-blocking failures share the existing control row. Show details on demand.
+    static func issueInfo(_ message: String) -> ActionButton {
+        let button = ActionButton("", action: {})
+        button.image = UI.line(.alert, size: 14)
+        button.imagePosition = .imageOnly
+        button.contentTintColor = WorkspaceStyle.warning
+        button.isBordered = false
+        button.toolTip = message
+        button.setAccessibilityLabel(message)
+        button.sized(22, 20)
+        button.invoke = { [weak button] in
+            let label = note(message, selectable: true)
+            label.preferredMaxLayoutWidth = 240
+            let content = NSView()
+            pin(label.sized(240), in: content, x: 14, y: 12)
+            _ = button?.present(content)
+        }
+        return button
+    }
+
+    static func toggleRow(_ key: String, value: Bool, issue: String? = nil, change: @escaping (Bool) -> Void) -> NSView {
+        var items: [NSView] = [text(L(key))]
+        if let issue { items.append(issueInfo(issue)) }
+        return row(items + [space(), toggle(key, value: value, change: change)])
     }
 
     static func dropdown<T: Hashable>(_ key: String, _ value: T, _ options: [T], width: CGFloat? = nil,

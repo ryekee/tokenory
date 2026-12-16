@@ -1,4 +1,4 @@
-// [INPUT]: Local tool sessions, Codex turns with request IDs, independent timing samples and priced records.
+// [INPUT]: Local tool sessions, live descendants, Codex turns with request IDs, independent timing samples and priced records.
 // [OUTPUT]: Tool-scoped conversation identity and distinct current and lifetime speeds for live and historical reads.
 // [POS]: Conversation IPC contract and formatting shared by the menu and Conversations.
 import Foundation
@@ -8,6 +8,7 @@ struct ConversationQuery: Encodable, Sendable, Equatable {
     var filter = UsageFilter()
     var search = ""
     var activeOnly = false
+    var speedOnly = false
     var threadId: String?
     var threadClient: String?
     var timingsOnly = false
@@ -34,6 +35,13 @@ struct ConversationTiming: Decodable, Equatable, Sendable {
     var speed: Double? { durationMs > 0 ? Double(generatedTokens) * 1000 / Double(durationMs) : nil }
 }
 
+struct LiveChild: Decodable, Equatable, Sendable {
+    let id: String
+    let name: String?
+    let speed: Double?
+    let fast: Bool
+}
+
 struct ConversationSummary: Decodable, Equatable, Sendable {
     let client: String
     let id: String
@@ -50,6 +58,8 @@ struct ConversationSummary: Decodable, Equatable, Sendable {
     let partial: Bool
     let requests: Int64?
     let records: Int
+    var children: [LiveChild]? = nil
+    var fast: Bool? = nil
     var conversationID: UsageConversation.ID { .init(client: client, sessionId: id) }
     var active: Bool { expiresMs != nil }
     var name: String { title ?? clientName(client) + " · " + String(id.suffix(8)) }

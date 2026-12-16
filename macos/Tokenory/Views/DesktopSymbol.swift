@@ -1,4 +1,4 @@
-// [INPUT]: Desktop workspace roles, including the next-month outlook.
+// [INPUT]: Desktop workspace roles, including mobile settings and the next-month outlook.
 // [OUTPUT]: Original-color, appearance-aware Kubai Duo Tone assets at the requested size.
 // [POS]: Shared workspace icon mapping; tool and provider brands use BrandIcon.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -25,6 +25,7 @@ enum DesktopGlyph: String, CaseIterable {
     case hudSettings = "app-window"
     case subagents = "workflow"
     case toolsAndModels = "layers"
+    case mobileSettings = "smartphone"
     case syncSettings = "cloud"
     case dataSettings = "hard-drive"
     case aboutSettings = "book-open"

@@ -303,7 +303,7 @@ final class DeviceCloudSyncTests: XCTestCase {
         store.filter = selection
         await store.refreshSelection(selection)
         XCTAssertEqual(store.combinedOverview?.summary.tokens, 140)
-        XCTAssertEqual(store.reportLoadError, "Exact local report timed out")
+        XCTAssertEqual(store.reportLoadError, L("error.timeout"))
 
         store.recordsAreActive = true
         await store.refreshSelection(selection)

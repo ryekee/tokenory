@@ -1,5 +1,5 @@
 // [INPUT]: AppKit controls with closures, choices, native views and localized strings.
-// [OUTPUT]: Shared layout, cards with exterior shadows, selection, popover, Fast indicator, status and error controls.
+// [OUTPUT]: Click-triggered icon motion, shared layout, cards with exterior shadows, selection, popover, Fast indicator, status and error controls.
 // [POS]: Stateless building blocks for workspaces. Controllers own data and tasks.
 import AppKit
 import Observation
@@ -55,7 +55,13 @@ enum UI {
     }
     static func icon(_ symbol: String, _ label: String, _ action: @escaping () -> Void) -> ActionButton {
         let b = ActionButton("", action: action)
-        b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+        switch symbol {
+        case "chevron.left": b.image = line(.chevronLeft, size: 14)
+        case "chevron.right": b.image = line(.chevronRight, size: 14)
+        case "xmark": b.image = line(.close, size: 14)
+        case "info.circle": b.image = line(.info, size: 15)
+        default: b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+        }
         b.isBordered = false
         b.imagePosition = .imageOnly
         b.setAccessibilityLabel(label)
@@ -207,7 +213,7 @@ final class FastMark: NSImageView {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 }
 
-class ActionButton: NSButton {
+class ActionButton: IconButton {
     var invoke: () -> Void
     var popup: NSPopover?
     var hoverBackground = true
@@ -389,8 +395,7 @@ final class WorkspaceDropdown<Value: Hashable>: ActionButton {
         super.init("", action: {})
         invoke = { [weak self] in self?.open() }
         setSelection(value)
-        let chevron = NSImageView(image: NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)!)
-        chevron.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
+        let chevron = DesktopLineSymbol(.chevronDown, size: 12)
         chevron.translatesAutoresizingMaskIntoConstraints = false
         addSubview(chevron)
         chevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10).isActive = true

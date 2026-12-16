@@ -1,5 +1,5 @@
 // [INPUT]: Sparkle 会话、更新清单、用户选择和应用语言。
-// [OUTPUT]: 原生更新操作和菜单栏内联检查状态。
+// [OUTPUT]: 本地化失败指引、原生更新操作和菜单栏内联检查状态。
 // [POS]: 在主线程协调菜单栏、设置和计划更新。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -54,7 +54,7 @@ final class UpdateChecker: NSObject, ObservableObject, SPUStandardUserDriverDele
 
     func start() {
         do { try updater.start() }
-        catch { startupError = error.localizedDescription }
+        catch { startupError = L("recovery.updater") }
     }
 
     func check() {
@@ -110,8 +110,8 @@ final class UpdateChecker: NSObject, ObservableObject, SPUStandardUserDriverDele
         if noUpdate {
             inlineStatus = .upToDate
             scheduleInlineReset(after: 3.5)
-        } else if let failure {
-            inlineStatus = .failed(failure.localizedDescription)
+        } else if failure != nil {
+            inlineStatus = .failed(L("recovery.update_check"))
             scheduleInlineReset(after: 4)
         } else {
             inlineStatus = .idle

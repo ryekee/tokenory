@@ -1,5 +1,5 @@
 // [INPUT]: Observable ledger, device scope, menu selections with tool and session IDs, visibility and toolbar actions.
-// [OUTPUT]: Retained pages, separate Conversations and Details sidebar entries, a unified native toolbar and a resizable sidebar.
+// [OUTPUT]: Speed HUD opens the list or one conversation. Back to Today preserves the selected span. Sidebar collection status owns scan feedback. 32 pt mobile download sidebar entry, sidebar retry for retained conversations, centered page recovery, retained pages, separate Conversations and Details sidebar entries, a unified native toolbar and a resizable sidebar.
 // [POS]: Sizes pages before their first report and pauses queries and sidebar time updates while hidden.
 import AppKit
 import Observation
@@ -124,7 +124,7 @@ private final class FloatingSidebarShell: NSView {
 /// Clickable relative-time status trigger at the bottom of the floating sidebar.
 private final class SidebarStatusTrigger: ActionButton {
     private let dot = NSView()
-    private let spinner = UI.spinner()
+    private let refreshIcon = CenteredSpinIconLayer()
     private let label = UI.label("", 11, .medium, WorkspaceStyle.subtext)
     private var spinning = false
     private var hovered = false
@@ -138,13 +138,14 @@ private final class SidebarStatusTrigger: ActionButton {
         dot.layer?.cornerRadius = 3
         dot.layer?.masksToBounds = false
         dot.setAccessibilityElement(false)
-        spinner.controlSize = .mini
-        spinner.isHidden = true
-        spinner.setAccessibilityElement(false)
+        wantsLayer = true
+        layer?.addSublayer(refreshIcon)
+        refreshIcon.isHidden = true
+        refreshIcon.setIcon(UI.line(.refresh, size: 14), size: 14, scale: NSScreen.main?.backingScaleFactor ?? 2)
+        setAccessibilityIdentifier("sidebar-refresh-status")
         label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         label.setAccessibilityElement(false)
         addSubview(dot)
-        addSubview(spinner)
         addSubview(label)
     }
 
@@ -172,15 +173,25 @@ private final class SidebarStatusTrigger: ActionButton {
         needsDisplay = true
     }
 
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        refreshIcon.updateContents(scale: window?.backingScaleFactor ?? 2)
+    }
+
+    func pause() {
+        refreshIcon.setSpinning(false, key: "tokenory.refresh.spin", reduceMotion: true)
+    }
+
     func configure(text: String, dotColor: NSColor, spinning: Bool) {
         if label.stringValue != text { label.stringValue = text }
         self.spinning = spinning
         dot.isHidden = spinning
-        spinner.isHidden = !spinning
+        refreshIcon.isHidden = !spinning
+        refreshIcon.setSpinning(spinning, key: "tokenory.refresh.spin",
+                                reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         if spinning {
-            spinner.startAnimation(nil)
+            refreshIcon.setTint(WorkspaceStyle.text)
         } else {
-            spinner.stopAnimation(nil)
             dot.layer?.backgroundColor = dotColor.cgColor
             dot.layer?.shadowColor = dotColor.cgColor
             dot.layer?.shadowRadius = 3
@@ -194,7 +205,10 @@ private final class SidebarStatusTrigger: ActionButton {
         super.layout()
         let h = bounds.height
         if spinning {
-            spinner.frame = NSRect(x: 6, y: (h - 12) / 2, width: 12, height: 12)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            refreshIcon.position = CGPoint(x: 11, y: h / 2)
+            CATransaction.commit()
             label.frame = NSRect(x: 23, y: (h - 15) / 2, width: max(0, bounds.width - 28), height: 15)
         } else {
             dot.frame = NSRect(x: 8, y: (h - 6) / 2, width: 6, height: 6)
@@ -211,7 +225,7 @@ private final class SidebarStatusTrigger: ActionButton {
 }
 
 private final class TabButton: ActionButton {
-    private let icon: NSImage
+    private let icon: DesktopSymbol
     var active = false {
         didSet {
             needsDisplay = true
@@ -221,10 +235,11 @@ private final class TabButton: ActionButton {
     private var hover = false
     private var area: NSTrackingArea?
     init(section: DashboardSection, action: @escaping () -> Void) {
-        icon = NativeImage.asset(section.icon.assetName, size: 18, template: false)
+        icon = DesktopSymbol(section.icon, size: 18)
         super.init(section.title, action: action)
         hoverBackground = false
         isBordered = false
+        addSubview(icon)
         setAccessibilityLabel(section.title)
         setAccessibilityIdentifier("sidebar-" + section.rawValue)
     }
@@ -244,16 +259,22 @@ private final class TabButton: ActionButton {
         hover = false
         needsDisplay = true
     }
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+
+    override func layout() {
+        super.layout()
+        icon.frame = NSRect(x: 12, y: (bounds.height - 18) / 2, width: 18, height: 18)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         if !active && (hover || isHighlighted) {
             NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.10 : 0.055).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10).fill()
         }
         let key = window?.isKeyWindow != false
-        icon.draw(
-            in: NSRect(x: 12, y: (bounds.height - 18) / 2, width: 18, height: 18), from: .zero, operation: .sourceOver,
-            fraction: key ? 1 : 0.45, respectFlipped: true, hints: nil)
-        let textColor = (active ? WorkspaceStyle.selection : WorkspaceStyle.text).withAlphaComponent(key ? 1 : 0.45)
+        let alpha: CGFloat = key ? 1 : 0.45
+        if icon.alphaValue != alpha { icon.alphaValue = alpha }
+        let textColor = (active ? WorkspaceStyle.selection : WorkspaceStyle.text).withAlphaComponent(alpha)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: bounds.width < 136 ? 12 : 13, weight: active ? .semibold : .medium),
             .foregroundColor: textColor,
@@ -280,6 +301,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
     private var sidebarWidth: CGFloat = 204
     private var tabs = [DashboardSection: TabButton]()
     private let indicator = NativeCard()
+    private let mobileDownload: MobileDownloadRow?
     private let statusTrigger = SidebarStatusTrigger()
     private let settings = ActionButton("", action: { openSettings() })
     private let warning = ActionButton("", action: {})
@@ -293,8 +315,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
     private var conversation: ConversationPicker!
     private var previous: ActionButton!
     private var next: ActionButton!
-    private var scan: ActionButton!
-    private let spinner = UI.spinner()
+    private var today: ActionButton!
     private var previousSection: DashboardSection?
     private var previousFilter: UsageFilter?
     private var previousScope: OverviewDeviceScope?
@@ -303,14 +324,13 @@ final class DashboardView: TopView, NSToolbarDelegate {
     private var progressTask: Task<Void, Never>?
     private var pending = false
     private var progressStart: ContinuousClock.Instant?
-    private var firstLoad = false
     private var observation = 0
     private var retainedOverview: UsageReport?
     private var overview: OverviewView?
     private var records: RecordWorkspace?
     private var conversationPage: ConversationsView?
 
-    func openConversation(_ id: UsageConversation.ID) {
+    func openConversation(_ id: UsageConversation.ID?) {
         store.conversations.open(id)
         if section == .conversations { refresh() } else { show(.conversations) }
     }
@@ -324,6 +344,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
     init(store: UsageStore, defaults: UserDefaults = .standard) {
         self.store = store
         self.defaults = defaults
+        mobileDownload = MobileDownloadRow(defaults: defaults)
         super.init(frame: .zero)
         let width = defaults.double(forKey: "dashboard.sidebarWidth")
         sidebarWidth = width == 0 ? 204 : min(240, max(160, width))
@@ -374,8 +395,15 @@ final class DashboardView: TopView, NSToolbarDelegate {
         warning.contentTintColor = WorkspaceStyle.warning
         warning.invoke = { [weak self] in
             guard let self else { return }
-            self.warning.present(WorkspaceWarningDetails(self.warnings), edge: .maxY)
+            let actions = self.warnings.map { issue in
+                WorkspaceWarning(title: issue.title, detail: issue.detail, action: issue.action) { [weak self] in
+                    self?.warning.popup?.performClose(nil)
+                    issue.retry()
+                }
+            }
+            self.warning.present(WorkspaceWarningDetails(actions), edge: .maxY)
         }
+        if let mobileDownload { sidebar.addSubview(mobileDownload) }
         for v in [statusTrigger, settings, warning] as [NSView] { sidebar.addSubview(v) }
         spacerWidth = spacer.widthAnchor.constraint(equalToConstant: 130)
         spacerWidth.isActive = true
@@ -397,6 +425,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
             remoteTask?.cancel()
             reportTask?.cancel()
             progressTask?.cancel()
+            statusTrigger.pause()
             setStatusTimer(active: false)
             return
         }
@@ -433,20 +462,17 @@ final class DashboardView: TopView, NSToolbarDelegate {
         dates = UsageDatePicker(store: store)
         previous = ActionButton("") { [weak self] in self?.store.stepDateRange(.earlier) }
         next = ActionButton("") { [weak self] in self?.store.stepDateRange(.later) }
-        scan = ActionButton("") { [weak self] in self?.store.scan() }
+        today = ActionButton("") { [weak self] in self?.store.stepDateRange(.latest) }
+        today.setAccessibilityIdentifier("dashboard-today")
         for (b, glyph, label) in [
             (previous!, DesktopLineGlyph.chevronLeft, "calendar.previous_range"),
-            (next!, .chevronRight, "calendar.next_range"), (scan!, .refresh, "action.scan"),
+            (next!, .chevronRight, "calendar.next_range"), (today!, .today, "calendar.back_to_today"),
         ] {
             b.image = UI.line(glyph)
             b.imagePosition = .imageOnly
             b.setAccessibilityLabel(L(label))
             b.toolTip = L(label)
         }
-        scan.addSubview(spinner)
-        spinner.translatesAutoresizingMaskIntoConstraints = false
-        spinner.centerXAnchor.constraint(equalTo: scan.centerXAnchor).isActive = true
-        spinner.centerYAnchor.constraint(equalTo: scan.centerYAnchor).isActive = true
         conversation.widthAnchor.constraint(lessThanOrEqualToConstant: 150).isActive = true
         let bar = NSToolbar(identifier: "Tokenory.dashboard")
         bar.delegate = self
@@ -461,7 +487,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
     }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [
-            .init("sidebar"), .init("filters"), .init("conversation"), .flexibleSpace, .init("dates"), .init("scan"),
+            .init("sidebar"), .init("filters"), .init("conversation"), .flexibleSpace, .init("dates"), .init("today"),
             .init("reconnect"),
         ]
     }
@@ -487,9 +513,9 @@ final class DashboardView: TopView, NSToolbarDelegate {
         case "dates":
             item.view = UI.row([dates!, previous!, next!], gap: 2)
             item.label = L("field.date")
-        case "scan":
-            item.view = scan
-            item.label = L("action.scan")
+        case "today":
+            item.view = today
+            item.label = L("calendar.back_to_today")
         case "reconnect": item.view = ActionButton(L("action.reconnect"), action: store.start)
         default: return nil
         }
@@ -542,6 +568,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
     private func render() {
         let visible = store.dashboardIsVisible
         if !visible {
+            statusTrigger.pause()
             setStatusTimer(active: false)
             if let report = retainedOverview { overview?.update(report: report, scope: scope, isActive: false) }
             turns?.pause()
@@ -550,6 +577,22 @@ final class DashboardView: TopView, NSToolbarDelegate {
             remoteTask = nil
             return
         }
+        let blocking = WorkspaceWarning.writer(store) ?? (
+            !store.connected && store.report == nil && store.needsConnection
+            ? WorkspaceWarning.global(store) : nil)
+        if let conflict = blocking {
+            setProgress(false)
+            for item in ["filters", "conversation", "dates", "today", "reconnect"] {
+                showToolbarItem(item, show: false)
+            }
+            warnings = []
+            warning.isHidden = true
+            statusTrigger.isHidden = false
+            updateSidebarStatus()
+            displayFallback(WorkspaceRecoveryView(conflict, glyph: store.olderApp == nil ? .cache : .hudSettings))
+            return
+        }
+        if fallbackView is WorkspaceRecoveryView { displayPage(nil) }
         let scope = self.scope
         let threads = section == .conversations
         let inspectingThread = threads && store.conversations.threadID != nil
@@ -592,10 +635,12 @@ final class DashboardView: TopView, NSToolbarDelegate {
         dates.refresh()
         previous.isEnabled = store.steppedDateRange(.earlier) != nil
         next.isEnabled = store.steppedDateRange(.later) != nil
+        today.isEnabled = next.isEnabled
         conversation.refresh()
         showToolbarItem("filters", show: !inspectingThread)
         showToolbarItem("conversation", show: section == .details)
         showToolbarItem("dates", show: !inspectingThread)
+        showToolbarItem("today", show: !inspectingThread)
         var report: UsageReport?
         if remote, case .remote(let id) = scope {
             report = store.cloud.remote(for: filter)[id]
@@ -606,14 +651,13 @@ final class DashboardView: TopView, NSToolbarDelegate {
         }
         let error = threads || (allowPreview && store.reportIsProvisional && store.reportFilter == filter) ? nil : store.reportLoadError
         let waiting = section != .turns && !threads && error == nil && (report == nil || (!remote && store.loading))
-        setProgress(waiting, first: report == nil)
-        let spinning = store.scanRequested || (progressStart != nil && !firstLoad && error == nil && section != .turns)
-        if spinning { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
-        scan.image = spinning ? NSImage(size: .init(width: 16, height: 16)) : UI.line(.refresh)
-        scan.isEnabled = !store.scanInProgress && store.connected
-        scan.setAccessibilityValue(store.scanInProgress ? L("status.scanning") : spinning ? L("usage.loading_stats") : "")
-        showToolbarItem("reconnect", show: !store.connected && store.errorAction != .reconnect && error == nil)
+        setProgress(waiting && report == nil)
+        showToolbarItem("reconnect", show: !store.connected && !store.needsConnection && error == nil)
         var issues: [WorkspaceWarning] = []
+        if threads, let error = store.conversations.error, store.conversations.report != nil {
+            issues.append(.init(title: L("conversation.refresh_failed"), detail: error, action: L("action.retry"),
+                                retry: { [store] in store.conversations.refreshPage() }))
+        }
         if section != .turns, report != nil, let error {
             let range = store.reportFilter.flatMap { f in
                 f.from.flatMap { from in f.to.map { Localization.dateRange(from, $0) } }
@@ -630,7 +674,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
             issues.append(TurnsView.warning(message, store: store, displayed: displayed))
         }
         if let issue = WorkspaceWarning.global(store),
-            !(store.errorAction == .reconnect && section != .turns && !store.connected && error == store.error)
+            !(store.needsConnection && section != .turns && !store.connected && error == store.error)
         {
             issues.append(issue)
         }
@@ -650,7 +694,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
             turns = page
             displayPage(page)
             page.update()
-        } else if firstLoad && progressStart != nil && error == nil {
+        } else if progressStart != nil && error == nil {
             if fallbackView == nil {
                 let view: NSView =
                     section == .overview
@@ -681,17 +725,17 @@ final class DashboardView: TopView, NSToolbarDelegate {
                 view.update(report: report, active: true)
             }
         } else if let error {
-            displayFallback(
-                WorkspaceWarning(
-                    title: L("usage.report_failed"), detail: error, action: L("action.retry"),
-                    retry: { [store] in Task { await store.retryReport() } }
-                ).card(width: max(320, bounds.width - sidebarWidth - 44)))
+            let issue = WorkspaceWarning(
+                title: L(section == .details ? "recovery.records" : "usage.report_failed"), detail: error, action: L("action.retry"),
+                retry: { [store] in Task { await store.retryReport() } })
+            displayFallback(WorkspaceRecoveryView(issue, glyph: section == .details ? .records : .overview))
         } else {
             displayPage(nil)
         }
     }
     private func updateSidebarStatus() {
         guard store.dashboardIsVisible, !statusTrigger.isHidden else {
+            statusTrigger.pause()
             setStatusTimer(active: false)
             return
         }
@@ -703,7 +747,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
         setStatusTimer(active: status.showsRelativeTime)
     }
 
-    private func setProgress(_ value: Bool, first: Bool) {
+    private func setProgress(_ value: Bool) {
         guard value != pending else { return }
         pending = value
         progressTask?.cancel()
@@ -713,7 +757,6 @@ final class DashboardView: TopView, NSToolbarDelegate {
                 try? await Task.sleep(for: .milliseconds(300))
                 guard !Task.isCancelled else { return }
                 self?.progressStart = .now
-                self?.firstLoad = first
             } else if let began = self?.progressStart {
                 try? await Task.sleep(until: began.advanced(by: .milliseconds(500)), clock: .continuous)
                 guard !Task.isCancelled else { return }
@@ -769,6 +812,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
         indicator.frame = tabs[section]?.frame ?? .zero
 
         let footerY = shellHeight - 38
+        mobileDownload?.frame = NSRect(x: tabInset + 2, y: footerY - 36, width: shellWidth - 18, height: 32)
         settings.frame = NSRect(x: shellWidth - 36, y: footerY + 1, width: 28, height: 28)
         statusTrigger.frame = NSRect(x: tabInset, y: footerY + 2, width: max(40, shellWidth - 48), height: 26)
         warning.frame = NSRect(x: tabInset + 2, y: footerY + 1, width: max(40, shellWidth - 48), height: 28)
@@ -783,7 +827,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
     private func pageFrame(for page: NSView) -> NSRect {
         let top = toolbarHeight
         let area = NSRect(x: sidebarWidth, y: top, width: max(0, bounds.width - sidebarWidth), height: max(0, bounds.height - top))
-        if page === overview || page === turns { return area }
+        if page === overview || page === turns || page is WorkspaceRecoveryView { return area }
         if page is NSProgressIndicator {
             return NSRect(x: area.midX - 8, y: area.midY - 8, width: 16, height: 16)
         }

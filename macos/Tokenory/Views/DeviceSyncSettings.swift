@@ -1,8 +1,21 @@
 // [INPUT]: Private-library state, ledger operations and deliberate user actions.
-// [OUTPUT]: iCloud controls, storage, import and backup cards with non-destructive defaults.
+// [OUTPUT]: Sync and backup feedback in the existing descriptions, read-only checks for pending deletions.
 // [POS]: Data and sync pane, active only while the user visits the pane.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
+
+enum CloudStorageAction: Equatable {
+    case delete, verifyDevice, verifyAll
+
+    static func available(devicePending: Bool, allPending: Bool) -> [Self] {
+        switch (devicePending, allPending) {
+        case (false, false): [.delete]
+        case (true, false): [.verifyDevice]
+        case (false, true): [.verifyAll]
+        case (true, true): [.verifyDevice, .verifyAll]
+        }
+    }
+}
 
 extension PrefSession {
     func dataCards() -> [NSView] {
@@ -30,71 +43,87 @@ extension PrefSession {
                 if value { await sync.enable() } else { await sync.stop() }
             }
         }
-        var rows: [NSView] = [Pref.row([Pref.explanation(L("settings.cloud"), L("cloud.scope")), toggle], gap: 16, top: true)]
-        if sync.enabled || sync.busy || sync.managing || sync.lastContact != nil {
-            var status: [NSView] = []
-            if let date = sync.lastContact { status.append(PrefSyncTime(date)) }
-            status += [Pref.space(), Pref.activity(sync.busy || sync.managing)]
-            if sync.enabled {
-                status.append(Pref.button(L("cloud.refresh"), enabled: !sync.busy && !sync.managing) {
-                    sync.refresh(localChanged: true)
-                })
+        let pending = sync.hasUnconfirmedDeviceDeletion || sync.hasUnconfirmedAllDeletion
+        let refreshing = sync.busy || sync.managing
+        var message = sync.message
+        if pending, message == L("sync.issue.pendingDeletion") { message = nil }
+        if sync.enabled, sync.managementError == nil, message == L("sync.issue.connection") {
+            message = L("sync.automatic_retry")
+        }
+        var rows: [NSView] = [Pref.row([Pref.explanation(L("settings.cloud"), L("cloud.scope"), feedback: message,
+                                                      selectable: true), toggle], gap: 16, top: true)]
+        var status: [NSView] = []
+        if let date = sync.lastContact { status.append(PrefSyncTime(date)) }
+        if refreshing || (sync.enabled && !pending) || !status.isEmpty {
+            status += [Pref.space(), Pref.activity(refreshing)]
+            if sync.enabled && !pending {
+                status.append(Pref.button(L("cloud.refresh"), enabled: !refreshing) { sync.refresh(localChanged: true) })
             }
             rows.append(Pref.row(status))
         }
         if sync.pausing { rows.append(Pref.note(L("cloud.pausing"))) }
-        if let message = sync.message { rows.append(Pref.warning(message)) }
         if let notice = sync.compatibilityNotice { rows.append(Pref.note(notice)) }
         return Pref.card(rows)
     }
 
     private func storageControls(_ sync: DeviceSyncStore) -> NSView {
-        let options = [L("cloud.deleteDevice"), L("cloud.deleteAll")]
-        let removal = Pref.button(L("cloud.delete_data"), enabled: !sync.managing) { [weak self] in
-            guard !sync.managing, let window = self?.window else { return }
-            Pref.confirm(window, title: L("cloud.choose_delete_scope"), detail: "", actions: options) { index in
-                let all = index == 1
-                Pref.confirm(window, title: options[index], detail: L(all ? "cloud.confirmAll" : "cloud.confirmDevice"),
-                             actions: [options[index]]) { _ in
-                    guard !sync.managing else { return }
-                    Task { await sync.delete(all: all) }
+        let available = CloudStorageAction.available(devicePending: sync.hasUnconfirmedDeviceDeletion,
+                                                     allPending: sync.hasUnconfirmedAllDeletion)
+        let controls: [NSView] = available.map { action in
+            switch action {
+            case .delete:
+                return Pref.button(L("cloud.delete_data"), enabled: !sync.managing) { [weak self] in
+                    self?.confirmCloudRemoval(sync)
+                }
+            case .verifyDevice, .verifyAll:
+                let all = action == .verifyAll
+                return Pref.button(L(all ? "cloud.checkAllDeletion" : "cloud.checkDeviceDeletion"), enabled: !sync.managing) {
+                    Task { await sync.confirmPreviousDeletion(all: all) }
                 }
             }
-        }
-        var controls: [NSView] = [removal]
-        if sync.hasUnconfirmedDeviceDeletion {
-            controls.append(Pref.button(L("cloud.checkDeviceDeletion"), enabled: !sync.managing) {
-                Task { await sync.confirmPreviousDeletion(all: false) }
-            })
-        }
-        if sync.hasUnconfirmedAllDeletion {
-            controls.append(Pref.button(L("cloud.checkAllDeletion"), enabled: !sync.managing) {
-                Task { await sync.confirmPreviousDeletion(all: true) }
-            })
         }
         let actions = NSStackView(views: controls)
         actions.orientation = .vertical
         actions.alignment = .trailing
         actions.spacing = 8
         actions.setHuggingPriority(.required, for: .horizontal)
-        return Pref.card([Pref.row([Pref.explanation(L("cloud.storage"), L("cloud.pauseNote")), actions], gap: 16, top: true)])
+        return Pref.card([Pref.row([Pref.explanation(L("cloud.storage"), L("cloud.pauseNote"),
+                                                feedback: available == [.delete] ? nil : L("sync.pending_note")), actions], gap: 16, top: true)])
     }
 
-    private func backupCard() -> NSView {
-        let menu = Pref.menu(L("data.backup_management"), enabled: !busy, actions: [
-            (L("data.backup"), backup), (L("data.restore"), chooseRestore)
-        ])
-        var rows: [NSView] = [Pref.row([Pref.explanation(L("data.backups"), L("data.backup_note")), menu], gap: 20, top: true)]
-        if let status = ledgerStatus {
-            switch status.phase {
-            case .pending: rows.append(Pref.row([Pref.activity(), Pref.note(status.message), Pref.space()]))
-            case .succeeded: rows.append(Pref.success(status.message))
-            case .failed(let detail):
-                rows.append(Pref.warning(status.message, detail: detail, action: Pref.button(L("action.retry"), enabled: !busy) { [self] in
-                    retry(status.operation)
-                }))
+    private func confirmCloudRemoval(_ sync: DeviceSyncStore) {
+        guard !sync.managing, !sync.hasUnconfirmedDeviceDeletion, !sync.hasUnconfirmedAllDeletion, let window else { return }
+        let options = [L("cloud.deleteDevice"), L("cloud.deleteAll")]
+        Pref.confirm(window, title: L("cloud.choose_delete_scope"), detail: "", actions: options) { index in
+            let all = index == 1
+            Pref.confirm(window, title: options[index], detail: L(all ? "cloud.confirmAll" : "cloud.confirmDevice"),
+                         actions: [options[index]]) { _ in
+                Task {
+                    guard !sync.managing, !sync.hasUnconfirmedDeviceDeletion, !sync.hasUnconfirmedAllDeletion else { return }
+                    await sync.delete(all: all)
+                }
             }
         }
+    }
+
+    func backupCard() -> NSView {
+        var note: String?
+        var backupTitle = L("data.backup")
+        var restoreTitle = L("data.restore")
+        if let status = ledgerStatus {
+            switch status.phase {
+            case .pending, .succeeded: note = status.message
+            case .failed(let detail):
+                note = status.message + " " + detail
+                if status.operation == .restore { restoreTitle = L("data.choose_backup") }
+                else { backupTitle = L("export.choose_again") }
+            }
+        }
+        let menu = Pref.menu(L("data.backup_management"), enabled: !busy, actions: [
+            (backupTitle, backup), (restoreTitle, chooseRestore)
+        ])
+        let rows = [Pref.row([Pref.explanation(L("data.backups"), L("data.backup_note"), feedback: note, selectable: true),
+                              Pref.activity(ledgerStatus?.isPending == true), menu], gap: 10, top: true)]
         return Pref.card(rows, gap: 12)
     }
 }

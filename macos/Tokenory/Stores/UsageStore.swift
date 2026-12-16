@@ -1,5 +1,5 @@
 // [INPUT]: 接收引擎报告、目录和设置协议。
-// [OUTPUT]: 对话动态按可见区域读取。当日实时刷新只读取用量和工具分组。复用后台设备快照投影，按设备读取洞察、活动日历与历史趋势，区分所选维度的全年读取、空态与重试；后台整理回合与价格目录，按设置分区取数。
+// [OUTPUT]: 日期支持按原跨度回到今天，账本占用时等待释放并自动恢复，启动超时则结束尚未就绪的 worker。菜单与时速表按需共享对话活动流。当日实时刷新只读取用量和工具分组。复用后台设备快照投影，按设备读取洞察、活动日历与历史趋势，区分所选维度的全年读取、空态与重试；后台整理回合与价格目录，按设置分区取数。
 // [POS]: 原生界面与 worker 的状态边界。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -21,8 +21,8 @@ enum UsageDateRange: String, CaseIterable {
 
 @MainActor @Observable
 final class UsageStore {
-    enum DateStep { case earlier, later }
-    enum ErrorAction { case refresh, reconnect, acknowledge }
+    enum DateStep { case earlier, later, latest }
+    enum ErrorAction { case refresh, reconnect, reinstall, acknowledge }
 
     enum ManagementSection { case prices, collection, data }
     private enum Recovery: Equatable {
@@ -200,6 +200,7 @@ final class UsageStore {
     private var failure: Failure?
     var error: String? { errorAction == nil ? nil : failure?.message }
     var errorAction: ErrorAction? { failure?.action }
+    var needsConnection: Bool { errorAction == .reconnect || errorAction == .reinstall }
     var sources: JSONValue = .null
     private(set) var sourcesError: String?
     private var sourcesGeneration = 0
@@ -222,12 +223,13 @@ final class UsageStore {
     private var requestedActivityFilter: UsageFilter?
     private var activityGeneration = 0
 
-    init(engine: EngineClient? = nil, directory: URL? = nil, cloud: DeviceSyncStore? = nil) {
+    init(engine: EngineClient? = nil, directory: URL? = nil, cloud: DeviceSyncStore? = nil,
+         conversations: ConversationStore? = nil) {
         let primaryLedger = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/Tokenory")
         let directory = directory ?? ProcessInfo.processInfo.environment["TOKENORY_DATA_DIR"].map { URL(fileURLWithPath: $0) } ?? primaryLedger
         dataDirectory = directory
         self.engine = engine ?? EngineClient(helper: Bundle.main.bundleURL.appending(path: "Contents/Helpers/tokenory"), directory: directory)
-        self.conversations = ConversationStore { [engine = self.engine] query in
+        self.conversations = conversations ?? ConversationStore { [engine = self.engine] query in
             try await engine.request("conversationReport", payload: .encode(query), as: ConversationReport.self)
         }
         self.cloud = cloud ?? DeviceSyncStore(engine: self.engine, usesDefaultLedger: directory.standardizedFileURL.path == primaryLedger.standardizedFileURL.path)
@@ -235,23 +237,75 @@ final class UsageStore {
         updateDateRange()
     }
     static func day(_ date: Date) -> String { Localization.dayKey(date) }
+    @ObservationIgnored private var startup: Task<Void, Never>?
+    private(set) var writerBlocked = false
+    private(set) var olderApp: LaunchCoordinator.Peer?
+
+    func cancelStartup() {
+        startup?.cancel()
+        startup = nil
+    }
+
+    func retryWriter() {
+        olderApp?.requestQuit()
+        start()
+    }
+
     func start() {
+        cancelStartup()
         if eventTask == nil {
             eventTask = Task { [weak self, engine] in
                 for await event in engine.events { guard let self else { return }; await consume(event) }
             }
             scheduleDayRefresh()
         }
-        Task {
+        startup = Task { [weak self, engine] in
+            guard !Task.isCancelled else { return }
             do {
                 try await engine.start()
-                connected = true
-                if errorAction != .reconnect { dismissError() }
-                cloud.start()
-                await refresh()
+                // A successful spawn does not imply that the worker acquired the ledger.
+                try await Task.sleep(for: engine.requestTimeout)
+                guard let self, !self.connected, !Task.isCancelled, await engine.stopIfUnready(), !Task.isCancelled else { return }
+                self.clearWriterConflict()
+                self.recordFailure(L("error.timeout"), action: .reconnect)
             } catch {
-                connected = false
-                recordFailure(error.localizedDescription, action: .reconnect)
+                guard let self, !Task.isCancelled else { return }
+                self.connected = false
+                self.clearWriterConflict()
+                let missing = (error as? EngineError)?.code == "missingHelper"
+                self.recordFailure(UserFacingError.message(error), action: missing ? .reinstall : .reconnect)
+            }
+        }
+    }
+
+    private func clearWriterConflict() {
+        writerBlocked = false
+        olderApp = nil
+    }
+
+    private func waitForWriter() {
+        cancelStartup()
+        startup = Task { [weak self, engine] in
+            // Allow a normal upgrade to finish without flashing an alert. Back off for long waits.
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !Task.isCancelled {
+                let delayed = ContinuousClock.now >= deadline
+                do { try await Task.sleep(for: delayed ? .seconds(2) : .milliseconds(200)) }
+                catch { return }
+                let busy = await engine.writerIsBusy()
+                guard let self, !Task.isCancelled else { return }
+                if !busy {
+                    self.start()
+                    return
+                }
+                if (!self.writerBlocked || self.olderApp?.isTerminated == true), ContinuousClock.now >= deadline {
+                    let older = await LaunchCoordinator.runningOlderApp(in: self.dataDirectory)
+                    guard !Task.isCancelled else { return }
+                    self.writerBlocked = true
+                    self.olderApp = older
+                    let message = self.olderApp.map { LF("ledger.older.detail", $0.version) } ?? L("ledger.busy.detail")
+                    self.recordFailure(message, action: .reconnect)
+                }
             }
         }
     }
@@ -283,6 +337,7 @@ final class UsageStore {
     }
 
     func retryReport() async {
+        if writerBlocked { retryWriter(); return }
         guard connected else {
             reportFailure = nil
             dismissError()
@@ -335,11 +390,11 @@ final class UsageStore {
         let days: Int
         switch step {
         case .earlier: days = -length
-        case .later:
+        case .later, .latest:
             let today = calendar.startOfDay(for: now)
             guard let available = calendar.dateComponents([.day], from: to, to: today).day,
                   available > 0 else { return nil }
-            days = min(length, available)
+            days = step == .latest ? available : min(length, available)
         }
         guard let start = calendar.date(byAdding: .day, value: days, to: from),
               let end = calendar.date(byAdding: .day, value: days, to: to) else { return nil }
@@ -517,7 +572,7 @@ final class UsageStore {
             }
         } catch {
             if isCurrent() {
-                reportFailure = (selection, error.localizedDescription)
+                reportFailure = (selection, UserFacingError.message(error))
             }
         }
     }
@@ -579,7 +634,7 @@ final class UsageStore {
             resolveFailure(previous, for: .activity)
         } catch {
             if generation == activityGeneration, annual == annualFilter(for: filter, from: from, to: to) {
-                activityFailure = (annual, error.localizedDescription)
+                activityFailure = (annual, UserFacingError.message(error))
                 fail(error, recovery: .activity)
             }
         }
@@ -624,7 +679,7 @@ final class UsageStore {
             }
         } catch {
             if generation == todayGeneration {
-                todayUsageError = error.localizedDescription
+                todayUsageError = UserFacingError.message(error)
                 fail(error, recovery: .todayUsage)
             }
         }
@@ -636,14 +691,21 @@ final class UsageStore {
             todayTurns = data; todaySpeedError = nil
         } catch {
             guard generation == todayGeneration else { return }
-            todayTurns = nil; todaySpeedError = error.localizedDescription
+            todayTurns = nil; todaySpeedError = UserFacingError.message(error)
         }
     }
     func restore(from file: URL) async throws {
+        guard !writerBlocked else { throw EngineError(code: "writerBusy", message: L("ledger.busy.detail")) }
         do { try await engine.restore(from: file) }
         catch { start(); throw error }
         invalidateLedgerReports()
-        try await engine.start()
+        // Restore has committed. A launch failure must never prompt a second restore.
+        do { try await engine.start() }
+        catch {
+            let missing = (error as? EngineError)?.code == "missingHelper"
+            recordFailure(UserFacingError.message(error), action: missing ? .reinstall : .reconnect)
+            return
+        }
         connected = true
         dismissError()
         cloud.refresh(localChanged: true)
@@ -712,7 +774,7 @@ final class UsageStore {
             sourcesError = nil
         } catch {
             guard generation == sourcesGeneration else { return }
-            sourcesError = error.localizedDescription
+            sourcesError = UserFacingError.message(error)
             throw error
         }
     }
@@ -747,7 +809,7 @@ final class UsageStore {
             turnAnalytics = data
             turnsQuery = query
         } catch {
-            if generation == turnsGeneration { turnsError = error.localizedDescription }
+            if generation == turnsGeneration { turnsError = UserFacingError.message(error) }
         }
         if generation == turnsGeneration { turnsLoading = false }
     }
@@ -810,11 +872,11 @@ final class UsageStore {
     }
 
     func dismissError() { failure = nil }
-    func fail(_ error: Error) { recordFailure(error.localizedDescription, action: .acknowledge) }
+    func fail(_ error: Error) { recordFailure(UserFacingError.message(error), action: .acknowledge) }
 
     private func fail(_ error: Error, recovery: Recovery, action: ErrorAction? = nil) {
         let canRetry = (error as? EngineError)?.code == "timeout" || action == .refresh
-        recordFailure(error.localizedDescription, recovery: canRetry ? recovery : nil, action: action)
+        recordFailure(UserFacingError.message(error), recovery: canRetry ? recovery : nil, action: action)
     }
 
     private func recordFailure(_ message: String, recovery: Recovery? = nil, action: ErrorAction? = nil) {
@@ -831,9 +893,16 @@ final class UsageStore {
     func consume(_ event: EngineEnvelope) async {
         switch event.event {
         case "ready":
+            let needsRefresh = !connected
+            cancelStartup()
+            clearWriterConflict()
             connected = true
             conversations.changed()
-            if errorAction == .reconnect { dismissError() }
+            if needsConnection { dismissError() }
+            if needsRefresh {
+                cloud.start()
+                Task { await refresh() }
+            }
         case "scanStarted": scanning = true
         case "conversationChanged": conversations.changed(revision: event.revision)
         case "scanFinished":
@@ -874,13 +943,21 @@ final class UsageStore {
             let action: ErrorAction? = scanRequested ? .refresh : nil
             scanRequested = false
             scanning = false
-            if let message = event.message { recordFailure(message, recovery: .scan, action: action) }
+            recordFailure(UserFacingError.recovery(for: event.message ?? "", operation: "scan"), recovery: .scan, action: action)
         case "stopped":
+            cancelStartup()
             conversations.reset()
             connected = false
             scanRequested = false
             scanning = false
-            recordFailure(event.message ?? L("status.stopped"), action: .reconnect)
+            if event.error?.code == "writerBusy" {
+                reportFailure = nil
+                waitForWriter()
+                return
+            }
+            clearWriterConflict()
+            let reason = event.error?.localizedDescription ?? L("error.stopped")
+            recordFailure(reason, action: event.error?.code == "newerLedger" ? .reinstall : .reconnect)
         default: break
         }
     }

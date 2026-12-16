@@ -1,6 +1,6 @@
 // [INPUT]: HUD preferences, shared usage store, display metrics, Dock cache version and drag gestures.
-// [OUTPUT]: Nonactivating panel with edge docking, Dock/menu-bar avoidance, and a pin captured when pointer following stops.
-// [POS]: Main-run-loop panel and motion owner; a HUD never changes the app's Dock activation policy.
+// [OUTPUT]: Nonactivating instruments with one shared glass panel or independent cases with shared edge docking, Dock/menu-bar avoidance, and a pin captured when pointer following stops.
+// [POS]: Main-run-loop panel, paired interaction deadlines and motion owner; a HUD never changes the app's Dock activation policy.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import CoreText
@@ -48,6 +48,52 @@ final class HUDController {
     private let idleTimeout: Duration
     private let openStatistics: (() -> Void)?
     private let reduceMotion: () -> Bool
+
+    // Both panels use the same motion driver. When paired only the odometer
+    // monitors the desktop, and the speed panel follows its frame directly.
+    private weak var owner: HUDController?
+    private var speedController: HUDController?
+    var speedPanel: NSPanel? { speedController?.panel }
+    private var isSpeed: Bool { owner != nil }
+    private var attached: Bool { owner?.visibility == .visible && preferences.grouped }
+    private var dockAnchor: HUDDockAnchor {
+        get { isSpeed && !preferences.grouped ? preferences.speedAnchor : preferences.anchor }
+        set {
+            if isSpeed && !preferences.grouped { preferences.speedAnchor = newValue }
+            else { preferences.anchor = newValue }
+        }
+    }
+    private var displayPin: UInt32? {
+        get { isSpeed && !preferences.grouped ? preferences.speedDisplayID : preferences.pinnedDisplayID }
+        set {
+            if isSpeed && !preferences.grouped { preferences.speedDisplayID = newValue }
+            else { preferences.pinnedDisplayID = newValue }
+        }
+    }
+    private var compact = false
+    private var theme: HUDTheme = .mechanical
+    private var speedReading = SpeedHUDReading([])
+    private var cooldown = HUDCooldown()
+    private var cooling = false
+    private var cooldownTask: Task<Void, Never>?
+    private var details: SpeedHUDDetails?
+    private weak var dragOwner: HUDController?
+    private var lastPair: HUDPairing?
+    private var lastAttached = false
+    private var pairOffset: CGPoint = .zero
+
+    private weak var embeddedIn: GlassHUDView?
+    private var glassResize: Task<Void, Never>?
+    private var glassTarget: CGSize?
+    private var glass: GlassHUDView? { panel?.contentView as? GlassHUDView }
+    private var odometerFace: MechanicalHUDView? { glass?.odometer ?? panel?.contentView as? MechanicalHUDView }
+    private var speedFace: MechanicalSpeedView? {
+        embeddedIn?.speed ?? glass?.speed ?? panel?.contentView as? MechanicalSpeedView
+    }
+    private var mergeHost: GlassHUDView? {
+        guard attached, preferences.theme == .liquidGlass else { return nil }
+        return owner?.glass
+    }
 
     private var visibility = Visibility.disabled
     private var autoHideWasEnabled = false
@@ -112,12 +158,36 @@ final class HUDController {
         ) { [weak self] _ in
             Task { @MainActor in self?.handleScreenParametersChanged() }
         }
+        let speed = HUDController(preferences: preferences, store: store, reduceMotion: reduceMotion)
+        speed.owner = self
+        speed.observing = true
+        speedController = speed
         observeHUD()
+        speed.observeSpeed()
     }
 
     private func observeHUD() {
         guard observing else { return }
         withObservationTracking {
+            if preferences.enabled, let panel, visibility == .visible {
+                let sizeChanged = compact != preferences.compact || theme != preferences.theme
+                let size = instrumentSize
+                if sizeChanged || (glassTarget ?? panel.frame.size) != size {
+                    cancelGlassResize()
+                    if speedController?.visibility != .visible { glass?.unpair() }
+                    if sizeChanged {
+                        odometerFace?.suspend()
+                        glass?.unpair()
+                        panel.contentView = nil
+                        installFace(panel)
+                    }
+                    let target = instrumentSize
+                    glass?.soloWidth = glassWidth
+                    panel.setContentSize(target)
+                    moveToAnchor(dockAnchor, animated: false)
+                    speedController?.repositionSpeed()
+                }
+            }
             let autoHide = preferences.autoHideWhenIdle
             let autoHideChanged = autoHideWasEnabled != autoHide
             autoHideWasEnabled = autoHide
@@ -130,7 +200,7 @@ final class HUDController {
                 showHUD()
             }
 
-            let anchor = preferences.anchor
+            let anchor = dockAnchor
             if visibility == .visible, appliedAnchor != anchor {
                 if case .dragging = motionMode {
                     appliedAnchor = anchor
@@ -144,10 +214,10 @@ final class HUDController {
             wasFollowingPointer = followPointer
             if stoppedFollowing { cancelPointerScreenSwitch() }
             if !followPointer, visibility == .visible, panel?.isVisible == true,
-               stoppedFollowing || preferences.pinnedDisplayID == nil,
+               stoppedFollowing || displayPin == nil,
                let currentID = activeDisplayID,
                NSScreen.screens.contains(where: { HUDDisplayMetrics.displayID(for: $0) == currentID }) {
-                preferences.pinnedDisplayID = currentID
+                displayPin = currentID
             } else if followPointer, visibility == .visible {
                 evaluateEnvironmentTick()
             }
@@ -172,7 +242,18 @@ final class HUDController {
 
     func dismissFromHUD() {
         let dismissal = preferences.dismissal
-        guard visibility == .visible, preferences.enabled, dismissal != .ignore else { return }
+        guard dismissal != .ignore else { return }
+        if preferences.grouped {
+            if let duration = dismissal.duration {
+                setVisibility(.snoozed, timeout: duration)
+                speedController?.snoozeSpeed(duration)
+            } else {
+                preferences.toggleGroup()
+                setVisibility(.disabled)
+            }
+            return
+        }
+        guard visibility == .visible, preferences.enabled else { return }
         if let duration = dismissal.duration {
             setVisibility(.snoozed, timeout: duration)
         } else {
@@ -185,17 +266,22 @@ final class HUDController {
         setVisibility(.visible, timeout: preferences.autoHideWhenIdle ? idleTimeout : nil)
     }
 
+    private var interactingWithPair: Bool {
+        isHoveringHUD || (preferences.grouped && (speedController?.isHoveringHUD == true || speedController?.details != nil))
+    }
+
     private func scheduleIdleTimeoutIfNeeded() {
+        guard !isSpeed, visibility == .visible else { return }
         visibilityTask?.cancel()
         visibilityTask = nil
-        guard visibility == .visible, preferences.autoHideWhenIdle, !isHoveringHUD else { return }
+        guard preferences.autoHideWhenIdle, !interactingWithPair else { return }
         if case .dragging = motionMode { return }
         let timeout = idleTimeout
         visibilityTask = Task { [weak self] in
             do { try await Task.sleep(for: timeout) } catch { return }
             guard !Task.isCancelled, let self, preferences.enabled, preferences.autoHideWhenIdle else { return }
             if case .dragging = motionMode { return }
-            if isHoveringHUD { return }
+            if interactingWithPair { return }
             setVisibility(.idle)
         }
     }
@@ -209,6 +295,7 @@ final class HUDController {
         } else {
             hide()
         }
+        if !isSpeed { speedController?.repositionSpeed() }
         guard let timeout else { return }
         if next == .visible {
             scheduleIdleTimeoutIfNeeded()
@@ -227,10 +314,10 @@ final class HUDController {
 
     private func ensurePanel() -> NSPanel {
         if let panel { return panel }
-        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: MechanicalHUDView.windowSize),
+        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: instrumentSize),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.identifier = NSUserInterfaceItemIdentifier("mechanical-hud")
-        panel.title = L("hud.title")
+        panel.identifier = NSUserInterfaceItemIdentifier(isSpeed ? "speed-hud" : "mechanical-hud")
+        panel.title = L(isSpeed ? "hud.speedometer" : "hud.title")
         panel.level = .floating; panel.isFloatingPanel = true
         // Join desktop Spaces without opting into other apps' full-screen Spaces.
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenNone]
@@ -240,12 +327,78 @@ final class HUDController {
         panel.becomesKeyOnlyIfNeeded = true
         // NSPanel starts with an empty NSView; install the drum view on first show too.
         panel.contentView = nil
-        panel.setContentSize(MechanicalHUDView.windowSize)
+        panel.setContentSize(instrumentSize)
         self.panel = panel
         return panel
     }
 
+    private var glassWidth: CGFloat {
+        let summary = store.today?.summary
+        return HUDMetric.allCases.reduce(GlassHUDView.minimumWidth) { width, metric in
+            let reading = HUDReading(day: "", metric: metric, summary: summary)
+            return max(width, MechanicalHUDView.minimumGlassWidth(for: reading, compact: false))
+        }
+    }
+
+    private var instrumentSize: CGSize {
+        let theme = preferences.theme
+        let compact = preferences.compact
+        if theme == .liquidGlass {
+            return GlassHUDView.size(width: glassWidth, compact: compact, pair: isSpeed || speedController?.visibility != .visible ? nil : glass?.pairing)
+        }
+        if theme == .mechanical && !compact {
+            return isSpeed ? MechanicalSpeedView.windowSize : MechanicalHUDView.windowSize
+        }
+
+        // Reserve the larger reading in both panels. Changing the selector must not move either case.
+        let summary = store.today?.summary
+        if theme == .nixie {
+            return NixieHardware.windowSize(compact: compact, slots: NixieReadoutView.capacity(for: summary), speed: isSpeed)
+        }
+        func size(for metric: HUDMetric) -> CGSize {
+            let reading = HUDReading(day: "", metric: metric, summary: summary)
+            if theme == .rams {
+                return RamsHardware.windowSize(compact: compact, reading: reading, speed: isSpeed)
+            }
+            var size = MechanicalHUDView.windowSize(compact: true, reading: reading)
+            if isSpeed { size.height = MechanicalSpeedView.windowSize.height }
+            return size
+        }
+        var panelSize = size(for: .tokens)
+        panelSize.width = max(panelSize.width, size(for: .cost).width)
+        return panelSize
+    }
+
+    private func installFace(_ panel: NSPanel) {
+        guard panel.contentView == nil else { return }
+        theme = preferences.theme
+        compact = preferences.compact
+        let odo = isSpeed ? nil : MechanicalHUDView(
+            store: store, preferences: preferences,
+            canPlaySound: { [weak panel] in panel?.isOnActiveSpace == true },
+            dismiss: { [weak self] in self?.dismissFromHUD() },
+            openStatistics: openStatistics,
+            onDragChanged: { [weak self] in self?.handleDragChanged() },
+            onDragEnded: { [weak self] in self?.handleDragEnded() },
+            onHoverChanged: { [weak self] hovering in self?.handleHoverChanged(hovering) }
+        )
+        let speed = isSpeed ? makeSpeedFace() : nil
+        if theme == .liquidGlass {
+            let host = GlassHUDView(size: instrumentSize, compact: compact, odometer: odo, speed: speed)
+            host.soloWidth = glassWidth
+            panel.contentView = host
+            panel.hasShadow = !host.surface.usesGlass
+        } else {
+            panel.hasShadow = true
+            if let odo { panel.contentView = odo } else { panel.contentView = speed }
+        }
+    }
+
     private func show() {
+        if let host = mergeHost {
+            embedSpeed(in: host)
+            return
+        }
         let panel = ensurePanel()
         motionGeneration += 1
         pendingSwitchTask?.cancel(); pendingSwitchTask = nil; pendingSwitchDisplayID = nil
@@ -255,23 +408,17 @@ final class HUDController {
         let interruptedHide = isHiding
         isHiding = false
 
-        if panel.contentView == nil {
-            panel.contentView = MechanicalHUDView(
-                store: store, preferences: preferences,
-                canPlaySound: { [weak panel] in panel?.isOnActiveSpace == true },
-                dismiss: { [weak self] in self?.dismissFromHUD() },
-                openStatistics: openStatistics,
-                onDragChanged: { [weak self] in self?.handleDragChanged() },
-                onDragEnded: { [weak self] in self?.handleDragEnded() },
-                onHoverChanged: { [weak self] hovering in self?.handleHoverChanged(hovering) }
-            )
+        // Reopening during retraction can retain the face from a previous theme.
+        if interruptedHide && (theme != preferences.theme || compact != preferences.compact) {
+            panel.contentView = nil
         }
-
-        if interruptedHide { (panel.contentView as? MechanicalHUDView)?.refresh() }
-        guard let screen = targetScreenForShow() else { return }
+        installFace(panel)
+        if panel.frame.size != instrumentSize { panel.setContentSize(instrumentSize) }
+        if interruptedHide { odometerFace?.refresh() }
+        guard let screen = (attached ? owner?.currentOrTargetScreen() : nil) ?? targetScreenForShow() else { return }
         let metrics = HUDDisplayMetrics.live(for: screen, pointer: NSEvent.mouseLocation)
-        let anchor = preferences.anchor
-        let restingOrigin = HUDLayoutSolver.origin(for: anchor, in: metrics, size: panel.frame.size)
+        let anchor = dockAnchor
+        let restingOrigin = restingPoint(anchor, metrics, panel)
 
         activeScreenFrame = screen.frame
         activeDisplayID = HUDDisplayMetrics.displayID(for: screen)
@@ -283,7 +430,7 @@ final class HUDController {
             motionMode = .idle
             motionPosition = restingOrigin
             motionVelocity = .zero
-            panel.setFrameOrigin(restingOrigin)
+            place(panel, restingOrigin)
             panel.alphaValue = 1
             panel.orderFrontRegardless()
         } else if interruptedHide && !wasHidden {
@@ -307,7 +454,7 @@ final class HUDController {
             )
             motionPosition = startOrigin
             motionVelocity = .zero
-            panel.setFrameOrigin(startOrigin)
+            place(panel, startOrigin)
             panel.alphaValue = 0
             panel.orderFrontRegardless()
             startSpring(
@@ -318,15 +465,32 @@ final class HUDController {
             )
         }
 
-        startMonitoringEnvironment()
+        if !attached { startMonitoringEnvironment() }
     }
 
     private func hide() {
+        cancelGlassResize()
         monitorTask?.cancel(); monitorTask = nil
         pendingSwitchTask?.cancel(); pendingSwitchTask = nil; pendingSwitchDisplayID = nil
         isSwitchingScreen = false; switchingTargetScreen = nil
+        isHoveringHUD = false
+        if isSpeed {
+            dragOwner = nil
+            if lastAttached || attached { owner?.scheduleIdleTimeoutIfNeeded() }
+            speedFace?.suspend()
+            details?.close()
+            cooldownTask?.cancel()
+            cooldownTask = nil
+            cooling = false
+            if let host = embeddedIn {
+                embeddedIn = nil
+                owner?.collapseGlass(host)
+            }
+        } else if glass?.speed != nil {
+            glass?.unpair()
+        }
         // Immediately stop rolling animation and sound when hiding begins.
-        (panel?.contentView as? MechanicalHUDView)?.suspend()
+        odometerFace?.suspend()
         motionGeneration += 1
         let generation = motionGeneration
 
@@ -345,7 +509,7 @@ final class HUDController {
         let screenFrame = activeScreenFrame ?? panel.screen?.frame ?? NSScreen.main?.frame ?? panel.frame
         let start = panel.frame.origin
         let end = HUDLayoutSolver.hiddenOrigin(
-            for: (appliedAnchor ?? preferences.anchor).edge,
+            for: (appliedAnchor ?? dockAnchor).edge,
             restingOrigin: lastRestingOrigin ?? start,
             in: screenFrame,
             size: panel.frame.size
@@ -368,6 +532,12 @@ final class HUDController {
 
     func stop() {
         observing = false
+        if !isSpeed {
+            store.conversations.setSpeedDemand(false)
+            speedController?.stop()
+            if let other = speedController?.panel { speedController?.finishHide(other) }
+            speedController = nil
+        }
         setVisibility(.disabled)
         lastActivity = nil
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
@@ -377,6 +547,7 @@ final class HUDController {
     // MARK: - Drag & Magnetic Snap
 
     private func handleHoverChanged(_ hovering: Bool) {
+        guard visibility == .visible else { return }
         isHoveringHUD = hovering
         if hovering {
             visibilityTask?.cancel()
@@ -387,6 +558,7 @@ final class HUDController {
     }
 
     private func handleDragChanged() {
+        if glassResize != nil { resizeGlass(animated: false, collapsing: speedController?.visibility != .visible) }
         guard let panel, panel.isVisible, !isHiding else { return }
         let pointer = NSEvent.mouseLocation
         let now = ProcessInfo.processInfo.systemUptime
@@ -394,7 +566,7 @@ final class HUDController {
         if case .dragging = motionMode {
             let nextOrigin = CGPoint(x: pointer.x - dragOffset.x, y: pointer.y - dragOffset.y)
             motionPosition = nextOrigin
-            panel.setFrameOrigin(nextOrigin)
+            place(panel, nextOrigin)
             dragSamples.append(DragSample(point: pointer, time: now))
             while dragSamples.count > 6, let first = dragSamples.first, now - first.time > 0.09 {
                 dragSamples.removeFirst()
@@ -440,16 +612,16 @@ final class HUDController {
         activeDisplayID = HUDDisplayMetrics.displayID(for: targetScreen)
         appliedAnchor = newAnchor
         lastRestingOrigin = targetOrigin
-        preferences.anchor = newAnchor
+        dockAnchor = newAnchor
         if let displayID = activeDisplayID {
-            preferences.pinnedDisplayID = displayID
+            displayPin = displayID
         }
 
         if reduceMotion() {
             motionPosition = targetOrigin
             motionVelocity = .zero
             motionMode = .idle
-            panel.setFrameOrigin(targetOrigin)
+            place(panel, targetOrigin)
             panel.alphaValue = 1
         } else {
             let snap = HUDLayoutSolver.magneticSnapParameters(
@@ -462,6 +634,7 @@ final class HUDController {
             startSpring(to: targetOrigin, stiffness: snap.stiffness, damping: snap.damping, fadeIn: false)
         }
         scheduleIdleTimeoutIfNeeded()
+        speedController?.repositionSpeed()
     }
 
     private func computeDragVelocity() -> CGVector {
@@ -483,7 +656,7 @@ final class HUDController {
             dockWasRevealed: dockWasRevealed,
             menuWasRevealed: menuWasRevealed
         )
-        let target = HUDLayoutSolver.origin(for: anchor, in: metrics, size: panel.frame.size)
+        let target = restingPoint(anchor, metrics, panel)
 
         activeScreenFrame = screen.frame
         activeDisplayID = HUDDisplayMetrics.displayID(for: screen)
@@ -495,8 +668,9 @@ final class HUDController {
             motionPosition = target
             motionVelocity = .zero
             motionMode = .idle
-            panel.setFrameOrigin(target)
+            place(panel, target)
             panel.alphaValue = 1
+            speedController?.repositionSpeed()
         } else {
             let stiffness = useDodgeCurve ? HUDMotionSpec.dodgeStiffness : HUDMotionSpec.snapStiffness
             let damping = useDodgeCurve ? HUDMotionSpec.dodgeDamping : HUDMotionSpec.snapDamping
@@ -510,12 +684,13 @@ final class HUDController {
     }
 
     private func handleScreenParametersChanged() {
+        speedController?.handleScreenParametersChanged()
         lastEnvironmentTick = nil
         guard visibility == .visible, let panel, panel.isVisible, !isHiding else { return }
         if case .dragging = motionMode { return }
         if isSwitchingScreen { return }
         let sameDisplayFrame = currentOrTargetScreen()?.frame == activeScreenFrame
-        moveToAnchor(preferences.anchor, animated: sameDisplayFrame && !reduceMotion(), useDodgeCurve: true)
+        moveToAnchor(dockAnchor, animated: sameDisplayFrame && !reduceMotion(), useDodgeCurve: true)
     }
 
     private func startMonitoringEnvironment() {
@@ -536,6 +711,7 @@ final class HUDController {
     private func evaluateEnvironmentTick() -> Bool {
         guard let panel, panel.isVisible, !isHiding else { return false }
         if case .dragging = motionMode { return false }
+        if glassResize != nil || attached || details != nil || (speedController?.details != nil && preferences.grouped) { return false }
 
         let pointer = NSEvent.mouseLocation
         let screens = NSScreen.screens
@@ -547,7 +723,7 @@ final class HUDController {
             let staticUnchanged = previous.screenCount == screens.count
                 && previous.screenFrame == screen.frame
                 && previous.visibleFrame == screen.visibleFrame
-                && previous.anchor == preferences.anchor
+                && previous.anchor == dockAnchor
                 && previous.followPointer == preferences.followPointer
                 && previous.dockCacheVersion == dockCacheVersion
             if staticUnchanged && (previous.pointer == pointer || (!preferences.followPointer && !lastDockAutoHidden && !lastMenuBarAutoHidden)) {
@@ -613,11 +789,11 @@ final class HUDController {
             screenCount: screens.count,
             screenFrame: screen.frame,
             visibleFrame: screen.visibleFrame,
-            anchor: preferences.anchor,
+            anchor: dockAnchor,
             followPointer: preferences.followPointer,
             dockCacheVersion: dockCacheVersion
         )
-        let desired = HUDLayoutSolver.origin(for: preferences.anchor, in: metrics, size: panel.frame.size)
+        let desired = HUDLayoutSolver.origin(for: dockAnchor, in: metrics, size: panel.frame.size)
         let currentTarget: CGPoint = if case .spring(let target, _, _, _) = motionMode {
             target
         } else {
@@ -630,7 +806,8 @@ final class HUDController {
                 motionPosition = desired
                 motionVelocity = .zero
                 motionMode = .idle
-                panel.setFrameOrigin(desired)
+                place(panel, desired)
+                speedController?.repositionSpeed()
             } else {
                 motionPosition = panel.frame.origin
                 startSpring(
@@ -668,7 +845,7 @@ final class HUDController {
 
     private func switchToScreen(_ targetScreen: NSScreen) {
         guard let panel, panel.isVisible, !isHiding else { return }
-        let anchor = preferences.anchor
+        let anchor = dockAnchor
         let metrics = HUDDisplayMetrics.live(for: targetScreen, pointer: NSEvent.mouseLocation)
         let targetOrigin = HUDLayoutSolver.origin(for: anchor, in: metrics, size: panel.frame.size)
 
@@ -681,8 +858,9 @@ final class HUDController {
             motionPosition = targetOrigin
             motionVelocity = .zero
             motionMode = .idle
-            panel.setFrameOrigin(targetOrigin)
+            place(panel, targetOrigin)
             panel.alphaValue = 1
+            speedController?.repositionSpeed()
             return
         }
 
@@ -711,7 +889,7 @@ final class HUDController {
             self.switchingTargetScreen = nil
 
             let freshMetrics = HUDDisplayMetrics.live(for: destination, pointer: NSEvent.mouseLocation)
-            let destAnchor = self.preferences.anchor
+            let destAnchor = self.dockAnchor
             let destResting = HUDLayoutSolver.origin(for: destAnchor, in: freshMetrics, size: panel.frame.size)
             let destStart = HUDLayoutSolver.hiddenOrigin(
                 for: destAnchor.edge,
@@ -726,7 +904,7 @@ final class HUDController {
             self.lastRestingOrigin = destResting
             self.motionPosition = destStart
             self.motionVelocity = .zero
-            panel.setFrameOrigin(destStart)
+            self.place(panel, destStart)
             panel.alphaValue = 0
             self.startSpring(
                 to: destResting,
@@ -783,17 +961,18 @@ final class HUDController {
                 damping: damping,
                 dt: dt
             )
-            panel.setFrameOrigin(motionPosition)
+            place(panel, motionPosition)
             if fadeIn {
                 panel.alphaValue = min(1, panel.alphaValue + dt / HUDMotionSpec.popAlphaDuration)
             } else {
                 panel.alphaValue = 1
             }
             if settled && panel.alphaValue >= 0.999 {
-                panel.setFrameOrigin(target)
+                place(panel, target)
                 panel.alphaValue = 1
                 motionMode = .idle
                 stopMotionTimer()
+                speedController?.repositionSpeed()
             }
 
         case .retracting(let start, let end, let startUptime, let onDone):
@@ -804,7 +983,7 @@ final class HUDController {
                 x: start.x + (end.x - start.x) * ease,
                 y: start.y + (end.y - start.y) * ease
             )
-            panel.setFrameOrigin(motionPosition)
+            place(panel, motionPosition)
             panel.alphaValue = max(0, 1.0 - pow(t, 1.8))
             if t >= 1.0 {
                 panel.alphaValue = 0
@@ -827,7 +1006,7 @@ final class HUDController {
 
     private func targetScreenForShow() -> NSScreen? {
         let screens = NSScreen.screens
-        if !preferences.followPointer, let pinned = preferences.pinnedDisplayID,
+        if !preferences.followPointer, let pinned = displayPin,
            let matched = screens.first(where: { HUDDisplayMetrics.displayID(for: $0) == pinned }) {
             return matched
         }
@@ -856,5 +1035,311 @@ final class HUDController {
             let db = hypot(point.x - b.frame.midX, point.y - b.frame.midY)
             return da < db
         } ?? NSScreen.main
+    }
+}
+
+// MARK: - Paired placement and event-driven speed demand
+
+private extension HUDController {
+    func place(_ window: NSPanel, _ origin: CGPoint) {
+        window.setFrameOrigin(origin)
+        if let speed = speedController, speed.attached, speed.embeddedIn == nil, speed.visibility == .visible,
+           let other = speed.panel {
+            other.setFrameOrigin(CGPoint(x: origin.x + speed.pairOffset.x, y: origin.y + speed.pairOffset.y))
+            other.alphaValue = window.alphaValue
+        }
+    }
+
+    func restingPoint(_ anchor: HUDDockAnchor, _ metrics: HUDDisplayMetrics, _ panel: NSPanel) -> CGPoint {
+        guard attached, let owner, let base = owner.panel else {
+            return HUDLayoutSolver.origin(for: anchor, in: metrics, size: panel.frame.size)
+        }
+        let edge = HUDMotionSpec.edgeInset - HUDMotionSpec.casePadding
+        var bounds = metrics.screenFrame.insetBy(dx: edge, dy: edge)
+        bounds = bounds.intersection(metrics.visibleFrame)
+        let frame = CGRect(origin: owner.lastRestingOrigin ?? base.frame.origin, size: base.frame.size)
+        let point = HUDLayoutSolver.pairedSpeedOrigin(odometer: frame, speed: panel.frame.size,
+                                                     anchor: anchor, mode: preferences.pairing, bounds: bounds)
+        pairOffset = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
+        return point
+    }
+
+    // Only the odometer's window exists on screen while glass instruments are paired.
+    func syncGlassPlacement() -> Bool {
+        if let host = mergeHost {
+            if embeddedIn !== host || host.pairing != preferences.pairing || host.speed == nil {
+                embedSpeed(in: host)
+                renderSpeed()
+            }
+            return true
+        }
+        if embeddedIn != nil || (visibility == .visible && panel?.isVisible != true) {
+            details?.close()
+            embeddedIn?.unpair()
+            embeddedIn = nil
+            if owner?.glass != nil { owner?.resizeGlass(animated: false) }
+            show()
+            renderSpeed()
+        }
+        return false
+    }
+
+    func embedSpeed(in host: GlassHUDView) {
+        guard let owner else { return }
+        if embeddedIn !== host {
+            details?.close()
+            monitorTask?.cancel()
+            monitorTask = nil
+            cancelPointerScreenSwitch()
+            stopMotionTimer()
+            speedFace?.suspend()
+            if let panel { finishHide(panel) }
+            embeddedIn?.unpair()
+            embeddedIn = host
+            isHoveringHUD = false
+        }
+        theme = .liquidGlass
+        compact = preferences.compact
+        lastAttached = true
+        lastPair = preferences.pairing
+        let inserting = host.speed == nil
+        host.soloWidth = owner.glassWidth
+        host.pair(host.speed ?? makeSpeedFace(), mode: preferences.pairing)
+        owner.resizeGlass(animated: inserting)
+    }
+
+    func collapseGlass(_ host: GlassHUDView) {
+        guard glass === host, visibility == .visible, !isHiding else {
+            host.unpair()
+            return
+        }
+        host.speed?.suspend()
+        resizeGlass(animated: true, collapsing: true)
+    }
+
+    func cancelGlassResize() {
+        glassResize?.cancel()
+        glassResize = nil
+        glassTarget = nil
+    }
+
+    func resizeGlass(animated: Bool, collapsing: Bool = false) {
+        guard let host = glass, let panel, let screen = currentOrTargetScreen(),
+              visibility == .visible, !isHiding else { return }
+        cancelGlassResize()
+        let size = GlassHUDView.size(width: glassWidth, compact: compact, pair: collapsing ? nil : host.pairing)
+        let metrics = HUDDisplayMetrics.live(for: screen, pointer: NSEvent.mouseLocation)
+        let origin = HUDLayoutSolver.origin(for: dockAnchor, in: metrics, size: size)
+        let target = CGRect(origin: origin, size: size)
+        let initial = panel.frame
+        let moving = animated && !reduceMotion() && initial.size != size && panel.isVisible && panel.alphaValue > 0.99
+        stopMotionTimer()
+        motionMode = .idle
+        motionVelocity = .zero
+        motionPosition = origin
+        lastRestingOrigin = origin
+        panel.alphaValue = 1
+        guard moving else {
+            if collapsing { host.unpair() }
+            panel.setFrame(target, display: true)
+            return
+        }
+        glassTarget = size
+        glassResize = Task { @MainActor [weak self, weak panel, weak host] in
+            let start = ProcessInfo.processInfo.systemUptime
+            while !Task.isCancelled, let self, let panel, let host {
+                let t = min(1, (ProcessInfo.processInfo.systemUptime - start) / 0.38)
+                let progress = 1 - (1 + 8 * t) * exp(-8 * t)
+                func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { (a + (b - a) * progress).rounded() }
+                let frame = CGRect(x: mix(initial.minX, origin.x), y: mix(initial.minY, origin.y),
+                                   width: mix(initial.width, size.width), height: mix(initial.height, size.height))
+                if frame == target || t >= 1 || reduceMotion() {
+                    if collapsing { host.unpair() }
+                    panel.setFrame(target, display: true)
+                    glassResize = nil
+                    glassTarget = nil
+                    return
+                }
+                if panel.frame != frame { panel.setFrame(frame, display: true) }
+                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+            }
+        }
+    }
+
+    func repositionSpeed() {
+        guard isSpeed, visibility == .visible, !isHiding else { return }
+        if case .dragging = motionMode { return }
+        if syncGlassPlacement() { return }
+        if lastAttached && !attached { owner?.scheduleIdleTimeoutIfNeeded() }
+        let resized = panel?.frame.size != instrumentSize
+        if resized { panel?.setContentSize(instrumentSize) }
+        lastAttached = attached
+        lastPair = preferences.pairing
+        if attached {
+            monitorTask?.cancel()
+            monitorTask = nil
+            cancelPointerScreenSwitch()
+            activeDisplayID = owner?.activeDisplayID
+            activeScreenFrame = owner?.activeScreenFrame
+        } else if monitorTask == nil {
+            if let screen = targetScreenForShow() {
+                activeDisplayID = HUDDisplayMetrics.displayID(for: screen)
+                activeScreenFrame = screen.frame
+            }
+            startMonitoringEnvironment()
+        }
+        moveToAnchor(dockAnchor, animated: !resized && !reduceMotion())
+    }
+
+    func observeSpeed() {
+        guard observing else { return }
+        let enabled = withObservationTracking {
+            let enabled = preferences.speedEnabled
+            if enabled {
+                _ = instrumentSize
+                _ = preferences.grouped
+                _ = preferences.pairing
+                _ = preferences.followPointer
+                _ = dockAnchor
+                speedReading = SpeedHUDReading(store.conversations.live)
+            }
+            return enabled
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeSpeed() }
+        }
+        store.conversations.setSpeedDemand(enabled && visibility != .snoozed, details: details != nil)
+        guard enabled else {
+            if visibility != .disabled { setVisibility(.disabled) }
+            speedReading = SpeedHUDReading([])
+            return
+        }
+        guard visibility != .snoozed else { return }
+        refreshSpeed()
+    }
+
+    func refreshSpeed() {
+        if !speedReading.sessions.isEmpty {
+            cooling = false
+            cooldownTask?.cancel()
+            cooldownTask = nil
+            if visibility != .visible {
+                lastAttached = attached
+                lastPair = preferences.pairing
+                setVisibility(.visible)
+            }
+        } else if visibility == .visible && !cooling {
+            cooling = true
+            cooldown.begin()
+            scheduleCooldown()
+        }
+        guard visibility == .visible else { return }
+        if !preferences.followPointer && (wasFollowingPointer || displayPin == nil) {
+            cancelPointerScreenSwitch()
+            if !attached, let activeDisplayID { displayPin = activeDisplayID }
+        }
+        wasFollowingPointer = preferences.followPointer
+        if syncGlassPlacement() {
+            renderSpeed()
+            return
+        }
+        if let panel, theme != preferences.theme || (theme == .liquidGlass && compact != preferences.compact) {
+            speedFace?.suspend()
+            panel.contentView = nil
+            installFace(panel)
+        }
+        if panel?.frame.size != instrumentSize || lastPair != preferences.pairing || lastAttached != attached || appliedAnchor != dockAnchor {
+            repositionSpeed()
+        }
+        renderSpeed()
+    }
+
+    func renderSpeed() {
+        let rows = speedReading.sessions
+        speedFace?.update(
+            speed: speedReading.speed, count: rows.count,
+            colors: rows.prefix(5).map { WorkspaceStyle.toolColor($0.client) },
+            fast: speedReading.fast, cooling: cooling)
+        details?.update(speedReading)
+    }
+
+    func scheduleCooldown() {
+        cooldownTask?.cancel()
+        cooldownTask = nil
+        guard cooling, visibility == .visible else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        cooldown.pause(at: now)
+        guard !isHoveringHUD, details == nil, dragOwner == nil else { return }
+        let remaining = cooldown.resume(at: now)
+        cooldownTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+            guard let self, cooling else { return }
+            setVisibility(.idle)
+        }
+    }
+
+    func snoozeSpeed(_ duration: Duration) {
+        setVisibility(.snoozed)
+        store.conversations.setSpeedDemand(false)
+        visibilityTask = Task { [weak self] in
+            do { try await Task.sleep(for: duration) } catch { return }
+            guard let self, observing, preferences.speedEnabled else { return }
+            visibility = .idle
+            store.conversations.setSpeedDemand(true)
+            speedReading = SpeedHUDReading(store.conversations.live)
+            refreshSpeed()
+        }
+    }
+
+    func makeSpeedFace() -> MechanicalSpeedView {
+        let face = MechanicalSpeedView(preferences: preferences)
+        face.onClick = { [weak self] in self?.toggleDetails() }
+        face.onMultiClickBegan = { [weak self] in self?.details?.close() }
+        face.onDoubleClick = { [weak self] in
+            self?.details?.close()
+            (NSApp.delegate as? AppDelegate)?.showConversation(nil)
+        }
+        face.onDismiss = { [weak self] in
+            guard let self, preferences.dismissal != .ignore else { return }
+            if preferences.grouped { owner?.dismissFromHUD() }
+            else if let duration = preferences.dismissal.duration { snoozeSpeed(duration) }
+            else { preferences.speedEnabled = false }
+        }
+        face.onHoverChanged = { [weak self] inside in
+            guard let self, visibility == .visible else { return }
+            isHoveringHUD = inside
+            scheduleCooldown()
+            if attached { owner?.scheduleIdleTimeoutIfNeeded() }
+        }
+        face.onDragBegan = { [weak self] in
+            guard let self else { return }
+            details?.close()
+            dragOwner = attached ? owner : self
+            scheduleCooldown()
+            dragOwner?.handleDragChanged()
+        }
+        face.onDragChanged = { [weak self] in self?.dragOwner?.handleDragChanged() }
+        face.onDragEnded = { [weak self] in
+            self?.dragOwner?.handleDragEnded()
+            self?.dragOwner = nil
+            self?.scheduleCooldown()
+        }
+        return face
+    }
+
+    func toggleDetails() {
+        if let details { details.close(); return }
+        guard let panel = embeddedIn?.window as? NSPanel ?? panel else { return }
+        let popup = SpeedHUDDetails(anchor: panel) { [weak self] in
+            guard let self else { return }
+            details = nil
+            if attached { owner?.scheduleIdleTimeoutIfNeeded() }
+            store.conversations.setSpeedDemand(observing && preferences.speedEnabled && visibility != .snoozed)
+            scheduleCooldown()
+        }
+        details = popup
+        if attached { owner?.scheduleIdleTimeoutIfNeeded() }
+        store.conversations.setSpeedDemand(true, details: true)
+        scheduleCooldown()
+        popup.update(speedReading)
     }
 }

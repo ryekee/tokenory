@@ -1,5 +1,5 @@
 // [INPUT]: 使用真实 helper、临时源日志和 UsageStore。
-// [OUTPUT]: 验证账本状态更新、筛选请求、客户端目录、费率刷新与预览的独立结果和超时恢复。
+// [OUTPUT]: 验证日期跨度回到今天、账本状态更新、筛选请求、客户端目录、费率刷新与预览的独立结果、扫描失败重试、超时恢复及还原后重连失败。
 // [POS]: 跨 Rust 和 Swift 的集成测试边界。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -38,7 +38,7 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertNil(session.priceReview)
         XCTAssertEqual(session.store.priceCatalog?.snapshotID, "new")
         XCTAssertEqual(session.priceFailure?.title, L("price.preview_failed"))
-        XCTAssertEqual(session.priceFailure?.detail, "repricePreview")
+        XCTAssertEqual(session.priceFailure?.detail, L("recovery.retry"))
     }
 
     func testRecordPagesReuseSummaryOnlyForTheSameLedgerRevision() async throws {
@@ -179,6 +179,70 @@ final class UsageStoreTests: XCTestCase {
         store.selectDateRange(.all)
         XCTAssertNil(store.steppedDateRange(.earlier, now: today))
         XCTAssertNil(store.steppedDateRange(.later, now: today))
+    }
+
+    func testDashboardReturnsToLatestWeekWhileSidebarShowsScan() throws {
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        store.selectDateRange(.week)
+        store.stepDateRange(.earlier)
+        store.stepDateRange(.earlier)
+        store.connected = true
+        store.scanning = true
+        store.reportFilter = store.filter
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 870, height: 620),
+                              styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { store.dashboardIsVisible = false; window.contentView = nil; window.close() }
+        let dashboard = DashboardView(store: store)
+        window.contentView = dashboard
+        window.orderBack(nil)
+        dashboard.layoutSubtreeIfNeeded()
+        let items = try XCTUnwrap(window.toolbar?.items)
+        XCTAssertFalse(items.contains { $0.itemIdentifier.rawValue == "scan" })
+        let today = try XCTUnwrap(items.first { $0.itemIdentifier.rawValue == "today" }?.view as? NSButton)
+        XCTAssertEqual(today.toolTip, L("calendar.back_to_today"))
+        XCTAssertTrue(today.isEnabled)
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let status = try XCTUnwrap(descendants(dashboard).first { $0.accessibilityIdentifier() == "sidebar-refresh-status" })
+        let icon = try XCTUnwrap(status.layer?.sublayers?.first { $0 is CenteredSpinIconLayer })
+        XCTAssertFalse(icon.isHidden)
+        XCTAssertEqual(icon.animation(forKey: "tokenory.refresh.spin") == nil,
+                       NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        today.performClick(nil)
+        XCTAssertEqual(store.dateRange, .week)
+        XCTAssertEqual(store.filter.to, UsageStore.day(.now))
+        XCTAssertFalse(store.scanRequested)
+    }
+
+    func testBackToTodayPreservesLengthAndFiltersAcrossMultipleSteps() throws {
+        let store = UsageStore()
+        let today = try XCTUnwrap(Localization.date("2026-01-05"))
+        let tomorrow = try XCTUnwrap(Localization.date("2026-01-06"))
+        store.filter.client = "codex"
+        store.filter.model = "gpt-5"
+        for preset in [UsageDateRange.today, .week, .month] {
+            store.selectDateRange(preset, now: today)
+            let expected = store.filter
+            store.stepDateRange(.earlier, now: today)
+            store.stepDateRange(.earlier, now: today)
+            store.filter.offset = 50
+            store.stepDateRange(.latest, now: today)
+            XCTAssertEqual(store.dateRange, preset)
+            XCTAssertEqual(store.filter, expected)
+            XCTAssertNil(store.steppedDateRange(.latest, now: today))
+            store.updateDateRange(now: tomorrow)
+            XCTAssertEqual(store.filter.to, "2026-01-06")
+        }
+
+        let from = try XCTUnwrap(Localization.date("2024-02-27"))
+        let to = try XCTUnwrap(Localization.date("2024-03-06"))
+        store.selectCustomDateRange(from...to)
+        store.filter.offset = 50
+        store.stepDateRange(.latest, now: today)
+        XCTAssertEqual(store.dateRange, .custom)
+        XCTAssertEqual(store.filter, UsageFilter(from: "2025-12-28", to: "2026-01-05", client: "codex", model: "gpt-5"))
+        store.selectDateRange(.all, now: today)
+        XCTAssertNil(store.steppedDateRange(.latest, now: today))
     }
 
     func testDateArrowsReturnToRollingPresets() throws {
@@ -456,7 +520,7 @@ final class UsageStoreTests: XCTestCase {
             if store.error != nil { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertEqual(store.error, "Scan timed out")
+        XCTAssertEqual(store.error, L("error.timeout"))
         XCTAssertEqual(store.errorAction, .refresh)
 
         store.scan()
@@ -466,7 +530,7 @@ final class UsageStoreTests: XCTestCase {
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appending(path: "scan-accepted").path))
         XCTAssertTrue(store.scanInProgress)
-        XCTAssertEqual(store.error, "Scan timed out", "A scan acknowledgment does not confirm completion")
+        XCTAssertEqual(store.error, L("error.timeout"), "A scan acknowledgment does not confirm completion")
 
         await store.consume(Self.scanFinished)
         XCTAssertEqual(store.status?.revision, 1)
@@ -476,7 +540,7 @@ final class UsageStoreTests: XCTestCase {
 
         store.fail(EngineError(code: "timeout", message: "Backup timed out"))
         await store.consume(Self.scanFinished)
-        XCTAssertEqual(store.error, "Backup timed out", "Scan success is independent of backup")
+        XCTAssertEqual(store.error, L("error.timeout"), "Scan success is independent of backup")
         XCTAssertEqual(store.errorAction, .acknowledge)
     }
 
@@ -497,7 +561,7 @@ final class UsageStoreTests: XCTestCase {
         let (store, _) = try await makeScanRecoveryStore()
         XCTAssertEqual(store.annualInsightAvailability(for: .local, filter: store.filter), .loading)
         await store.refresh()
-        XCTAssertEqual(store.annualInsightAvailability(for: .local, filter: store.filter), .failed("Activity timed out"))
+        XCTAssertEqual(store.annualInsightAvailability(for: .local, filter: store.filter), .failed(L("error.timeout")))
         var other = store.filter
         other.client = "claude"
         XCTAssertEqual(store.annualInsightAvailability(for: .local, filter: other), .loading)
@@ -524,8 +588,19 @@ final class UsageStoreTests: XCTestCase {
         await store.consume(EngineEnvelope(version: 1, id: nil, result: nil, error: nil,
                                            event: "scanFailed", payload: nil, message: "Manual scan failed", revision: nil))
         XCTAssertFalse(store.scanInProgress)
-        XCTAssertEqual(store.error, "Manual scan failed")
+        XCTAssertEqual(store.error, L("recovery.scan"))
         XCTAssertEqual(store.errorAction, .refresh)
+        store.connected = true
+        let menu = MenuBarView(store: store)
+        menu.refresh()
+        func retry(in view: NSView) -> NSButton? {
+            if view.accessibilityIdentifier() == "menu-recovery-action" { return view as? NSButton }
+            for child in view.subviews {
+                if let button = retry(in: child) { return button }
+            }
+            return nil
+        }
+        XCTAssertEqual(retry(in: menu)?.title, L("action.refresh"))
     }
 
     func testBackgroundScanFailureDoesNotInterruptOrReplaceAnActionError() async {
@@ -537,7 +612,7 @@ final class UsageStoreTests: XCTestCase {
 
         store.fail(EngineError(code: "export", message: "Could not export"))
         await store.consume(event)
-        XCTAssertEqual(store.error, "Could not export")
+        XCTAssertEqual(store.error, L("recovery.destination"))
     }
 
     func testBackgroundTodayFailureKeepsTheCurrentDayReading() async throws {
@@ -549,7 +624,7 @@ final class UsageStoreTests: XCTestCase {
         try Data().write(to: root.appending(path: "fail-today"))
         await store.refreshToday(now: now)
         XCTAssertEqual(store.today?.revision, revision)
-        XCTAssertEqual(store.todayUsageError, "Today timed out")
+        XCTAssertEqual(store.todayUsageError, L("error.timeout"))
         XCTAssertNil(store.error)
     }
 
@@ -831,4 +906,23 @@ final class UsageStoreTests: XCTestCase {
         try FileManager.default.removeItem(at: root)
     }
 
+}
+
+extension UsageStoreTests {
+    func testSuccessfulRestoreWithMissingWorkerOnlyRequestsReconnectionOrInstall() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = root.appending(path: "restore-only")
+        try """
+        #!/bin/sh
+        test "$3" = restore || exit 1
+        chmod -x "$0"
+        """.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let store = UsageStore(engine: EngineClient(helper: helper, directory: root), directory: root)
+        try await store.restore(from: root.appending(path: "test.backup"))
+        XCTAssertFalse(store.connected)
+        XCTAssertEqual(store.errorAction, .reinstall)
+    }
 }

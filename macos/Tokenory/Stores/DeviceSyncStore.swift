@@ -1,9 +1,10 @@
 // [INPUT]: A local worker, the signed private CloudKit store and the selected reporting period.
-// [OUTPUT]: Range-scoped insight inputs, named device scopes, per-device filter catalogs and reports, and background-built local and combined reports.
+// [OUTPUT]: Range-scoped insight inputs, named device scopes, per-device filter catalogs and reports, background-built reports and localized iCloud recovery guidance.
 // [POS]: Keeps remote summaries outside the local ledger, HUD, records and speed queries.
 import CloudKit
 import Foundation
 import Observation
+import OSLog
 
 struct DeviceFilterCatalog: Sendable {
     let clients: [UsageGroup]
@@ -395,18 +396,26 @@ final class DeviceSyncStore {
         uploadPending = false
     }
 
+    private static let logger = Logger(subsystem: "ee.ryek.tokenory", category: "DeviceSync")
+
+    private func failureMessage(_ error: Error) -> String {
+        let diagnostic = error as NSError
+        Self.logger.error("Sync failed: \(diagnostic.domain, privacy: .public) \(diagnostic.code) \(diagnostic.localizedDescription, privacy: .private)")
+        return CloudFailure.message(error)
+    }
+
     private func noteFailure(_ error: Error) {
         if let cloudError = error as? DeviceCloudError {
             switch cloudError {
             case .revoked:
                 resetSnapshots(keepingLocal: true)
                 markRevoked()
-            case .accountChanged, .noAccount: resetSnapshots()
+            case .accountChanged, .noAccount, .accountRestricted, .accountUnavailable: resetSnapshots()
             default: break
             }
         }
         enabled = service.isEnabled
-        transferError = error.localizedDescription
+        transferError = failureMessage(error)
     }
 
     func enable() async { await manage { try await self.service.enable(); self.revoked = false } }
@@ -439,7 +448,8 @@ final class DeviceSyncStore {
         generation += 1
         do { try await action(); managementError = nil; transferError = nil }
         catch {
-            managementError = operation.map { L($0) + " · " + error.localizedDescription } ?? error.localizedDescription
+            let reason = failureMessage(error)
+            managementError = operation.map { L($0) + " · " + reason } ?? reason
         }
         enabled = service.isEnabled
         updatePendingDeletes()

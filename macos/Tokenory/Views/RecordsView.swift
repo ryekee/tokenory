@@ -1,5 +1,5 @@
 // [INPUT]: Paged records, filter identity, selected record and archived time zone.
-// [OUTPUT]: Rounded, clipped table and footer inside a shadowed card, with exact totals and a revision-aware inspector shared with conversation requests.
+// [OUTPUT]: Price recovery with a trailing retry action, rounded, clipped table and footer inside a shadowed card, with exact totals and a revision-aware inspector shared with conversation requests.
 // [POS]: Display effective rates for the selected row. Fetch the full archived catalog only for Copy JSON.
 import AppKit
 import Observation
@@ -1378,20 +1378,24 @@ final class RecordInspector: NativeCard {
                 footerRow.edgeInsets = .init(top: 6, left: 12, bottom: 6, right: 8)
                 rows.append(footerRow)
             } else if let err = pricingError {
-                let label = UI.label(L("record.snapshot_failed") + "\n" + err, 12, .regular, WorkspaceStyle.warning, wrap: true)
-                label.isSelectable = true
-                label.preferredMaxLayoutWidth = sheet ? 490 : 230
-                let retry = ActionButton(L("action.retry")) { [weak self] in
+                let recovery = connectionRecovery()
+                let title = UI.label(recovery?.title ?? L("record.snapshot_failed"), 12.5, .regular,
+                                     WorkspaceStyle.subtext, wrap: true)
+                let retry = ActionButton(recovery?.action ?? L("action.retry"), action: recovery?.retry ?? { [weak self] in
                     self?.loadPricing()
-                }
-                let wrap = UI.row([label, UI.gap(), retry])
-                wrap.edgeInsets = .init(top: 8, left: 12, bottom: 8, right: 12)
-                rows.append(wrap)
+                })
+                retry.setContentCompressionResistancePriority(.required, for: .horizontal)
+                let row = UI.row([title, UI.gap(), retry])
+                row.edgeInsets = .init(top: 6, left: 12, bottom: 6, right: 12)
+                row.toolTip = recovery?.detail ?? err
+                retry.setAccessibilityHelp(row.toolTip)
+                rows.append(row)
             } else {
                 let spin = UI.spinner()
                 spin.startAnimation(nil)
                 let loadingRow = UI.row([spin, UI.label(L("usage.loading"), 12, .regular, WorkspaceStyle.subtext)], gap: 8)
-                loadingRow.edgeInsets = .init(top: 10, left: 12, bottom: 10, right: 12)
+                loadingRow.edgeInsets = .init(top: 6, left: 12, bottom: 6, right: 12)
+                loadingRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
                 rows.append(loadingRow)
             }
         } else if let basisAssumption {
@@ -1421,6 +1425,19 @@ final class RecordInspector: NativeCard {
         return wrap
     }
 
+    // A record can stay open while the worker restarts. Retry only the visible record.
+    private func connectionRecovery() -> WorkspaceWarning? {
+        withObservationTracking {
+            guard !store.connected, store.needsConnection || store.writerBlocked else { return nil }
+            return WorkspaceWarning.global(store)
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.window != nil, self.pricingError != nil else { return }
+                if self.store.connected { self.loadPricing() } else { self.renderPricingSection() }
+            }
+        }
+    }
+
     private func loadPricing() {
         guard detail.priceSnapshotId != nil, pricing == nil, pricingTask == nil else { return }
         if pricingError != nil {
@@ -1437,7 +1454,7 @@ final class RecordInspector: NativeCard {
             } catch {
                 guard let self, !Task.isCancelled, self.detail == detail else { return }
                 pricingTask = nil
-                pricingError = error.localizedDescription
+                pricingError = UserFacingError.message(error)
                 renderPricingSection()
             }
         }
@@ -1467,7 +1484,7 @@ final class RecordInspector: NativeCard {
                 guard !Task.isCancelled else { return }
                 button?.isEnabled = true
                 button?.title = L("record.snapshot_retry_copy")
-                button?.toolTip = error.localizedDescription
+                button?.toolTip = UserFacingError.message(error)
             }
         }
     }

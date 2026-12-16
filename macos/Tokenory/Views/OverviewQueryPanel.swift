@@ -1,5 +1,5 @@
 // [INPUT]: Selected dimensions, ledger version and visible overview demand.
-// [OUTPUT]: Cancellation-safe, revision-aware cached results with explicit retry.
+// [OUTPUT]: Localized recovery guidance. Cancellation-safe, revision-aware cached results with explicit retry.
 // [POS]: One owner per query on the overview page, independent of tile reuse.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -59,7 +59,7 @@ final class OverviewQueryPanel<Key: Hashable, Version: Hashable, Value> {
                 stateChanged?(.loaded(result))
             } catch {
                 guard let self, !Task.isCancelled, current == next else { return }
-                stateChanged?(.failed(error.localizedDescription) { [weak self] in
+                stateChanged?(.failed(UserFacingError.message(error)) { [weak self] in
                     guard let self, current == next else { return }
                     start(next)
                 })

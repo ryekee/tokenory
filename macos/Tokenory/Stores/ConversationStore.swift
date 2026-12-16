@@ -1,5 +1,5 @@
-// [INPUT]: Visible dashboard scope, tool and session selection, menu visibility and worker collection notifications.
-// [OUTPUT]: Independent, cancellable reads for the menu and the visible conversation, with tool-scoped selection and separate paging for records and timing.
+// [INPUT]: Visible dashboard scope, tool and session selection, shared menu and speed HUD demand and worker collection notifications.
+// [OUTPUT]: Localized recovery guidance. Independent, cancellable reads for the menu and the visible conversation, with tool-scoped selection and separate paging for records and timing.
 // [POS]: No dashboard polling. Only the inactivity deadline schedules a read without an event.
 import Foundation
 import Observation
@@ -13,6 +13,9 @@ final class ConversationStore {
     @ObservationIgnored private var menuExpiry: Task<Void, Never>?
     @ObservationIgnored private var pageExpiry: Task<Void, Never>?
     @ObservationIgnored private var lastRevision: Int64?
+    @ObservationIgnored private var speedVisible = false
+    @ObservationIgnored private var detailsVisible = false
+    private var liveRequested: Bool { menuVisible || speedVisible }
     @ObservationIgnored private var menuVisible = false
     @ObservationIgnored private var pageVisible = false
     @ObservationIgnored private var filter = UsageFilter()
@@ -40,9 +43,22 @@ final class ConversationStore {
     func setMenuVisible(_ visible: Bool) {
         guard menuVisible != visible else { return }
         menuVisible = visible
+        updateDemand()
+    }
+
+    func setSpeedDemand(_ enabled: Bool, details: Bool = false) {
+        guard speedVisible != enabled || detailsVisible != details else { return }
+        let needed = liveRequested
+        let wasFull = menuVisible || detailsVisible
+        speedVisible = enabled
+        detailsVisible = enabled && details
+        if needed != liveRequested || wasFull != (menuVisible || detailsVisible) { updateDemand() }
+    }
+
+    private func updateDemand() {
         menuTask?.cancel()
         menuExpiry?.cancel()
-        if visible {
+        if liveRequested {
             live.removeAll { ($0.expiresMs ?? 0) <= Int64(Date.now.timeIntervalSince1970 * 1000) }
             refreshMenu()
         }
@@ -75,7 +91,7 @@ final class ConversationStore {
 
     func changed(revision: Int64? = nil) {
         lastRevision = revision
-        if menuVisible { refreshMenu() }
+        if liveRequested { refreshMenu() }
         if pageVisible { refreshPage() }
     }
 
@@ -145,13 +161,15 @@ final class ConversationStore {
     }
 
     private func refreshMenu() {
-        guard menuVisible else { return }
+        guard liveRequested else { return }
+        let light = !menuVisible && !detailsVisible
         menuTask?.cancel()
         menuTask = Task { [weak self, load] in
             guard !Task.isCancelled else { return }
-            let response = try? await load(ConversationQuery(activeOnly: true))
-            guard let self, !Task.isCancelled, menuVisible else { return }
-            let next = response?.sessions ?? []
+            let response = try? await load(ConversationQuery(activeOnly: true, speedOnly: light))
+            guard let self, !Task.isCancelled, liveRequested else { return }
+            let now = Int64(Date.now.timeIntervalSince1970 * 1000)
+            let next = (response?.sessions ?? live).filter { ($0.expiresMs ?? 0) > now }
             if next != live { live = next }
             menuExpiry?.cancel()
             menuExpiry = expire(next, menu: true)
@@ -193,7 +211,7 @@ final class ConversationStore {
                 pageExpiry = expire(response.sessions, menu: false)
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.error = error.localizedDescription
+                self?.error = UserFacingError.message(error)
             }
         }
     }

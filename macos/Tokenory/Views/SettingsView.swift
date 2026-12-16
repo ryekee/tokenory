@@ -1,5 +1,5 @@
 // [INPUT]: 接收用量存储、更新服务、菜单栏图标偏好及系统登录项状态。
-// [OUTPUT]: 设置侧栏显示待处理错误，切换分区时从首张卡片的顶边距开始显示。价格目录按分区加载，区分费率刷新失败和重估预览失败。
+// [OUTPUT]: 移动端分页直接展示下载面板，独立于总览入口的隐藏状态。保存采集设置时自动去重。设置侧栏显示待处理错误，切换分区时从首张卡片的顶边距开始显示。价格目录按分区加载，区分费率刷新失败和重估预览失败，已过期的重估预览自动重读，写入仍由用户确认。
 // [POS]: 设置窗口按就绪的滚动区域宽度布局卡片，价格目录交给 PriceCatalogView 展示。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -9,9 +9,10 @@ import UniformTypeIdentifiers
 import ServiceManagement
 
 enum SettingsSection: String, CaseIterable {
-    case general, hud, collection, prices, data
+    case general, hud, collection, prices, data, mobile
     var title: String {
         switch self {
+        case .mobile: L("mobile.devices")
         case .collection: L("settings.collection_and_sources")
         case .data: L("settings.data_and_sync")
         default: L("settings." + rawValue)
@@ -24,6 +25,7 @@ enum SettingsSection: String, CaseIterable {
         case .prices: .pricing
         case .collection: .collection
         case .data: .dataSettings
+        case .mobile: .mobileSettings
         }
     }
 }
@@ -78,47 +80,67 @@ struct SettingsOperationStatus {
     }
 }
 
+struct PriceFailure {
+    enum Stage { case refresh, preview, apply }
+    let stage: Stage
+    let detail: String
+    var title: String {
+        switch stage {
+        case .refresh: L("price.refresh_failed")
+        case .preview: L("price.preview_failed")
+        case .apply: L("price.apply_failed")
+        }
+    }
+}
+
 struct PriceReview {
     let estimate: RepricePreview
     let usesSavedRates: Bool
 }
 
-struct CollectionPathCheck: Equatable, Sendable {
-    let draft: [String: [String]]
+struct CollectionPathCheck: Sendable {
+    let draft: [String: String]
     let saved: [String: [String]]
     let defaults: [String: [String]]
     let home: String
 
-    @concurrent func duplicateClient() async -> String? {
+    private static func lines(_ text: String) -> [String] {
+        text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    static func expanded(_ input: [String: String], home: String) -> [String: [String]] {
+        input.mapValues { lines($0).map { expand($0, home: home) } }.filter { !$0.value.isEmpty }
+    }
+
+    // Match the worker's canonical path identity without touching the filesystem while typing.
+    // Keep the first spelling in the editor and leave other tools' saved settings alone.
+    @concurrent func cleaned() async -> [String: String] {
         func identity(_ value: String) -> String {
             let path = Self.expand(value, home: home)
             guard path.hasPrefix("/") else { return path }
-            return URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+            if let resolved = realpath(path, nil) {
+                defer { free(resolved) }
+                return String(cString: resolved)
+            }
+            return URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.path
         }
-        func counts(_ paths: [String]) -> [String: Int] {
-            paths.reduce(into: [:]) { $0[identity($1), default: 0] += 1 }
+        var result = draft
+        for (client, text) in draft {
+            let lines = Self.lines(text)
+            guard lines.map({ Self.expand($0, home: home) }) != saved[client, default: []] else { continue }
+            var seen = Set(defaults[client, default: []].map(identity))
+            let unique = lines.filter { seen.insert(identity($0)).inserted }
+            result[client] = unique.joined(separator: "\n")
         }
-        for client in draft.keys.sorted() {
-            if Task.isCancelled { return nil }
-            let paths = draft[client, default: []]
-            let old = saved[client, default: []]
-            guard paths != old else { continue }
-            let oldCounts = counts(old)
-            let added = counts(paths).filter { $0.value > oldCounts[$0.key, default: 0] }
-            guard !added.isEmpty else { continue }
-            let builtIn = Set(defaults[client, default: []].map(identity))
-            if added.contains(where: { $0.value > 1 || builtIn.contains($0.key) }) { return client }
-        }
-        return nil
+        return result
     }
 
-    static func expand(_ path: String, home: String) -> String {
+    private static func expand(_ path: String, home: String) -> String {
         if path == "~" { return home }
         if path.hasPrefix("~/") { return home + String(path.dropFirst()) }
         return path
     }
 }
-
 
 @MainActor @Observable
 final class PrefSession {
@@ -134,10 +156,10 @@ final class PrefSession {
         didSet { UserDefaults.standard.set(usedOnly, forKey: "priceCatalog.usedOnly") }
     }
     var expandedTools: Set<String> = []
+    var expandedDiagnostics: Set<String> = []
     var showSupportedClients = false
     var showBatches = false
     var sourceLoading = false
-    @ObservationIgnored private var validation: Task<Void, Never>?
 
     init(store: UsageStore) {
         self.store = store
@@ -147,12 +169,12 @@ final class PrefSession {
     var defaultScanPaths: [String: [String]] = [:]
     var defaultPathsLoaded = false
     var defaultPathsFailed = false
-    var pathCheckResult: (input: CollectionPathCheck, conflict: String?)?
     var collectionDraftInitialized = false
     var selectedClient = "claude"
     var pricingBusy = false
+    var catalogLoadFailed = false
     var priceNotice: String?
-    var priceFailure: (title: String, detail: String)?
+    var priceFailure: PriceFailure?
     var collectionStatus: SettingsOperationStatus?
     var ledgerStatus: SettingsOperationStatus?
     var importDraft = ImportDraft()
@@ -174,7 +196,7 @@ final class PrefSession {
 
     func loadDefaultScanPaths() async {
         defaultPathsFailed = false
-        guard await store.loadManagement(.collection) else {
+        guard await store.loadManagement(.collection, notifyOnFailure: false) else {
             if Task.isCancelled { return }
             defaultPathsFailed = true
             return
@@ -186,7 +208,6 @@ final class PrefSession {
             guard !Task.isCancelled else { return }
             defaultScanPaths = paths
             defaultPathsLoaded = true
-            validatePaths()
         } catch {
             guard !Task.isCancelled else { return }
             defaultPathsLoaded = false
@@ -201,45 +222,13 @@ final class PrefSession {
         collectionDraftInitialized = true
     }
 
-    private func normalizedScanPaths(home: String) -> [String: [String]] {
-        scanPaths.mapValues { text in
-            text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                .map { CollectionPathCheck.expand($0, home: home) }
-        }.filter { !$0.value.isEmpty }
-    }
-
     var hasCollectionEdits: Bool {
         guard collectionDraftInitialized, let settings = store.settings else { return false }
-        return interval != settings.intervalSeconds || normalizedScanPaths(home: settings.homeDir) != settings.extraScanPaths
-    }
-
-    var pathCheck: CollectionPathCheck? {
-        guard let settings = store.settings, defaultPathsLoaded else { return nil }
-        let draft = normalizedScanPaths(home: settings.homeDir)
-        guard draft != settings.extraScanPaths else { return nil }
-        return CollectionPathCheck(draft: draft, saved: settings.extraScanPaths, defaults: defaultScanPaths, home: settings.homeDir)
-    }
-
-    func validatePaths() {
-        clearSavedCollectionStatus()
-        validation?.cancel()
-        guard let check = pathCheck else { pathCheckResult = nil; return }
-        validation = Task { [weak self] in
-            let conflict = await check.duplicateClient()
-            guard !Task.isCancelled, self?.pathCheck == check else { return }
-            self?.pathCheckResult = (check, conflict)
-        }
-    }
-    func retry(_ operation: SettingsOperation) {
-        switch operation {
-        case .saveCollection: saveSettings()
-        case .backup: backup()
-        case .restore: chooseRestore()
-        }
+        return interval != settings.intervalSeconds || CollectionPathCheck.expanded(scanPaths, home: settings.homeDir) != settings.extraScanPaths
     }
 
     func clearSavedCollectionStatus() {
-        if collectionStatus?.isSucceeded == true { collectionStatus = nil }
+        if collectionStatus?.isPending != true { collectionStatus = nil }
     }
 
     func setOperationStatus(_ phase: SettingsOperationStatus.Phase, for operation: SettingsOperation) {
@@ -262,49 +251,71 @@ final class PrefSession {
                 try await action()
                 setOperationStatus(.succeeded, for: operation)
             } catch {
-                setOperationStatus(.failed(error.localizedDescription), for: operation)
+                setOperationStatus(.failed(UserFacingError.message(error)), for: operation)
             }
         }
     }
 
+    func loadPriceCatalog() async {
+        catalogLoadFailed = false
+        let loaded = await store.loadManagement(.prices, notifyOnFailure: store.priceCatalog != nil)
+        guard !Task.isCancelled else { return }
+        catalogLoadFailed = !loaded && store.priceCatalog == nil
+    }
+
     func refreshPricesAndPreview() {
         guard !busy, priceReview == nil else { return }
+        let previewOnly = priceFailure.map { $0.stage != .refresh } ?? false
         pricingBusy = true
-        priceNotice = nil
-        priceFailure = nil
         Task {
             defer { pricingBusy = false }
-            var ratesUpdated = false
-            do {
-                struct RefreshedPrice: Decodable { let id: String }
-                let snapshotId: String
-                var refreshError: Error?
+            await loadPricePreview(previewOnly: previewOnly)
+        }
+    }
+
+    private func loadPricePreview(previewOnly: Bool) async {
+        priceNotice = nil
+        priceFailure = nil
+        var stage = PriceFailure.Stage.refresh
+        do {
+            struct RefreshedPrice: Decodable { let id: String }
+            let snapshotId: String
+            var refreshError: Error?
+            if previewOnly {
+                // A failed write may already have reached the ledger. Always preview current data.
+                guard await store.loadManagement(.prices, notifyOnFailure: false),
+                      let current = store.priceCatalog?.snapshotID else {
+                    priceFailure = .init(stage: .refresh, detail: L("price.load_failed"))
+                    return
+                }
+                snapshotId = current
+                stage = .preview
+            } else {
                 do {
                     snapshotId = try await store.perform("refreshPrices").decode(RefreshedPrice.self).id
-                    ratesUpdated = true
+                    stage = .preview
                     await store.loadManagement(.prices, notifyOnFailure: false)
                 } catch {
                     guard let savedId = store.priceCatalog?.snapshotID else { throw error }
                     snapshotId = savedId
                     refreshError = error
                 }
-                let payload: JSONValue = .object(["snapshotId": .string(snapshotId), "filter": .object([:])])
-                let estimate = try await store.perform("repricePreview", payload: payload).decode(RepricePreview.self)
-                if estimate.records > 0 {
-                    priceReview = PriceReview(estimate: estimate, usesSavedRates: refreshError != nil)
-                } else if let refreshError {
-                    priceFailure = (L("price.refresh_failed"), refreshError.localizedDescription)
-                } else {
-                    priceNotice = L("price.refreshed")
-                }
-            } catch {
-                let title = ratesUpdated ? L("price.preview_failed") : L("price.refresh_failed")
-                priceFailure = (title, error.localizedDescription)
             }
+            let payload: JSONValue = .object(["snapshotId": .string(snapshotId), "filter": .object([:])])
+            let estimate = try await store.perform("repricePreview", payload: payload).decode(RepricePreview.self)
+            if estimate.records > 0 {
+                priceReview = PriceReview(estimate: estimate, usesSavedRates: refreshError != nil)
+            } else if let refreshError {
+                priceFailure = .init(stage: .refresh, detail: UserFacingError.message(refreshError))
+            } else {
+                priceNotice = L(previewOnly ? "price.no_changes" : "price.refreshed")
+            }
+        } catch {
+            priceFailure = .init(stage: stage, detail: UserFacingError.message(error))
         }
     }
     func applyReprice(_ p: RepricePreview) {
-        guard !busy else { return }
+        guard !busy, priceReview?.estimate.id == p.id else { return }
         pricingBusy = true
         priceFailure = nil
         Task {
@@ -317,17 +328,30 @@ final class PrefSession {
                 priceNotice = L("price.applied")
             } catch {
                 priceReview = nil
-                priceFailure = (L("price.apply_failed"), error.localizedDescription)
+                if UserFacingError.previewChanged(error) {
+                    await loadPricePreview(previewOnly: true)
+                    if priceReview != nil { priceNotice = L("preview.updated") }
+                } else {
+                    priceFailure = .init(stage: .apply, detail: UserFacingError.message(error))
+                }
             }
         }
     }
     func saveSettings() {
-        guard hasCollectionEdits, var settings = store.settings else { return }
-        settings.intervalSeconds = interval
-        settings.extraScanPaths = normalizedScanPaths(home: settings.homeDir)
+        guard defaultPathsLoaded, hasCollectionEdits, var settings = store.settings else { return }
+        let paths = CollectionPathCheck(draft: scanPaths, saved: settings.extraScanPaths,
+                                        defaults: defaultScanPaths, home: settings.homeDir)
+        let seconds = interval
         runOperation(.saveCollection) { [self] in
-            _ = try await store.perform("updateSettings", payload: try .encode(settings))
-            await store.loadManagement(.collection)
+            let cleaned = await paths.cleaned()
+            let expanded = CollectionPathCheck.expanded(cleaned, home: settings.homeDir)
+            if seconds != settings.intervalSeconds || expanded != settings.extraScanPaths {
+                settings.intervalSeconds = seconds
+                settings.extraScanPaths = expanded
+                _ = try await store.perform("updateSettings", payload: try .encode(settings))
+                await store.loadManagement(.collection)
+            }
+            if scanPaths == paths.draft { scanPaths = cleaned }
         }
     }
     func backup() {
@@ -347,9 +371,11 @@ final class PrefSession {
             try await store.restore(from: file)
             importDraft = ImportDraft()
             priceReview = nil
+            priceFailure = nil
+            priceNotice = nil
+            catalogLoadFailed = false
             collectionDraftInitialized = false
             defaultPathsLoaded = false
-            pathCheckResult = nil
             collectionStatus = nil
         }
     }
@@ -533,15 +559,27 @@ final class SettingsView: NSViewController {
         entry = Task { [prefs] in
             guard !Task.isCancelled else { return }
             switch section {
-            case .general, .hud: break
-            case .prices: await prefs.store.loadManagement(.prices)
-            case .data: await prefs.store.loadManagement(.data)
+            case .general, .hud, .mobile: break
+            case .prices: await prefs.loadPriceCatalog()
+            case .data: await prefs.store.loadManagement(.data, notifyOnFailure: false)
             case .collection:
                 prefs.sourceLoading = true
                 await prefs.loadCollectionPage()
                 if !Task.isCancelled { prefs.sourceLoading = false }
             }
         }
+    }
+
+    private func mobileCards() -> [NSView] {
+        let panel = MobileDownloadPanel()
+        let left = Pref.space(), right = Pref.space()
+        let preview = Pref.row([left, panel.sized(panel.frame.width, panel.frame.height), right], gap: 0)
+        left.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
+
+        let sync = Pref.explanation(L("settings.cloud"), L(prefs.store.cloud.availableForLedger
+            ? "mobile.sync_setup" : "cloud.default_ledger_only"))
+        let settings = Pref.button(L("settings.data_and_sync")) { [weak self] in self?.show(.data) }
+        return [Pref.card([preview]), Pref.card([Pref.row([sync, settings], gap: 16)])]
     }
 
     private func renderPage() {
@@ -554,6 +592,7 @@ final class SettingsView: NSViewController {
         case .collection: cards = prefs.collectionCards()
         case .prices: cards = prefs.priceCards()
         case .data: cards = prefs.dataCards()
+        case .mobile: cards = mobileCards()
         }
         let content = Pref.column(cards)
         content.translatesAutoresizingMaskIntoConstraints = false
@@ -666,13 +705,12 @@ extension PrefSession {
             icon, Pref.column([Pref.text("Tokenory", size: 17, weight: .semibold), version], gap: 4),
             Pref.button(L("update.check"), enabled: updates.canCheckForUpdates, updates.check)
         ], gap: 14)
-        var settings = [Pref.toggleRow("update.automatic", value: updates.automaticallyChecksForUpdates, change: updates.setAutomaticChecks)]
+        var settings = [Pref.toggleRow("update.automatic", value: updates.automaticallyChecksForUpdates, issue: updates.startupError, change: updates.setAutomaticChecks)]
         if updates.automaticallyChecksForUpdates {
             let frequency = Pref.dropdown("update.frequency", updates.checkIntervalHours, UpdateChecker.intervalHours,
                                           title: { L("update.interval_\($0)") }, change: updates.setIntervalHours)
             settings += [Pref.divider(), Pref.row([Pref.text(L("update.frequency")), Pref.space(), frequency])]
         }
-        if let error = updates.startupError { settings.append(Pref.warning(error)) }
         return [PrefRegion { [self] in generalOptions() }, Pref.card([about]), Pref.card(settings)]
     }
 

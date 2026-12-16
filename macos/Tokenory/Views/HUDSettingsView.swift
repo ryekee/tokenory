@@ -1,5 +1,5 @@
 // [INPUT]: Shared HUD preferences, placement, audio service and system motion settings.
-// [OUTPUT]: Native switches, a sliding preset indicator and a stepped volume control with live preview.
+// [OUTPUT]: Shared theme, instrument and layout switches, a sliding preset indicator and a stepped volume control with live preview and on-demand output guidance.
 // [POS]: The HUD pane operates without any ledger requests.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -11,26 +11,55 @@ extension PrefSession {
         let state = PrefRegion {
             let dismissal = Pref.dropdown("hud.dismiss.title", prefs.dismissal, HUDDismissal.allCases,
                                           title: { $0.label }, change: { prefs.dismissal = $0 })
-            return Pref.column([
-                Pref.toggleRow("hud.show", value: prefs.enabled) { prefs.enabled = $0 },
-                Pref.toggleRow("hud.auto_hide", value: prefs.autoHideWhenIdle) { prefs.autoHideWhenIdle = $0 },
+            let themes = HUDTheme.allCases
+            let picker = OVSegments(themes.map(\.label), selected: themes.firstIndex(of: prefs.theme) ?? 0,
+                                    label: L("hud.theme")) { prefs.theme = themes[$0] }
+            var rows: [NSView] = [
+                Pref.row([Pref.text(L("hud.theme")), Pref.space(), picker]),
+                Pref.toggleRow("hud.odometer", value: prefs.enabled) { prefs.enabled = $0 },
+                Pref.toggleRow("hud.speedometer", value: prefs.speedEnabled) { prefs.speedEnabled = $0 }
+            ]
+            if prefs.anyEnabled {
+                rows.append(Pref.toggleRow("hud.compact", value: prefs.compact) { prefs.compact = $0 })
+            }
+            if prefs.enabled {
+                rows.append(Pref.toggleRow("hud.odoAutoHide", value: prefs.autoHideWhenIdle) { prefs.autoHideWhenIdle = $0 })
+            }
+            if prefs.enabled && prefs.speedEnabled {
+                let layout = Pref.dropdown("hud.pair", prefs.pairing, HUDPairing.allCases,
+                                           title: { $0.label }, change: { prefs.pairing = $0 })
+                rows.append(Pref.row([Pref.text(L("hud.pair")), Pref.space(), layout]))
+            }
+            rows += [
                 Pref.toggleRow("hud.follow_pointer", value: prefs.followPointer) { prefs.followPointer = $0 },
                 Pref.row([Pref.text(L("hud.dismiss.title")), Pref.space(), dismissal])
-            ], gap: 16)
+            ]
+            return Pref.column(rows, gap: 16)
         }
-        let placement = Pref.row([Pref.text(L("hud.position")), Pref.space(), PrefPositions(prefs)], top: true)
+        let placement = PrefRegion {
+            let separate = prefs.speedEnabled && !prefs.grouped
+            var rows: [NSView] = []
+            if prefs.enabled || !separate {
+                rows.append(Pref.row([Pref.text(L(separate ? "hud.odoPosition" : "hud.position")), Pref.space(), PrefPositions(prefs)], top: true))
+            }
+            if separate {
+                rows.append(Pref.row([Pref.text(L("hud.speedPosition")), Pref.space(), PrefPositions(prefs, speed: true)], top: true))
+            }
+            return Pref.column(rows, gap: 16)
+        }
         return [
             Pref.card([state, Pref.divider(), placement], gap: 16),
             PrefRegion {
                 let sound = HUDSound.shared
-                var controls = [Pref.toggleRow("hud.sound", value: prefs.soundEnabled) { enabled in
+                let soundTitle = prefs.theme.soundKey + ".sound"
+                var controls = [Pref.toggleRow(soundTitle, value: prefs.soundEnabled,
+                                               issue: prefs.soundEnabled ? sound.error.map { $0 + " " + L("hud.sound.recover") } : nil) { enabled in
                     prefs.soundEnabled = enabled
                     sound.preview(preferences: prefs)
                 }]
                 if prefs.soundEnabled {
                     let volume = PrefVolume(prefs)
                     controls.append(Pref.row([Pref.text(L("hud.volume")), Pref.space(), volume]))
-                    if let message = sound.error { controls.append(Pref.warning(message)) }
                 }
                 return Pref.card(controls, gap: 16)
             }
@@ -40,12 +69,14 @@ extension PrefSession {
 
 private final class PrefPositions: NSView {
     private let prefs: HUDPreferences
+    private let speed: Bool
     private var buttons: [PrefButton] = []
     private let indicator = PrefSurface(WorkspaceStyle.selection.withAlphaComponent(0.25), radius: 6)
     override var isFlipped: Bool { true }
 
-    init(_ prefs: HUDPreferences) {
+    init(_ prefs: HUDPreferences, speed: Bool = false) {
         self.prefs = prefs
+        self.speed = speed
         super.init(frame: .zero)
         widthAnchor.constraint(equalToConstant: 300).isActive = true
         heightAnchor.constraint(equalToConstant: 62).isActive = true
@@ -55,7 +86,9 @@ private final class PrefPositions: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance { indicator.layer?.borderColor = WorkspaceStyle.selection.cgColor }
         addSubview(indicator)
         for (index, placement) in HUDPlacement.allCases.enumerated() {
-            let button = PrefButton(placement.label) { _ in prefs.placement = placement }
+            let button = PrefButton(placement.label) { _ in
+                if speed { prefs.speedAnchor = placement.anchor } else { prefs.placement = placement }
+            }
             button.isBordered = false
             button.hover = true
             button.font = .systemFont(ofSize: 13)
@@ -83,7 +116,7 @@ private final class PrefPositions: NSView {
     }
 
     private func updateSelection() {
-        let selected = withObservationTracking { prefs.matchedPlacement } onChange: { [weak self] in
+        let selected = withObservationTracking { speed ? prefs.speedAnchor.matchingPreset() : prefs.matchedPlacement } onChange: { [weak self] in
             Task { @MainActor in self?.updateSelection() }
         }
         let animate = !indicator.frame.isEmpty && !indicator.isHidden && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion

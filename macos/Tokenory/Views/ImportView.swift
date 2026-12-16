@@ -1,5 +1,5 @@
 // [INPUT]: 接收导入预览、采集状态和来源覆盖记录。
-// [OUTPUT]: 自动识别导入格式，在卡片内展示结果和可展开的导入历史。按设备展示来源，支持扫描和 JSON 或 CSV 导出。
+// [OUTPUT]: 扫描中保持刷新箭头原位旋转。自动识别导入格式，在卡片内展示结果和可展开的导入历史。按设备展示来源，按需展开诊断；导出失败后重新选择位置，导入预览过期后自动重读，写入需再次确认，撤销失败只标记对应批次。
 // [POS]: 数据与同步页提供历史导入，采集与来源页共用一次来源读取并按设备展示用量。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -42,6 +42,8 @@ final class ImportDraft {
 
     var preview: ImportPreview?
     var previewFile: URL?
+    var refreshedPreview = false
+    var failedBatch: String?
     var acceptedDates = false
     var acceptedPartial = false
     var choices: [String: String] = [:]
@@ -76,7 +78,7 @@ struct LocalSourceGroup: Identifiable {
 final class SourceExportState {
     var inProgress = false
     var notice: String?
-    var failure: String?
+    var failure: (format: String, detail: String)?
 }
 
 extension JSONValue: Hashable {
@@ -100,9 +102,10 @@ extension PrefSession {
         readPreview(file)
     }
 
-    private func readPreview(_ file: URL) {
+    private func readPreview(_ file: URL, refreshed: Bool = false) {
         guard !busy else { return }
-        draft.operation = .preview; draft.notice = nil; draft.failure = nil
+        draft.refreshedPreview = refreshed
+        draft.operation = .preview; draft.notice = nil; draft.failure = nil; draft.failedBatch = nil
         draft.preview = nil; draft.previewFile = nil
         draft.choices = [:]; draft.acceptedDates = false; draft.acceptedPartial = false
         Task {
@@ -113,15 +116,15 @@ extension PrefSession {
                 draft.previewFile = file
                 draft.choices = Dictionary(uniqueKeysWithValues: preview.conflicts.map { ($0.id, "existing") })
             } catch {
-                draft.failure = (.preview, file.lastPathComponent + "\n" + error.localizedDescription)
+                draft.failure = (.preview, file.lastPathComponent + "\n" + UserFacingError.message(error))
             }
         }
     }
     private func apply(_ p: ImportPreview) {
-        guard !busy else { return }
+        guard !busy, draft.preview?.id == p.id, draft.failure?.operation != .apply else { return }
         draft.operation = .apply; draft.notice = nil; draft.failure = nil
         Task {
-            defer { draft.operation = nil }
+            defer { if draft.operation == .apply { draft.operation = nil } }
             do {
                 let result = try await store.perform("importApply", payload: .object(["id": .string(p.id), "options": .object([
                     "acceptOriginalDates": .bool(draft.acceptedDates), "acceptPartialDates": .bool(draft.acceptedPartial),
@@ -132,13 +135,18 @@ extension PrefSession {
                 draft.notice = result["alreadyImported"].bool == true ? L("import.duplicate") : L("import.complete")
                 draft.preview = nil; draft.previewFile = nil
             } catch {
-                draft.failure = (.apply, error.localizedDescription)
+                if let file = draft.previewFile, UserFacingError.previewChanged(error) {
+                    draft.operation = nil
+                    readPreview(file, refreshed: true)
+                } else {
+                    draft.failure = (.apply, UserFacingError.message(error))
+                }
             }
         }
     }
     private func undo(_ id: String) {
-        guard !busy else { return }
-        draft.operation = .undo; draft.notice = nil; draft.failure = nil
+        guard !busy, draft.preview == nil else { return }
+        draft.operation = .undo; draft.notice = nil; draft.failure = nil; draft.failedBatch = nil
         Task {
             defer { draft.operation = nil }
             do {
@@ -147,7 +155,9 @@ extension PrefSession {
                 await store.refresh()
                 draft.notice = L("import.undo_complete")
             } catch {
-                draft.failure = (.undo, error.localizedDescription)
+                draft.failedBatch = id
+                showBatches = true
+                draft.failure = (.undo, UserFacingError.message(error))
             }
         }
     }
@@ -185,27 +195,41 @@ extension PrefSession {
                 ]))
                 exportState.notice = L("export.done")
             } catch {
-                exportState.failure = error.localizedDescription
+                exportState.failure = (format, UserFacingError.message(error))
             }
         }
     }
 
     func importCard() -> NSView {
-        var rows: [NSView] = [Pref.row([
-            Pref.text(L("nav.imports"), size: 12, weight: .semibold), Pref.space(),
-            Pref.activity(draft.operation == .preview || draft.operation == .undo),
-            Pref.button(L("import.choose"), enabled: !busy, choose)
-        ])]
+        let headerAction: NSView
+        if draft.preview != nil {
+            let cancel = Pref.cancelRecovery { [draft] in
+                draft.preview = nil; draft.previewFile = nil; draft.failure = nil; draft.refreshedPreview = false
+            }
+            cancel.isEnabled = !busy
+            headerAction = cancel
+        } else {
+            headerAction = Pref.button(L("import.choose"), enabled: !busy, choose)
+        }
+        var header: [NSView] = [Pref.text(L("nav.imports"), size: 12, weight: .semibold)]
+        if let failure = draft.failure, failure.operation == .preview {
+            header += [Pref.note(failure.operation.failureTitle), Pref.issueInfo(failure.detail)]
+        } else if draft.refreshedPreview, draft.preview != nil, draft.failure == nil {
+            header.append(Pref.note(L("preview.updated")))
+        }
+        header += [Pref.space(), Pref.activity(draft.operation == .preview || draft.operation == .undo), headerAction]
+        var rows: [NSView] = [Pref.row(header)]
         if let notice = draft.notice { rows.append(Pref.success(notice)) }
-        if let failure = draft.failure, failure.operation != .apply {
-            let message = failure.operation == .preview ? L("import.formats_hint") + "\n" + failure.detail : failure.detail
-            rows.append(Pref.warning(failure.operation.failureTitle, detail: message))
-        }
-        if let preview = draft.preview {
+        if let failure = draft.failure, failure.operation == .apply {
+            let retry = Pref.button(L("import.preview_again"), enabled: !busy) { [self] in
+                if let file = draft.previewFile { readPreview(file) } else { choose() }
+            }
+            rows.append(Pref.row([Pref.note(failure.operation.failureTitle + " · " + failure.detail), retry]))
+        } else if let preview = draft.preview {
             rows += [Pref.divider(), previewDetails(preview)]
-        }
+        } else if let issue = sourceWarning() { rows.append(issue) }
         let batches = store.sources["batches"].array
-        if !batches.isEmpty {
+        if !batches.isEmpty, draft.preview == nil {
             rows += [Pref.divider(), Pref.disclosure(L("import.batches"), open: showBatches) { [self] in
                 showBatches.toggle()
             }]
@@ -216,9 +240,12 @@ extension PrefSession {
                     let active = batch["active"].bool == true
                     let status = LF("import.batch_status", compactTokens(batch["preview"]["tokens"].int ?? 0),
                                     L(active ? "import.active" : "import.undone"))
-                    var elements: [NSView] = [Pref.column([Pref.text(source), Pref.note(dates, size: 11), Pref.note(status, size: 11)], gap: 4)]
+                    let failed = draft.failure?.operation == .undo && draft.failedBatch != nil && batch["id"].string == draft.failedBatch
+                    let statusLine = Pref.note(failed ? L("import.undo_failed") : status, size: 11)
+                    if failed { statusLine.toolTip = draft.failure?.detail; statusLine.setAccessibilityHelp(draft.failure?.detail) }
+                    var elements: [NSView] = [Pref.column([Pref.text(source), Pref.note(dates, size: 11), statusLine], gap: 4)]
                     if active, let id = batch["id"].string {
-                        elements.append(Pref.button(L("import.undo"), enabled: !busy) { [self] in
+                        elements.append(Pref.button(L(failed ? "import.retry_undo" : "import.undo"), enabled: !busy) { [self] in
                             Pref.confirm(window, title: L("import.confirm_undo"), detail: LF("import.undo_scope", source, dates),
                                          actions: [L("import.undo")]) { [self] _ in undo(id) }
                         })
@@ -286,16 +313,9 @@ extension PrefSession {
                 rows.append(Pref.row([BrandIcon(name: conflict.client, kind: .tool, size: 14).sized(14, 14), identity, buttons]))
             }
         }
-        if let failure = draft.failure, failure.operation == .apply {
-            let retry = draft.previewFile.map { file in Pref.button(L("import.preview"), enabled: !busy) { [self] in readPreview(file) } }
-            rows.append(Pref.warning(failure.operation.failureTitle, detail: failure.detail, action: retry))
-        }
         let accepted = (draft.acceptedDates || preview.sourceTimezone != nil) && (draft.acceptedPartial || preview.partialDates.isEmpty)
         rows.append(Pref.row([
             Pref.space(),
-            Pref.button(L("action.cancel"), enabled: !busy) { [draft] in
-                draft.preview = nil; draft.previewFile = nil; draft.failure = nil
-            },
             Pref.activity(draft.operation == .apply),
             Pref.button(L("import.apply"), enabled: accepted && !busy, prominent: true) { [self] in apply(preview) }
         ]))
@@ -317,6 +337,16 @@ extension PrefSession {
                   Pref.note(detail, size: 11), Pref.space()])
     }
 
+    private func sourceWarning() -> NSView? {
+        guard let error = store.sourcesError else { return nil }
+        let retry = Pref.button(L("action.retry"), enabled: !sourceLoading && !busy) { [self] in
+            Task { await loadSources() }
+        }
+        retry.toolTip = error
+        retry.setAccessibilityHelp(error)
+        return Pref.row([Pref.note(L(store.sources == .null ? "source.load_failed" : "source.refresh_failed")), retry])
+    }
+
     private func localDevice() -> NSView {
         let scan = PrefButton("") { [store] _ in store.scan() }
         scan.hover = true
@@ -328,17 +358,23 @@ extension PrefSession {
         scan.setAccessibilityLabel(L("action.scan"))
         scan.setAccessibilityValue(store.scanInProgress ? L("status.scanning") : "")
         if store.scanInProgress {
-            Pref.pin(Pref.activity(), in: scan, x: 6, y: 6)
+            let host = TopView(frame: .init(x: 0, y: 0, width: 16, height: 16))
+            host.wantsLayer = true
+            let icon = CenteredSpinIconLayer()
+            icon.setIcon(UI.line(.refresh), size: 16, scale: NSScreen.main?.backingScaleFactor ?? 2)
+            icon.position = CGPoint(x: 8, y: 8)
+            icon.setTint(WorkspaceStyle.selection)
+            host.layer?.addSublayer(icon)
+            icon.setSpinning(true, key: "tokenory.refresh.spin", reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+            Pref.pin(host, in: scan, x: 6, y: 6)
         } else {
             let image = DesktopLineSymbol(.refresh)
             image.contentTintColor = scan.isEnabled ? WorkspaceStyle.selection : .disabledControlTextColor
             Pref.pin(image, in: scan, x: 6, y: 6)
         }
-        var rows: [NSView] = [Pref.row([deviceLabel(store.localDeviceName, detail: L("cloud.overview.local")), scan])]
-        if let error = store.sourcesError {
-            rows.append(Pref.warning(L(store.sources == .null ? "source.load_failed" : "source.refresh_failed"), detail: error,
-                                     action: Pref.button(L("action.retry"), enabled: !sourceLoading) { [self] in Task { await loadSources() } }))
-        } else if store.sources == .null {
+        let device = deviceLabel(store.localDeviceName, detail: L("cloud.overview.local"))
+        var rows: [NSView] = [Pref.row([device, sourceWarning() ?? scan])]
+        if store.sources == .null, store.sourcesError == nil {
             rows.append(Pref.row([Pref.activity(), Pref.note(L("usage.loading")), Pref.space()]))
         }
         if store.sources != .null {
@@ -376,9 +412,18 @@ extension PrefSession {
         var details: [NSView] = []
         if let scan = group.scan {
             details.append(Pref.note(LF("source.files", scan.files, scan.records), size: 11))
-            for error in scan.errors { details.append(Pref.note(error, size: 11, selectable: true)) }
+            if !scan.errors.isEmpty {
+                let expanded = expandedDiagnostics.contains(group.id)
+                details.append(Pref.disclosure(L("source.diagnostics"), open: expanded) { [self] in
+                    if !expandedDiagnostics.insert(group.id).inserted { expandedDiagnostics.remove(group.id) }
+                })
+                if expanded {
+                    details.append(Pref.note(L("source.check_files")))
+                    for error in scan.errors { details.append(Pref.note(error, size: 11, selectable: true)) }
+                }
+            }
         }
-        if group.coverage.isEmpty { details.append(Pref.note(L("source.empty"), size: 11)) }
+        if group.coverage.isEmpty, group.scan?.errors.isEmpty != false { details.append(Pref.note(L("source.empty"), size: 11)) }
         for source in group.coverage {
             let name = sourceDisplayName(source["source"].string ?? "")
             let dates = Localization.dateRange(source["from"].string ?? "", source["to"].string ?? "")
@@ -447,12 +492,11 @@ extension PrefSession {
             label.widthAnchor.constraint(equalToConstant: ceil(width) + 2).isActive = true
             return Pref.row([label, Pref.text(title, size: 11, wrap: true, selectable: true)], gap: 16, top: true)
         }
-        info += [Pref.column(rows, gap: 4), Pref.note(L("export.note"), size: 11)]
+        let note = exportState.failure.map { $0.format.uppercased() + " " + L("export.failed") + " · " + $0.detail } ?? exportState.notice ?? L("export.note")
+        info += [Pref.column(rows, gap: 4), Pref.note(note, size: 11, selectable: true)]
         let menu = Pref.menu(L("export.action"), enabled: !busy && store.connected,
                              actions: [("JSON", { [self] in export("json") }), ("CSV", { [self] in export("csv") })])
-        var exportRows: [NSView] = [Pref.row([Pref.column(info, gap: 10), Pref.activity(exportState.inProgress), menu], top: true)]
-        if let failure = exportState.failure { exportRows.append(Pref.warning(L("export.failed"), detail: failure)) }
-        else if let notice = exportState.notice { exportRows.append(Pref.success(notice)) }
+        let exportRows = [Pref.row([Pref.column(info, gap: 10), Pref.activity(exportState.inProgress), menu], top: true)]
         cards.append(Pref.card(exportRows, gap: 12))
         return Pref.column(cards)
     }

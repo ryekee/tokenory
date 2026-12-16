@@ -1,5 +1,5 @@
 // [INPUT]: Insight charts and revision-scoped queries hosted in a native window.
-// [OUTPUT]: Verifies cost card order, comparison captions, calendar slots, request bars, Fast legend, focus and queries.
+// [OUTPUT]: Verifies failed insight layout, cost card order, comparison captions, forecast area and daily focus, calendar slots, request bars, Fast legend, focus and queries.
 // [POS]: Protects the overview's compact insight chart against clipping and focus overlays.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -178,6 +178,46 @@ final class InsightMarkRenderingTests: XCTestCase {
         XCTAssertNil(card.focused)
         _ = card.accessibilityChildren()
         XCTAssertEqual(readings.suffix(2), ["2027-01-01", "2027-01-02"])
+    }
+
+    func testForecastAreaJoinsDayCentersAndHighlightsOnlyTheFocusedDay() throws {
+        let frame = CGRect(x: 0, y: 0, width: 100, height: 80)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let chart = OVInsightSurface(frame: frame)
+        chart.surface = .black
+        window.contentView = chart
+        defer { chart.leave(); window.close() }
+        for (index, height) in [20, 60, 0, 20].enumerated() {
+            let x = 10 + index * 20
+            chart.addDayMark(CGRect(x: x, y: 70 - height, width: 20, height: height),
+                             day: "2027-01-0\(index + 1)", color: .blue,
+                             hit: CGRect(x: x, y: 10, width: 20, height: 60), projected: true) { "Tokens" }
+        }
+        chart.connectForecastDays()
+        window.orderBack(nil)
+        func render() throws -> NSBitmapImageRep {
+            chart.displayIfNeeded()
+            let bitmap = try XCTUnwrap(chart.bitmapImageRepForCachingDisplay(in: frame))
+            chart.cacheDisplay(in: frame, to: bitmap)
+            return bitmap
+        }
+        func blue(_ bitmap: NSBitmapImageRep, _ x: Int, _ y: Int) throws -> CGFloat {
+            let color = bitmap.colorAt(x: x * bitmap.pixelsWide / 100, y: y * bitmap.pixelsHigh / 80)
+            return try XCTUnwrap(color?.usingColorSpace(.sRGB)).blueComponent
+        }
+        let normal = try render()
+        // At the slot boundary the line is halfway up the slope, with no bar gap.
+        XCTAssertLessThan(try blue(normal, 30, 20), 0.03)
+        XCTAssertGreaterThan(try blue(normal, 30, 40), 0.08)
+        XCTAssertLessThan(try blue(normal, 30, 40), 0.5)
+        chart.track(CGPoint(x: 40, y: 40))
+        XCTAssertEqual(chart.focused, "2027-01-02")
+        let focused = try render()
+        XCTAssertGreaterThan(try blue(focused, 40, 40), 0.5)
+        XCTAssertEqual(try blue(focused, 30, 40), try blue(normal, 30, 40), accuracy: 0.01)
+        chart.track(CGPoint(x: 60, y: 40))
+        XCTAssertEqual(chart.focused, "2027-01-03")
     }
 
     func testNextMonthCardFillsThePlotAndReadsTheRealCalendarDates() throws {
@@ -452,6 +492,26 @@ final class InsightMarkRenderingTests: XCTestCase {
         XCTAssertFalse(changed.isEmpty, "Focusing hour 00 did not alter its bar")
         for point in changed {
             XCTAssertLessThan(point.x, Int(12 * scale), "Focus changed a different hour at (\(point.x), \(point.y))")
+        }
+    }
+}
+
+extension InsightMarkRenderingTests {
+    func testFailedInsightKeepsItsValueSlotAndRetry() throws {
+        for width: CGFloat in [148, 252, 350] {
+            var attempts = 0
+            let state = OverviewQueryState<Int>.failed(L("error.timeout"), retry: { attempts += 1 })
+            let tile = OVInsightTile.status("insight.next_month", glyph: .nextMonth, width: width, state: state, show: true)
+            let labels = tile.subviews.compactMap { $0 as? NSTextField }
+            let value = try XCTUnwrap(labels.first { $0.stringValue == "—" })
+            let detail = try XCTUnwrap(labels.first { $0.stringValue == L("error.timeout") })
+            let retry = try XCTUnwrap(tile.subviews.compactMap { $0 as? OVButton }.first)
+            XCTAssertEqual(value.frame.minY, 40, accuracy: 1)
+            XCTAssertGreaterThan(detail.frame.minY, value.frame.maxY)
+            XCTAssertTrue(tile.bounds.contains(retry.frame))
+            XCTAssertFalse(retry.frame.intersects(detail.frame))
+            retry.invoke()
+            XCTAssertEqual(attempts, 1)
         }
     }
 }

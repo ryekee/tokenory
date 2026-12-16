@@ -1,5 +1,5 @@
 // [INPUT]: Native requests and the bundled worker's JSON lines.
-// [OUTPUT]: Typed results, per-record rates, complete device snapshots, events and operation-specific timeout diagnostics.
+// [OUTPUT]: Ordered diagnostics, recoverable startup timeouts, writer contention, typed results, per-record rates, complete device snapshots, events and operation-specific timeout diagnostics.
 // [POS]: Process and request lifecycle at the native IPC boundary.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -23,10 +23,10 @@ actor EngineClient {
     private var pending: [String: CheckedContinuation<JSONValue, Error>] = [:]
     private var pendingSnapshots: [String: SnapshotRequest] = [:]
     private var generation = UUID()
-    private var lastDiagnostic = ""
+    private var ready = false
     private let helper: URL
     private let directory: URL
-    private let requestTimeout: Duration
+    let requestTimeout: Duration
 
     init(helper: URL, directory: URL, requestTimeout: Duration = .seconds(180)) {
         self.helper = helper; self.directory = directory
@@ -36,23 +36,43 @@ actor EngineClient {
 
     func start() throws {
         if process?.isRunning == true { return }
-        let token = UUID(); generation = token; lastDiagnostic = ""
+        let token = UUID(); generation = token; ready = false
         guard FileManager.default.isExecutableFile(atPath: helper.path) else { throw EngineError(code: "missingHelper", message: L("error.missing_helper")) }
         let child = Process(); let stdin = Pipe(); let stdout = Pipe(); let stderr = Pipe()
         child.executableURL = helper
         child.arguments = ["--data-dir", directory.path, "worker", "--stdio"]
         child.standardInput = stdin; child.standardOutput = stdout; child.standardError = stderr
-        child.terminationHandler = { [weak self] child in Task { await self?.terminated(status: child.terminationStatus, generation: token) } }
         let (chunks, sink) = AsyncStream<Data>.makeStream()
         stdout.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil; sink.finish() } else { sink.yield(data) }
         }
-        stderr.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        // A startup error may be the last bytes written immediately before exit.
+        // Drain stderr in order before choosing the recovery action.
+        let (diagnostics, diagnosticSink) = AsyncStream<Data>.makeStream()
+        stderr.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil } else { Task { await self?.diagnostic(data, generation: token) } }
+            if data.isEmpty { handle.readabilityHandler = nil; diagnosticSink.finish() }
+            else { diagnosticSink.yield(data) }
         }
-        try child.run()
+        let diagnostic = Task {
+            var tail = Data()
+            for await chunk in diagnostics { tail = (tail + chunk).suffix(12_000) }
+            return String(decoding: tail, as: UTF8.self)
+        }
+        child.terminationHandler = { [weak self] child in
+            Task {
+                let detail = await diagnostic.value
+                await self?.terminated(status: child.terminationStatus, lastDiagnostic: detail, generation: token)
+            }
+        }
+        do { try child.run() }
+        catch {
+            stderr.fileHandleForReading.readabilityHandler = nil
+            stdout.fileHandleForReading.readabilityHandler = nil
+            diagnosticSink.finish()
+            throw error
+        }
         process = child; input = stdin.fileHandleForWriting; outputPipe = stdout; errorPipe = stderr
         Task { [weak self] in
             var framer = JSONLineFramer()
@@ -66,10 +86,15 @@ actor EngineClient {
 
     func request(_ operation: String, payload: JSONValue = .object([:])) async throws -> JSONValue {
         let request = EngineRequest(id: UUID().uuidString, operation: operation, payload: payload)
-        return try await withCheckedThrowingContinuation { continuation in
-            pending[request.id] = continuation
-            do { try send(request) }
-            catch { pending.removeValue(forKey: request.id)?.resume(throwing: error) }
+        do {
+            return try await withCheckedThrowingContinuation { continuation in
+                pending[request.id] = continuation
+                do { try send(request) }
+                catch { pending.removeValue(forKey: request.id)?.resume(throwing: error) }
+            }
+        } catch let error as EngineError {
+            Self.logger.error("Request failed: operation=\(operation, privacy: .public) detail=\(error.message, privacy: .private)")
+            throw EngineError(code: error.code, message: error.message, operation: operation)
         }
     }
 
@@ -114,6 +139,14 @@ actor EngineClient {
         }
     }
 
+    // Probe only after exit 75. Never keep a lock across launch or modify the lock file.
+    func writerIsBusy() -> Bool {
+        let fd = open(directory.appending(path: "writer.lock").path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        return flock(fd, LOCK_SH | LOCK_NB) == -1 && errno == EWOULDBLOCK
+    }
+
     func stop() async {
         guard let child = process else { return }
         try? input?.close(); input = nil
@@ -137,7 +170,9 @@ actor EngineClient {
                 let diagnostic = String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
                 process.terminationHandler = nil
                 if process.terminationStatus == 0 { continuation.resume() }
-                else { continuation.resume(throwing: EngineError(code: "restore", message: diagnostic)) }
+                else if process.terminationStatus == 75 {
+                    continuation.resume(throwing: EngineError(code: "writerBusy", message: L("ledger.busy.detail")))
+                } else { continuation.resume(throwing: EngineError(code: "restore", message: diagnostic)) }
             }
             do { try child.run() } catch { child.terminationHandler = nil; continuation.resume(throwing: error) }
         }
@@ -154,7 +189,10 @@ actor EngineClient {
                 if let error = message.error { continuation.resume(throwing: error) }
                 else if let result = message.result { continuation.resume(returning: result) }
                 else { continuation.resume(throwing: EngineError(code: "protocol", message: L("error.protocol"))) }
-            } else if message.event != nil { eventSink.yield(message) }
+            } else if message.event != nil {
+                if message.event == "ready" { ready = true }
+                eventSink.yield(message)
+            }
         } catch { protocolFailed(error.localizedDescription, generation: token) }
     }
 
@@ -176,9 +214,13 @@ actor EngineClient {
         }
     }
 
-    private func diagnostic(_ data: Data, generation token: UUID) {
-        guard token == generation else { return }
-        lastDiagnostic = String((lastDiagnostic + String(decoding: data, as: UTF8.self)).suffix(3000))
+    // A second start() would otherwise reuse the same unresponsive process.
+    func stopIfUnready() async -> Bool {
+        guard !ready, process?.isRunning == true else { return false }
+        generation = UUID()
+        failPending(EngineError(code: "timeout", message: L("error.timeout")))
+        await stop()
+        return true
     }
     private func cancelSnapshot(_ id: String) {
         pendingSnapshots.removeValue(forKey: id)?.continuation.resume(throwing: CancellationError())
@@ -200,15 +242,32 @@ actor EngineClient {
     }
     private func protocolFailed(_ reason: String, generation token: UUID) {
         guard token == generation else { return }
+        Self.logger.error("Invalid worker reply: \(reason, privacy: .private)")
+        let reason = L("error.protocol")
         failPending(EngineError(code: "protocol", message: reason))
         eventSink.yield(EngineEnvelope(version: 1, id: nil, result: nil, error: nil, event: "stopped", payload: nil, message: reason, revision: nil))
         process?.terminate()
     }
-    private func terminated(status: Int32, generation token: UUID) {
+    private func terminated(status: Int32, lastDiagnostic: String, generation token: UUID) {
         guard token == generation else { return }
         input = nil; outputPipe?.fileHandleForReading.readabilityHandler = nil; errorPipe?.fileHandleForReading.readabilityHandler = nil
-        let reason = status == 0 ? L("status.stopped") : LF("error.exit", status, lastDiagnostic)
-        failPending(EngineError(code: "stopped", message: reason))
-        eventSink.yield(EngineEnvelope(version: 1, id: nil, result: nil, error: nil, event: "stopped", payload: nil, message: reason, revision: nil))
+        generation = UUID()
+        // WRITER_BUSY is reserved by cli/tokenory/src/main.rs.
+        if status == 75 {
+            let busy = EngineError(code: "writerBusy", message: L("ledger.busy.detail"))
+            failPending(busy)
+            eventSink.yield(EngineEnvelope(version: 1, id: nil, result: nil, error: busy, event: "stopped",
+                                           payload: nil, message: busy.message, revision: nil))
+            return
+        }
+        if status != 0 {
+            Self.logger.error("Worker exited: status=\(status) detail=\(lastDiagnostic, privacy: .private)")
+        }
+        let requiresUpdate = status != 0 && lastDiagnostic.contains("database was created by a newer")
+        let failure = EngineError(code: requiresUpdate ? "newerLedger" : "startup",
+                                  message: status == 0 ? "" : lastDiagnostic)
+        failPending(failure)
+        eventSink.yield(EngineEnvelope(version: 1, id: nil, result: nil, error: failure, event: "stopped",
+                                       payload: nil, message: failure.localizedDescription, revision: nil))
     }
 }

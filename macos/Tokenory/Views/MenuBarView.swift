@@ -1,5 +1,5 @@
-// [INPUT]: The saved menu bar icon style, today-only usage, weighted turn speed, active conversations, collection state, Sparkle updates and HUD visibility.
-// [OUTPUT]: Top-anchored menu, visible live speed meters, expandable tool shares and high-contrast clockwise footer activity icons.
+// [INPUT]: The saved menu bar icon style, today-only usage, today’s weighted turn speed with a unit-free heading, active conversations, paired HUD visibility, collection state, Sparkle updates and HUD visibility.
+// [OUTPUT]: In-place footer recovery with stable readings on glass, top-anchored menu, visible live speed meters, expandable tool shares and Kubai click motion and a shared centered scan rotation.
 // [POS]: Status item lifecycle and native menu content. The global store owns clock and timezone changes.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -134,15 +134,14 @@ final class MenuBarController: NSObject {
         localEvent = NSEvent.addLocalMonitorForEvents(matching: clicks.union(.keyDown)) { [weak self] event in
             guard let self else { return event }
             if event.type == .keyDown {
-                guard self.menu?.showingWarning != true else { return event }
+                if event.keyCode == 53, self.menu?.collapseWarning() == true { return nil }
                 let command = event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command
                 if event.keyCode == 53 || (command && event.charactersIgnoringModifiers == "w") {
                     self.close()
                     return nil
                 }
                 if command, self.menu?.performKeyEquivalent(with: event) == true { return nil }
-            } else if event.window !== self.panel, event.window !== self.item?.button?.window,
-                      event.window !== self.menu?.warningWindow {
+            } else if event.window !== self.panel, event.window !== self.item?.button?.window {
                 self.close()
             }
             return event
@@ -152,7 +151,6 @@ final class MenuBarController: NSObject {
     func containsScreenPoint(_ point: NSPoint) -> Bool {
         panel?.frame.contains(point) == true
             || item?.button?.window?.frame.contains(point) == true
-            || menu?.warningWindow?.frame.contains(point) == true
     }
 
     @objc func close() {
@@ -390,7 +388,7 @@ private final class MenuBarPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-private enum MenuGlassTokens {
+enum MenuGlassTokens {
     static let primaryInk = NSColor.white.withAlphaComponent(0.96)
     static let secondaryInk = NSColor.white.withAlphaComponent(0.62)
     static let tertiaryInk = NSColor.white.withAlphaComponent(0.46)
@@ -781,7 +779,7 @@ struct CollectionStatusPresentation {
 }
 
 /// Pure Core Animation icon layer whose anchorPoint is permanently (0.5, 0.5) so Z-axis spins stay dead-center.
-private final class CenteredSpinIconLayer: CALayer {
+final class CenteredSpinIconLayer: CALayer {
     private let maskLayer = CALayer()
     private var sourceImage: NSImage?
     private var iconSize: CGFloat = 15
@@ -1002,7 +1000,7 @@ final class MenuBarView: TopView {
     private let readings = TopView(frame: .zero)
     private let stats = MenuAction(style: .primaryCTA)
     private let refreshButton = MenuRefreshButton()
-    private let hudButton = MenuAction(symbolName: "rectangle.inset.bottomright.filled", size: 15, style: .toggleIcon)
+    private let hudButton = MenuAction(glyph: .hud, size: 15, style: .toggleIcon)
     private let updateButton = MenuUpdateButton()
     private let settings = MenuAction(glyph: .settings, size: 15, style: .secondaryIcon)
     private let quit = MenuAction(glyph: .power, size: 15, style: .destructiveIcon)
@@ -1023,8 +1021,14 @@ final class MenuBarView: TopView {
     private var retrying = false
     var dismiss: () -> Void = {}
     var openThread: (UsageConversation.ID) -> Void = { openConversation($0) }
-    var showingWarning: Bool { warning.popup?.isShown == true }
-    var warningWindow: NSWindow? { warning.popup?.contentViewController?.view.window }
+    private var expandedWarning = false
+    private var footerRecovery: NSView?
+    private var footerNoticeKey: NoticeKey?
+    private struct NoticeKey: Equatable {
+        let title, detail, action: String
+        let retrying: Bool
+    }
+    private var displayedNotice: NoticeKey?
     override var fittingSize: NSSize { frame.size }
     override var intrinsicContentSize: NSSize { frame.size }
 
@@ -1057,8 +1061,12 @@ final class MenuBarView: TopView {
             guard !(store.connected && store.scanInProgress) else { return }
             store.connected ? store.scan() : store.start()
         }
-        warning.invoke = { [weak self] in self?.openWarning() }
-        hudButton.invoke = { [weak self] in self?.hud.enabled.toggle() }
+        warning.invoke = { [weak self] in
+            guard let self else { return }
+            expandedWarning.toggle()
+            refresh()
+        }
+        hudButton.invoke = { [weak self] in self?.hud.toggleGroup() }
         hudButton.setAccessibilityIdentifier("menu-hud-toggle")
         updateButton.invoke = { [weak self, updater] in
             if updater.checkInline() { self?.dismiss() }
@@ -1140,7 +1148,7 @@ final class MenuBarView: TopView {
         refresh()
         syncMeters()
         refreshTask?.cancel()
-        refreshTask = Task { [store] in await store.refreshToday() }
+        refreshTask = Task { [store] in if store.connected { await store.refreshToday() } }
         relativeTimeTask?.cancel()
         relativeTimeTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -1160,7 +1168,7 @@ final class MenuBarView: TopView {
         refreshTask = nil
         relativeTimeTask?.cancel()
         relativeTimeTask = nil
-        warning.popup?.close()
+        expandedWarning = false
     }
 
     @objc func refresh() {
@@ -1185,17 +1193,22 @@ final class MenuBarView: TopView {
             store: store, healthy: MenuGlassTokens.emerald, warning: MenuGlassTokens.amber, stopped: MenuGlassTokens.coral)
         refreshButton.configure(status: status, reduceMotion: reduceMotion)
 
-        let stopped = !store.connected && store.error != nil
-        warning.isHidden = store.today == nil || !(stopped || store.todayUsageError != nil)
-        if warning.isHidden { warning.popup?.close() }
-        warning.setAccessibilityLabel(L(stopped ? "status.stopped" : "usage.report_failed"))
+        let title = expandedWarning ? L("menu.hide_issue") : (store.today == nil ? nil : issue?.title)
+        warning.isHidden = title == nil
+        warning.contentTintColor = expandedWarning ? MenuGlassTokens.secondaryInk : MenuGlassTokens.amber
+        warning.checked = expandedWarning
+        warning.setAccessibilityValue(expandedWarning ? 1 : 0)
+        warning.setAccessibilityLabel(title ?? "")
         warning.setAccessibilityIdentifier("workspace-warning")
-        warning.toolTip = L(stopped ? "status.stopped" : "usage.report_failed")
+        warning.toolTip = title
     }
 
-    private func fitContent() {
+    private func fitContent(diagnosticHeight: CGFloat = 0) {
         let size = Self.size(for: store.today, activeCount: store.conversations.live.count)
-        let height = min(maximumHeight, size.height)
+        let extra = store.today == nil
+            ? max(0, diagnosticHeight - (54 + Self.sectionGap + MenuToolStrip.height))
+            : max(0, diagnosticHeight - Self.actionRowHeight)
+        let height = min(maximumHeight, size.height + extra)
         guard height != bounds.height else { return }
         if let panel = window, panel.contentView is MenuBarSurface {
             var frame = panel.frame
@@ -1212,14 +1225,45 @@ final class MenuBarView: TopView {
     private func render() {
         // Numeric refreshes keep the footer still. Changes to the number of live
         // conversations change the document itself and need a new viewport.
-        if store.today != nil || displayedConversations.count != store.conversations.live.count { fitContent() }
+        let problem = issue
+        if store.today == nil || problem == nil { expandedWarning = false }
+        let visibleIssue = store.today == nil || expandedWarning ? problem : nil
+        let waiting = retrying || (store.errorAction == .refresh && store.scanInProgress)
+        let noticeKey = visibleIssue.map { NoticeKey(title: $0.title, detail: $0.detail, action: $0.button,
+                                                     retrying: waiting) }
+        // Live speed updates must not detach a focused retry button or reset text selection.
+        let notice = visibleIssue.map { issue in
+            if expandedWarning, footerNoticeKey == noticeKey, let footerRecovery {
+                return footerRecovery
+            }
+            return diagnostic(issue, retrying: waiting)
+        }
+        if store.today != nil || displayedReadings == nil || footerRecovery != nil || displayedConversations.count != store.conversations.live.count {
+            fitContent(diagnosticHeight: notice?.frame.height ?? 0)
+        }
         let footerY = bounds.height - Self.footerHeight
 
         renderStatusStrip()
 
         viewport.frame = NSRect(x: Self.horizontalInset, y: Self.topInset,
                                 width: Self.contentWidth, height: max(0, footerY - Self.topInset))
-        updateReadings()
+        // The expanded recovery replaces the footer actions. Keep the report and scroll offset intact.
+        if expandedWarning, let notice {
+            let extra = max(0, notice.frame.height - Self.actionRowHeight)
+            viewport.frame.size.height = max(0, viewport.frame.height - extra)
+            notice.frame.origin = NSPoint(x: Self.horizontalInset, y: footerY - extra + Self.sectionGap)
+            if footerRecovery !== notice {
+                footerRecovery?.removeFromSuperview()
+                footerRecovery = notice
+                footerNoticeKey = noticeKey
+                addSubview(notice)
+            }
+        } else {
+            footerRecovery?.removeFromSuperview()
+            footerRecovery = nil
+            footerNoticeKey = nil
+        }
+        updateReadings(notice: expandedWarning ? nil : notice, key: expandedWarning ? nil : noticeKey)
 
         // Single-row compact bottom action bar: Open Tokenory + Refresh/Status + HUD + Check Updates + Settings + Quit
         let actionRowY = footerY + Self.sectionGap
@@ -1228,15 +1272,28 @@ final class MenuBarView: TopView {
         let primaryWidth = Self.contentWidth - iconSize * 5 - gap * 5
 
         stats.title = L("menubar.open_app")
-        let warningWidth: CGFloat = warning.isHidden ? 0 : 22 + gap
-        stats.frame = NSRect(x: Self.horizontalInset, y: actionRowY, width: primaryWidth - warningWidth, height: iconSize)
-        warning.frame = NSRect(x: stats.frame.maxX + gap, y: actionRowY + 6, width: 22, height: 22)
+        // The warning replaces the refresh control. Its recovery action already handles retry.
+        refreshButton.isHidden = problem != nil
+        let hideSlot = refreshButton.isHidden && warning.isHidden
+        stats.frame = NSRect(x: Self.horizontalInset, y: actionRowY,
+                             width: primaryWidth + (hideSlot ? iconSize + gap : 0), height: iconSize)
         refreshButton.frame = NSRect(x: Self.horizontalInset + primaryWidth + gap, y: actionRowY, width: iconSize, height: iconSize)
+        for button in [stats, hudButton, updateButton, settings, quit] as [NSView] {
+            button.isHidden = expandedWarning
+        }
+        warning.frame = expandedWarning
+            ? NSRect(x: Self.horizontalInset + Self.contentWidth - 28, y: actionRowY - max(0, (notice?.frame.height ?? 0) - iconSize) / 2, width: 28, height: iconSize)
+            : refreshButton.frame
+        if expandedWarning {
+            warning.image = UI.line(.close, size: 13)
+        } else {
+            warning.image = UI.line(.alert, size: 13)
+        }
 
         hudButton.frame = NSRect(x: refreshButton.frame.maxX + gap, y: actionRowY, width: iconSize, height: iconSize)
-        hudButton.checked = hud.enabled
+        hudButton.checked = hud.anyEnabled
         hudButton.setAccessibilityLabel(L("hud.show"))
-        hudButton.toolTip = L(hud.enabled ? "hud.hide" : "hud.show")
+        hudButton.toolTip = L(hud.anyEnabled ? "hud.hide" : "hud.show")
 
         updateButton.frame = NSRect(x: hudButton.frame.maxX + gap, y: actionRowY, width: iconSize, height: iconSize)
         syncUpdateButton(status: updater.inlineStatus, enabled: updater.canCheckInline)
@@ -1289,10 +1346,11 @@ final class MenuBarView: TopView {
         }
     }
 
-    private func updateReadings() {
+    private func updateReadings(notice: NSView?, key: NoticeKey?) {
         let current = store.today.map { DisplayedReadings($0, store.todayTurns) }
         let conversations = store.conversations.live
-        if current != nil, current == displayedReadings, conversations == displayedConversations { return }
+        if current != nil, current == displayedReadings, conversations == displayedConversations, key == displayedNotice { return }
+        displayedNotice = key
         let oldRows = displayedReadings?.language == current?.language ? rows : [:]
         rows.removeAll(keepingCapacity: true)
         displayedReadings = current
@@ -1305,10 +1363,14 @@ final class MenuBarView: TopView {
         for view in readings.subviews where view !== toolViewport || !hasTools { view.removeFromSuperview() }
         var y: CGFloat = 0
 
-        // Always render the 3-column Maple Mono summary in both normal and abnormal states.
-        let summary = MenuBarSummary(summary: store.today?.summary, turns: store.today != nil ? store.todayTurns : nil)
-        readings.addSubview(summary)
-        y = summary.frame.height
+        if store.today == nil, let notice {
+            readings.addSubview(notice)
+            y = notice.frame.height
+        } else {
+            let summary = MenuBarSummary(summary: store.today?.summary, turns: store.today != nil ? store.todayTurns : nil)
+            readings.addSubview(summary)
+            y = summary.frame.height
+        }
 
         if !conversations.isEmpty {
             y += Self.sectionGap
@@ -1369,13 +1431,7 @@ final class MenuBarView: TopView {
                 if toolViewport.superview == nil { readings.addSubview(toolViewport) }
                 y += tools.frame.height
             }
-        } else if let issue {
-            y += 18
-            let box = diagnostic(issue)
-            box.frame.origin = NSPoint(x: 0, y: y)
-            readings.addSubview(box)
-            y += box.frame.height
-        } else {
+        } else if notice == nil {
             y += 18
             let card = MenuInsetCard(frame: NSRect(x: 0, y: y, width: Self.contentWidth, height: MenuToolStrip.height))
             let loading = UI.spinner()
@@ -1404,15 +1460,8 @@ final class MenuBarView: TopView {
     }
 
     private var issue: Issue? {
-        if !store.connected, let error = store.error {
-            switch store.errorAction {
-            case .acknowledge:
-                return Issue(title: L("error.operation"), detail: error, button: L("action.got_it"), action: store.dismissError)
-            case .refresh:
-                return Issue(title: L("error.refresh_failed"), detail: error, button: L("action.refresh"), action: store.scan)
-            default:
-                return Issue(title: L("status.stopped"), detail: error, button: L("action.reconnect"), action: store.start)
-            }
+        if !store.connected || store.errorAction == .refresh, let warning = WorkspaceWarning.global(store) {
+            return Issue(title: warning.title, detail: warning.detail, button: warning.action, action: warning.retry)
         }
         guard let error = store.todayUsageError else { return nil }
         return Issue(title: L("usage.report_failed"), detail: error, button: L("action.retry")) { [weak self] in
@@ -1428,58 +1477,67 @@ final class MenuBarView: TopView {
         }
     }
 
-    private func diagnostic(_ issue: Issue) -> NSView {
-        let box = NativeCard()
-        box.fill = NSColor(srgbRed: 0.25, green: 0.16, blue: 0.10, alpha: 0.85)
-        let title = UI.label(issue.title, 13, .semibold, MenuGlassTokens.amber, wrap: true)
-        let action = ActionButton(issue.button) { [weak self] in
-            self?.warning.popup?.close()
-            issue.action()
-        }
+    private func diagnostic(_ issue: Issue, retrying: Bool) -> NSView {
+        let width = Self.contentWidth
+        let box = TopView(frame: .zero)
+        box.setAccessibilityIdentifier("menu-recovery")
+        let title = UI.label(issue.title, expandedWarning ? 13 : 15, .semibold, MenuGlassTokens.primaryInk, wrap: true)
+        let detail = UI.label(issue.detail, 12, .regular, MenuGlassTokens.secondaryInk, wrap: true)
+        detail.isSelectable = true
+        let action = MenuAction(style: expandedWarning ? .primaryCTA : .recoveryCTA)
+        action.title = issue.button
+        action.invoke = { [weak self] in self?.issue?.action() }
+        action.setAccessibilityIdentifier("menu-recovery-action")
         action.isEnabled = !retrying
+        let actionWidth = max(76, ceil(action.intrinsicContentSize.width) + 28)
+        func position(_ label: NSTextField, y: CGFloat, width: CGFloat) {
+            let h = ceil(label.sizeThatFits(.init(width: width, height: 1000)).height)
+            label.frame = NSRect(x: 0, y: y, width: width, height: h)
+            box.addSubview(label)
+        }
+        if expandedWarning {
+            let space = width - actionWidth - 40
+            position(title, y: 0, width: space)
+            position(detail, y: title.frame.maxY + 3, width: space)
+            let height = max(Self.actionRowHeight, detail.frame.maxY)
+            action.frame = NSRect(x: space + 6, y: (height - Self.actionRowHeight) / 2,
+                                  width: actionWidth, height: Self.actionRowHeight)
+            box.setFrameSize(.init(width: width - 32, height: height))
+        } else {
+            let icon = DesktopLineSymbol(.alert, size: 22)
+            icon.contentTintColor = MenuGlassTokens.amber
+            icon.frame.origin = NSPoint(x: width / 2 - 11, y: 0)
+            box.addSubview(icon)
+            title.alignment = .center
+            detail.alignment = .center
+            position(title, y: 31, width: width)
+            position(detail, y: title.frame.maxY + 6, width: width)
+            action.frame = NSRect(x: (width - actionWidth) / 2, y: detail.frame.maxY + 10, width: actionWidth, height: 32)
+            box.setFrameSize(.init(width: width, height: max(126, action.frame.maxY)))
+        }
         if retrying {
             action.setAccessibilityLabel(issue.button)
             action.title = ""
             let spinner = UI.spinner()
-            spinner.frame.origin = NSPoint(x: action.bounds.midX - spinner.frame.width / 2,
-                                           y: action.bounds.midY - spinner.frame.height / 2)
+            spinner.frame.origin = NSPoint(x: action.bounds.midX - 8, y: action.bounds.midY - 8)
             action.addSubview(spinner)
             spinner.startAnimation(nil)
         }
-        let detail = UI.label(issue.detail, 12, .regular, MenuGlassTokens.secondaryInk, wrap: true)
-        detail.isSelectable = true
-        let labelWidth = 320 - action.frame.width
-        let titleHeight = title.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: labelWidth, height: 1000)).height ?? 18
-        let detailHeight = detail.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: labelWidth, height: 100_000)).height ?? 16
-        title.frame = NSRect(x: 12, y: 12, width: labelWidth, height: titleHeight)
-        detail.frame = NSRect(x: 12, y: title.frame.maxY + 4, width: labelWidth, height: detailHeight)
-        action.frame.origin = NSPoint(x: 348 - action.frame.width, y: 10)
-        box.addSubview(title)
-        box.addSubview(detail)
         box.addSubview(action)
-        box.setFrameSize(NSSize(width: Self.contentWidth, height: max(detail.frame.maxY, action.frame.maxY) + 12))
         return box
     }
 
-    private func openWarning() {
-        guard let issue else { return }
-        let box = diagnostic(issue)
-        let host = TopView(frame: NSRect(x: 0, y: 0, width: 376, height: min(320, box.frame.height) + 16))
-        host.appearance = NSAppearance(named: .darkAqua)
-        let scroll = NSScrollView(frame: host.bounds.insetBy(dx: 8, dy: 8))
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
-        scroll.documentView = box
-        host.addSubview(scroll)
-        warning.present(host, size: host.frame.size, edge: .minX)
+    func collapseWarning() -> Bool {
+        guard expandedWarning else { return false }
+        expandedWarning = false
+        refresh()
+        return true
     }
 }
 
 private final class MenuAction: ActionButton {
     enum Style {
-        case primaryCTA
+        case primaryCTA, recoveryCTA
         case secondaryIcon
         case toggleIcon
         case destructiveIcon
@@ -1506,23 +1564,6 @@ private final class MenuAction: ActionButton {
         self.activeImage = asset
         super.init("", action: {})
         configureCommon(image: asset)
-    }
-
-    init(symbolName: String, activeSymbolName: String? = nil, size: CGFloat = 15, style: Style) {
-        self.style = style
-        let config = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
-        let base = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
-            .withSymbolConfiguration(config)
-        base?.isTemplate = true
-        let active = (activeSymbolName ?? symbolName) == symbolName
-            ? base
-            : NSImage(systemSymbolName: activeSymbolName ?? symbolName, accessibilityDescription: nil)?
-                .withSymbolConfiguration(config)
-        active?.isTemplate = true
-        self.inactiveImage = base
-        self.activeImage = active
-        super.init("", action: {})
-        configureCommon(image: base)
     }
 
     private func configureCommon(image: NSImage?) {
@@ -1567,7 +1608,7 @@ private final class MenuAction: ActionButton {
             contentTintColor = hovered ? MenuGlassTokens.coral : NSColor.white.withAlphaComponent(0.84)
         case .secondaryIcon:
             contentTintColor = NSColor.white.withAlphaComponent(isEnabled ? (hovered ? 1.0 : 0.86) : 0.36)
-        case .iconGhost, .primaryCTA:
+        case .iconGhost, .primaryCTA, .recoveryCTA:
             break
         }
         needsDisplay = true
@@ -1579,9 +1620,13 @@ private final class MenuAction: ActionButton {
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
 
         switch style {
-        case .primaryCTA:
+        case .primaryCTA, .recoveryCTA:
             let alpha: CGFloat = isHighlighted ? 0.30 : hovered ? 0.24 : 0.16
-            NSColor.white.withAlphaComponent(alpha).setFill()
+            if style == .recoveryCTA {
+                NSColor.systemBlue.withAlphaComponent(isHighlighted ? 0.75 : hovered ? 0.9 : 1).setFill()
+            } else {
+                NSColor.white.withAlphaComponent(alpha).setFill()
+            }
             path.fill()
             NSColor.white.withAlphaComponent(hovered ? 0.28 : 0.18).setStroke()
             path.lineWidth = 0.5
@@ -1814,9 +1859,7 @@ final class MenuBarSummary: TopView {
 
     init(summary: UsageSummary?, turns: TurnPresentation?) {
         super.init(frame: NSRect(x: 0, y: 0, width: Self.available, height: Self.columnsHeight))
-        let hasSpeed = summary != nil && turns?.averageSpeed != nil
-        let speedTitle = hasSpeed ? "\(L("menubar.speed")) · tok/s" : L("menubar.speed")
-        let titles = [L("usage.tokens"), L("menubar.cost"), speedTitle]
+        let titles = [L("usage.tokens"), L("menubar.cost"), L("menubar.speed")]
         let values: [String]
         let isPlaceholder: [Bool]
         if let summary {

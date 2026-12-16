@@ -1,6 +1,118 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "mobile.sync_setup": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Turn on iCloud Sync on each Mac and use the same Apple Account on your iPhone or iPad." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在每台 Mac 上开启 iCloud 同步，并在 iPhone 或 iPad 上登录同一 Apple 账户。" } }
+      }
+    },
+    "mobile.compact": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Mobile app" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在手机上查看" } }
+      }
+    },
+    "mobile.devices": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "View on mobile" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在手机上查看" } }
+      }
+    },
+    "mobile.get": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Get Tokenory for iPhone and iPad" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "下载 iPhone 和 iPad 版 Tokenory" } }
+      }
+    },
+    "mobile.dismiss": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Hide until the next version" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "隐藏至下一版本" } }
+      }
+    },
+    "mobile.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Check your AI usage anywhere" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "随时查看你的 AI 用量" } }
+      }
+    },
+    "mobile.description": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "See usage and costs across your Macs on iPhone and iPad, and add widgets to your Home Screen." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在 iPhone 和 iPad 上查看\n多台 Mac 的用量和费用，\n还能添加桌面小组件。" } }
+      }
+    },
+    "mobile.share": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "AirDrop" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "隔空投送" } }
+      }
+    },
+    "mobile.scan": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Scan to download" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "扫码下载" } }
+      }
+    },
+    "mobile.copy": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Copy download link" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "复制下载链接" } }
+      }
+    },
+    "mobile.copied": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Link copied" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已复制下载链接" } }
+      }
+    },
+    "mobile.back": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Back" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "返回" } }
+      }
+    },
+    "mobile.preview": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Tokenory on iPhone" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Tokenory 的 iPhone 界面" } }
+      }
+    },
+    "mobile.unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "AirDrop unavailable. Scan the QR code instead." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "隔空投送不可用，请扫码下载。" } }
+      }
+    },
+    "mobile.copyFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Couldn’t copy the link." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未能复制链接。" } }
+      }
+    },
+    "mobile.open": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "View in App Store" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "在 App Store 中查看" } }
+      }
+    },
     "appMenu.about": {
       "extractionState": "manual",
       "localizations": {
@@ -1004,13 +1116,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Check previous deletion for this Mac"
+            "value": "Check Deletion for This Mac"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "核实上次本机删除"
+            "value": "核实这台 Mac 的删除结果"
           }
         }
       }
@@ -1021,13 +1133,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Check previous deletion for all Macs"
+            "value": "Check Deletion for All Macs"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "核实上次全部删除"
+            "value": "核实所有设备的删除结果"
           }
         }
       }
@@ -1385,6 +1497,7 @@
     "conversation.recent": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Recent conversations"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "最近对话"}}}},
     "conversation.current": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Current turn"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "当前回合"}}}},
     "conversation.turn_speed": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Turn speed"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "本轮速度"}}}},
+    "conversation.throughput": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Throughput"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "总吞吐量"}}}},
     "conversation.scope_help": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Dates and filters select conversations. Totals include the entire conversation on this Mac."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "按日期和筛选条件查找对话。读数包含本机整段对话的用量。"}}}},
     "conversation.empty": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "No matching conversations on this Mac."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "本机没有符合条件的对话。"}}}},
     "conversation.unavailable": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "This conversation is no longer available."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "此对话已不可用。"}}}},
@@ -1396,7 +1509,7 @@
     "conversation.waiting": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Waiting for usage"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "等待用量回报"}}}},
     "conversation.no_requests": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "No recorded requests yet."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "暂未收到请求用量。"}}}},
     "conversation.request_list": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Requests"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "请求记录"}}}},
-    "conversation.speed_help": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Generated tokens including reasoning divided by turn time, including tools and waiting. Live estimates stop at the latest usage report."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "生成量含推理，耗时含工具调用和等待。进行中的速度估算截至最近一次用量回报。"}}}},
+    "conversation.speed_help": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Generated tokens including reasoning divided by turn time, including tools and waiting. Live throughput sums the latest reported rates of the main agent and its active subagents."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "生成量含推理，耗时含工具调用和等待。对话总吞吐量按主代理和并行子代理各自最近一次用量回报的速度相加。"}}}},
     "conversation.partial": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Only priced usage is included."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "仅包含已计价的用量。"}}}},
     "conversation.requests": {"extractionState": "manual", "localizations": {"en": {"variations": {"plural": {"one": {"stringUnit": {"state": "translated", "value": "%lld request"}}, "other": {"stringUnit": {"state": "translated", "value": "%lld requests"}}}}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "%lld 次请求"}}}},
     "conversation.turns": {"extractionState": "manual", "localizations": {"en": {"variations": {"plural": {"one": {"stringUnit": {"state": "translated", "value": "%lld turn"}}, "other": {"stringUnit": {"state": "translated", "value": "%lld turns"}}}}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "%lld 个回合"}}}},
@@ -2929,6 +3042,48 @@
         }
       }
     },
+    "recovery.download": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Open Download Page"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "前往下载页"}}}},
+    "recovery.install_title": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Install the latest Tokenory"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "请安装最新版 Tokenory"}}}},
+    "recovery.retry": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Try again in a moment. If the problem continues, restart Tokenory."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "请稍后重试。如果问题持续，请重新打开 Tokenory。"}}}},
+    "recovery.network": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Check your internet connection and try again later."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "请检查网络连接，稍后重试。"}}}},
+    "recovery.space": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Free up storage on this Mac, then try again."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "这台 Mac 的储存空间不足，请腾出空间后重试。"}}}},
+    "recovery.permission": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Check that you have access to the file or folder, then try again."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "无法访问文件或文件夹，请检查访问权限后重试。"}}}},
+    "recovery.file": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "The file couldn’t be found. Check its location and select it again."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "找不到文件，请确认文件位置并重新选择。"}}}},
+    "recovery.newer": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "A newer version of Tokenory saved this data. Open it with the latest version."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "这些数据由更高版本的 Tokenory 保存，请使用最新版打开。"}}}},
+    "recovery.damaged": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Tokenory couldn’t verify your data. Keep the original files and check your backups in Settings."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "用量数据可能已损坏。请保留原文件，在设置中检查可用的备份。"}}}},
+    "menu.hide_issue": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Hide Details"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "收起详情"}}}},
+    "conversation.refresh_failed": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Couldn’t refresh conversations"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "对话刷新失败"}}}},
+    "preview.updated": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Preview updated. Check the totals."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "预览已更新，请核对后再确认。"}}}},
+    "sync.automatic_retry": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Can’t reach iCloud. Sync will resume automatically."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "暂时无法连接 iCloud，恢复连接后会自动同步。"}}}},
+    "sync.pending_note": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Check whether the last deletion completed."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "上次删除结果尚未确认。"}}}},
+    "import.retry_undo": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Retry Undo"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "重试撤销"}}}},
+    "recovery.preview": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Preview the latest data again before confirming your changes."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "请重新预览最新数据，再确认更改。"}}}},
+    "recovery.exists": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "A file with that name already exists. Choose a different name or folder."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "已存在同名文件，请换一个名称或文件夹。"}}}},
+    "recovery.import": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Choose a CC Switch or tokens.ci JSON file that contains usage records."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "请选择包含用量记录的 CC Switch 或 tokens.ci JSON 文件。"}}}},
+    "recovery.destination": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Choose a folder you can save to and try again."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "请选择可以写入的文件夹后重试。"}}}},
+    "recovery.restore": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Check that you selected a complete Tokenory backup. You can also choose another backup."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "请确认所选文件是完整的 Tokenory 备份，或选择其他备份。"}}}},
+    "recovery.scan": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Check that Tokenory can read the folders in Settings → Collection & Sources, then scan again."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "请检查「设置」中采集位置的访问权限，然后重新扫描。"}}}},
+    "recovery.updater": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Couldn’t start automatic updates. Restart Tokenory to try again."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "无法启动自动更新，请重新打开 Tokenory 后重试。"}}}},
+    "recovery.update_check": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Couldn’t check for updates. Check your connection and try again."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "无法检查更新，请检查网络后重试。"}}}},
+    "recovery.records": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Couldn’t load records"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "无法读取明细"}}}},
+    "sync.issue.connection": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Can’t reach iCloud. Check your internet connection and try again."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "无法连接 iCloud。请检查网络连接后重试。"}}}},
+    "sync.issue.quota": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Your iCloud storage is full. Free up space in iCloud and try again."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "iCloud 储存空间已满。请在「系统设置」中管理 iCloud 储存空间后重试。"}}}},
+    "sync.issue.disk": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "This Mac is out of storage. Free up space and try again."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "这台 Mac 的储存空间不足。请腾出空间后重试。"}}}},
+    "sync.issue.access": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Tokenory can’t access iCloud. Check your iCloud settings in System Settings."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "Tokenory 无法访问 iCloud。请在「系统设置」中检查 iCloud 设置。"}}}},
+    "sync.issue.unavailable": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "This version of Tokenory can’t use iCloud. Install the latest release to sync."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "此版本不支持 iCloud 同步。请安装最新正式版。"}}}},
+    "sync.issue.verify": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Couldn’t verify the usage data in iCloud. Try again later. If this continues, update Tokenory on all your Macs."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "无法验证 iCloud 中的用量数据。请稍后重试。如果问题持续，请更新所有 Mac 上的 Tokenory。"}}}},
+    "sync.issue.pendingDeletion": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "The deletion request was sent. When you’re back online, check the previous deletion under Cloud data."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "已发送删除请求。联网后，请在下方的「云端数据」中核实上次删除结果。"}}}},
+    "sync.issue.local": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Couldn’t read usage on this Mac. Open Overview and retry when your usage appears."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "无法读取这台 Mac 的用量。请打开「总览」，等用量显示后重试。"}}}},
+    "sync.issue.retry": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Couldn’t complete the iCloud request. Try again later."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "暂时无法完成 iCloud 操作。请稍后重试。"}}}},
+    "source.check_files": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Check that the usage files are available and readable, then scan again."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "请确认用量文件存在且可读取，然后重新扫描。"}}}},
+    "source.diagnostics": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Technical details"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "技术详情"}}}},
+    "import.preview_again": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Preview Again"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "重新预览"}}}},
+    "export.choose_again": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Choose Location…"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "重新选择位置…"}}}},
+    "price.load_failed": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Couldn’t load rates"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "无法读取费率"}}}},
+    "price.preview_again": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Preview Again"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "重新预览"}}}},
+    "price.no_changes": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "No estimates need recalculating."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "没有需要重新估算的记录。"}}}},
+    "hud.sound.recover": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Check your audio output, then adjust the volume to try again."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "请检查声音输出设备，再调节音量重试。"}}}},
+    "data.choose_backup": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Choose Backup…"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "选择备份…"}}}},
     "error.operation": {
       "comment": "Tokenory UI: error.operation. Keep product names and technical IDs unchanged.",
       "extractionState": "manual",
@@ -4510,13 +4665,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The usage engine is missing. Reinstall Tokenory."
+            "value": "Part of Tokenory is missing. Download the latest version and replace the app in Applications."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "应用内缺少用量引擎，请重新安装 Tokenory。"
+            "value": "应用缺少必要文件。请下载最新版，替换「应用程序」中的 Tokenory。"
           }
         }
       }
@@ -4528,13 +4683,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The usage engine stopped. Reconnect to continue."
+            "value": "Can’t connect to usage data."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用量引擎已停止，请重试连接。"
+            "value": "暂时无法连接到用量数据。"
           }
         }
       }
@@ -4546,13 +4701,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The engine is still stopping. Try again shortly."
+            "value": "Tokenory is finishing another task. Try again shortly."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "引擎尚未停止，请稍后重试。"
+            "value": "Tokenory 正在完成其他操作，请稍后重试。"
           }
         }
       }
@@ -4564,13 +4719,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The app and usage engine versions do not match."
+            "value": "This copy of Tokenory is incomplete. Download and install the latest version."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "应用和用量引擎版本不兼容"
+            "value": "应用文件版本不一致，请重新安装最新版 Tokenory。"
           }
         }
       }
@@ -4582,13 +4737,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The engine response has no result."
+            "value": "Tokenory couldn’t read the data. Restart Tokenory and try again."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "引擎响应缺少结果"
+            "value": "无法读取数据。请重新打开 Tokenory 后重试。"
           }
         }
       }
@@ -4600,13 +4755,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The engine response is too large."
+            "value": "There’s too much data to show at once. Try a shorter date range."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "引擎响应过大"
+            "value": "一次读取的数据过多，请缩短日期范围后重试。"
           }
         }
       }
@@ -4618,31 +4773,132 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The local engine didn’t respond in time."
+            "value": "Tokenory is taking longer than expected. Try again in a moment."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "本地引擎未及时响应。"
+            "value": "操作超时，请稍后重试。"
           }
         }
       }
     },
-    "error.exit": {
-      "comment": "Tokenory UI: error.exit. Keep product names and technical IDs unchanged.",
+    "ledger.busy.title": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The usage engine exited (%lld).\n%@"
+            "value": "Usage data is in use"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用量引擎退出（%lld）\n%@"
+            "value": "用量数据正被占用"
+          }
+        }
+      }
+    },
+    "ledger.busy.detail": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quit any other copies of Tokenory.\nYour usage will appear automatically."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他程序正在使用用量数据。\n请退出其他 Tokenory，稍后会自动重试。"
+          }
+        }
+      }
+    },
+    "ledger.older.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Another Tokenory is open"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另一个 Tokenory 正在运行"
+          }
+        }
+      }
+    },
+    "ledger.older.detail": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tokenory %@ is using your data.\nQuit the older version to see your usage here."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tokenory %@ 正在使用用量数据。\n退出旧版后，这里会自动显示用量。"
+          }
+        }
+      }
+    },
+    "ledger.quit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quit Older Version and Retry"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出旧版并重试"
+          }
+        }
+      }
+    },
+    "ledger.help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "How to Resolve"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看解决方法"
+          }
+        }
+      }
+    },
+    "ledger.steps": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1. Open each other copy of Tokenory and press ⌘Q to quit. Closing the window keeps Tokenory running.\n\n2. If you started a Tokenory command in Terminal, wait for it to finish.\n\n3. If your usage still doesn’t appear, restart your Mac and open only the latest Tokenory."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1. 切换到其他 Tokenory，按 ⌘Q 退出。只关窗口，Tokenory 仍会在后台运行。\n\n2. 如果在「终端」运行了 Tokenory 命令，请等命令完成。\n\n3. 如果仍看不到用量，请重新启动 Mac，然后只打开最新版 Tokenory。"
           }
         }
       }
@@ -4875,6 +5131,13 @@
             "value": "上个月"
           }
         }
+      }
+    },
+    "calendar.back_to_today": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Back to Today" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "回到今天" } }
       }
     },
     "calendar.previous_range": {
@@ -5232,13 +5495,6 @@
             "value": "未知提供方"
           }
         }
-      }
-    },
-    "settings.duplicate_path": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%@ contains a duplicate location." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 的采集位置重复。" } }
       }
     },
     "settings.default_paths_failed": {
@@ -6034,13 +6290,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t load turn analysis"
+            "value": "Couldn’t load speed data"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法加载回合分析"
+            "value": "无法读取速度数据"
           }
         }
       }
@@ -7599,6 +7855,32 @@
         }
       }
     },
+    "hud.odoAutoHide": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Hide odometer after 30s of inactivity"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "闲置 30 秒后隐藏里程表"}}}},
+    "hud.odometer": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Odometer"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "里程表"}}}},
+    "hud.speedometer": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Live speed"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "时速表"}}}},
+    "hud.theme": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Theme"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "主题"}}}},
+    "hud.theme.mechanical": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Mechanical"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "机械表盘"}}}},
+    "hud.theme.rams": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Dieter Rams"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "拉姆斯"}}}},
+    "hud.theme.nixie": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Nixie"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "辉光"}}}},
+    "hud.nixie.sound": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Relay click"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "继电器音效"}}}},
+    "hud.nixie.mute": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Mute relay click"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "关闭继电器音效"}}}},
+    "hud.nixie.unmute": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Enable relay click"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "开启继电器音效"}}}},
+    "hud.theme.liquidGlass": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Liquid Glass"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "液态玻璃"}}}},
+    "hud.liquidGlass.sound": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Soft tick"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "轻触音效"}}}},
+    "hud.liquidGlass.mute": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Mute soft tick"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "关闭轻触音效"}}}},
+    "hud.liquidGlass.unmute": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Enable soft tick"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "开启轻触音效"}}}},
+    "hud.compact": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Compact mode"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "紧凑模式"}}}},
+    "hud.pair": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Layout"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "组合方式"}}}},
+    "hud.pair.stacked": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Stacked"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "垂直组合"}}}},
+    "hud.pair.sideBySide": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Side by side"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "横向组合"}}}},
+    "hud.pair.independent": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Independent"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "独立停靠"}}}},
+    "hud.odoPosition": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Odometer position"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "里程表位置"}}}},
+    "hud.speedPosition": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Speedometer position"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "时速表位置"}}}},
+    "hud.children": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Subagents · %lld"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "子代理 · %lld"}}}},
+    "hud.liveTotal": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Total"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "合计"}}}},
+    "hud.waiting": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Waiting"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "等待中"}}}},
+    "hud.finished": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "All conversations finished"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "所有对话已结束"}}}},
+    "hud.child": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Subagent"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "子代理"}}}},
     "hud.title": {
       "extractionState": "manual",
       "localizations": {
@@ -7820,6 +8102,9 @@
         }
       }
     },
+    "hud.rams.sound": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Split-flap sound"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "翻页音效"}}}},
+    "hud.rams.mute": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Mute split-flap sound"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "关闭翻页音效"}}}},
+    "hud.rams.unmute": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Enable split-flap sound"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "开启翻页音效"}}}},
     "hud.sound": {
       "extractionState": "manual",
       "localizations": {
@@ -7843,13 +8128,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t play the roller sound."
+            "value": "Couldn’t play the sound effect."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "暂时无法播放滚轮音效。"
+            "value": "暂时无法播放音效。"
           }
         }
       }
@@ -8428,13 +8713,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Couldn’t load the price snapshot"
+            "value": "Couldn’t load rates"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "无法读取价格快照"
+            "value": "无法读取单价"
           }
         }
       }
@@ -8927,8 +9212,8 @@
     "price.preview_failed": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Rates updated. Couldn’t preview changes to existing estimates." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "费率已更新，无法预览重估结果。" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Couldn’t preview the new estimates" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法预览重估结果" } }
       }
     },
     "price.apply_failed": {

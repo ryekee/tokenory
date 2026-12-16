@@ -304,7 +304,7 @@ final class ConversationTests: XCTestCase {
         let dir = home.appending(path: ".codex/sessions")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
-        try JSONEncoder().encode(EngineSettings(homeDir: home.path, intervalSeconds: 86400, timezone: "UTC",
+        try JSONEncoder().encode(EngineSettings(homeDir: home.path, intervalSeconds: 86400, timezone: TimeZone.current.identifier,
                                                extraScanPaths: [:])).write(to: data.appending(path: "settings.json"))
         let stamp = Date.now.addingTimeInterval(-150)
         func time(_ seconds: Int) -> String { stamp.addingTimeInterval(Double(seconds)).ISO8601Format() }
@@ -349,8 +349,9 @@ final class ConversationTests: XCTestCase {
                 """ + "\n"
                 text += start("second", 50) + sample("second", 130, 212000, 2700, 314400, 3620)
             case 1:
-                text += start("first", 1) + sample("first", 31, 102401, 920, 102401, 920)
-                text += finish("first", 33, 32000)
+                // End this independent session at "now" so the Today strip has a sample even at midnight.
+                text += start("first", 118) + sample("first", 150, 102401, 920, 102401, 920)
+                text += finish("first", 150, 32000)
             default:
                 text += start("third", 11) + sample("third", 103, 7500000, 9460, 7500000, 9460)
             }

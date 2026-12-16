@@ -1,5 +1,5 @@
 // [INPUT]: AppKit window controllers and native window lifecycle events.
-// [OUTPUT]: Dashboard access even without a status item, tool-scoped conversation navigation and separate Settings.
+// [OUTPUT]: Single-copy launch handoff, dashboard access, HUD navigation to Conversations or a single thread and separate Settings.
 import AppKit
 import Combine
 
@@ -102,6 +102,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard ProcessInfo.processInfo.environment["TOKENORY_TESTING"] != "1" else { return }
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(reopenDashboard(_:)), name: LaunchCoordinator.reopenNotification,
+            object: String(getpid()), suspensionBehavior: .deliverImmediately)
+        let loginLaunch = NSAppleEventManager.shared().currentAppleEvent?
+            .paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+        Task {
+            guard await LaunchCoordinator.shouldStart() else {
+                NSApp.terminate(nil)
+                return
+            }
+            finishLaunch(loginLaunch: loginLaunch)
+        }
+    }
+
+    private func finishLaunch(loginLaunch: Bool) {
         NotificationCenter.default.addObserver(
             self, selector: #selector(workspaceOpened(_:)), name: NSWindow.didBecomeMainNotification, object: nil)
         NotificationCenter.default.addObserver(
@@ -124,13 +139,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UsageStore.shared.start()
         HUDController.shared.start()
         UpdateChecker.shared.start()
-        let loginLaunch = NSAppleEventManager.shared().currentAppleEvent?
-            .paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
         if ProcessInfo.processInfo.arguments.contains("--show-dashboard")
             || (MenuBarIconStyle.current() == .hidden && !loginLaunch) {
             showDashboard()
         }
     }
+    @objc private func reopenDashboard(_ notification: Notification) { showDashboard() }
+
     @objc private func workspaceOpened(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window.canBecomeMain, !(window is NSPanel) else { return }
         if window.identifier?.rawValue == "dashboard" {
@@ -172,6 +187,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard menuBar != nil else { return .terminateNow }
+        UsageStore.shared.cancelStartup()
         HUDController.shared.stop()
         Task {
             await UsageStore.shared.engine.stop()
@@ -193,7 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let dashboard { bringForward(dashboard) }
     }
 
-    func showConversation(_ id: UsageConversation.ID) {
+    func showConversation(_ id: UsageConversation.ID?) {
         showDashboard()
         (dashboard?.contentView as? DashboardView)?.openConversation(id)
     }

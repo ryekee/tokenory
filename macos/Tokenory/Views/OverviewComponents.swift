@@ -1,5 +1,5 @@
 // [INPUT]: AppKit views in flipped document coordinates, invalidated by their owner.
-// [OUTPUT]: Measured text, cards, native controls and delayed pointer readouts.
+// [OUTPUT]: Measured text, cards, animated icon controls and delayed pointer readouts.
 // [POS]: Shared primitives for the overview and its charts.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -116,7 +116,7 @@ class OVBox: NSView {
 
     func info(_ title: String, _ message: String, x: CGFloat, y: CGFloat) {
         let button = OVButton("", action: {})
-        button.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: title)
+        button.image = UI.line(.info, size: 15)
         button.contentTintColor = WorkspaceStyle.subtext
         button.setAccessibilityLabel(title)
         button.invoke = { [weak button] in
@@ -204,7 +204,7 @@ enum OVText {
     }
 }
 
-final class OVButton: NSButton {
+final class OVButton: IconButton {
     var invoke: () -> Void
     private var area: NSTrackingArea?
     private var hovered = false

@@ -1,5 +1,5 @@
 // [INPUT]: 接收 worker 的 JSON 数据流和协议字段，按选中记录请求归档有效费率。
-// [OUTPUT]: 实时用量、类型化报告与可比较的分页记录、设备快照分块、Antigravity 本机和多设备日期口径的子代理明细、模型、用量汇总和可核实的请求样本、对话身份与标题。
+// [OUTPUT]: 用户提示与原始错误分离。实时用量、类型化报告与可比较的分页记录、设备快照分块、Antigravity 本机和多设备日期口径的子代理明细、模型、用量汇总和可核实的请求样本、对话身份与标题。
 // [POS]: 原生 IPC 的解析边界；已扫描的数据不重复遍历。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -57,7 +57,7 @@ struct EngineError: Decodable, Error, LocalizedError, Sendable {
     let code: String
     let message: String
     let operation: String?
-    var errorDescription: String? { message }
+    var errorDescription: String? { UserFacingError.description(for: self) }
 
     init(code: String, message: String, operation: String? = nil) {
         self.code = code
@@ -264,7 +264,7 @@ struct JSONLineFramer: Sendable {
     private var scannedBytes = 0
     mutating func append(_ data: Data) throws -> [Data] {
         buffer.append(data)
-        guard buffer.count <= 64 * 1024 * 1024 else { throw EngineError(code: "protocol", message: L("error.too_large")) }
+        guard buffer.count <= 64 * 1024 * 1024 else { throw EngineError(code: "tooLarge", message: L("error.too_large")) }
         var lines: [Data] = []
         while let end = buffer[buffer.index(buffer.startIndex, offsetBy: scannedBytes)...].firstIndex(of: 10) {
             let line = Data(buffer[..<end]); buffer.removeSubrange(...end)

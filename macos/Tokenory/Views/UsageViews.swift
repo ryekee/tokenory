@@ -1,5 +1,5 @@
 // [INPUT]: Ledger values, device breakdowns and range selections.
-// [OUTPUT]: Compact estimate prefixes, native device readouts and partitioned ranking bars.
+// [OUTPUT]: Centered recovery and native actions in sidebar details, compact estimate prefixes, native device readouts and partitioned ranking bars.
 // [POS]: AppKit presentation helpers shared by dashboard and status item.
 import AppKit
 
@@ -218,34 +218,142 @@ struct WorkspaceWarning {
     let detail: String
     let action: String
     let retry: () -> Void
+    var secondary: (title: String, perform: () -> Void)?
+
+    @MainActor static func writer(_ store: UsageStore) -> WorkspaceWarning? {
+        guard store.writerBlocked else { return nil }
+        if let app = store.olderApp {
+            return Self(title: L("ledger.older.title"), detail: LF("ledger.older.detail", app.version),
+                        action: L("ledger.quit"), retry: store.retryWriter,
+                        secondary: (L("data.finder"), { NSWorkspace.shared.activateFileViewerSelecting([app.url]) }))
+        }
+        return Self(title: L("ledger.busy.title"), detail: L("ledger.busy.detail"),
+                    action: L("action.retry"), retry: store.start,
+                    secondary: (L("ledger.help"), {
+                        let alert = NSAlert()
+                        alert.messageText = L("ledger.busy.title")
+                        alert.informativeText = L("ledger.steps")
+                        alert.addButton(withTitle: L("action.got_it"))
+                        alert.runModal()
+                    }))
+    }
+
     @MainActor static func global(_ store: UsageStore) -> WorkspaceWarning? {
+        if let warning = writer(store) { return warning }
         guard let detail = store.error, let action = store.errorAction else { return nil }
         switch action {
         case .refresh:
             return Self(title: L("error.refresh_failed"), detail: detail, action: L("action.refresh"), retry: store.scan)
+        case .reinstall:
+            return Self(title: L("recovery.install_title"), detail: detail, action: L("recovery.download")) {
+                if let url = URL(string: "https://github.com/ryekee/tokenory/releases/latest") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
         case .reconnect:
             return Self(title: L("status.stopped"), detail: detail, action: L("action.reconnect"), retry: store.start)
         case .acknowledge:
             return Self(title: L("error.operation"), detail: detail, action: L("action.got_it"), retry: store.dismissError)
         }
     }
-    @MainActor func card(width: CGFloat) -> NSView {
+    @MainActor func inlineView(inset: CGFloat = 0) -> NSView {
+        let icon = DesktopLineSymbol(.alert, size: 14)
+        icon.contentTintColor = WorkspaceStyle.warning
+        let heading = UI.label(title, 12.5, .medium, WorkspaceStyle.text, wrap: true)
+        let button = ActionButton(action, action: retry)
+        button.bezelStyle = .rounded
+        button.controlSize = .regular
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 22).isActive = true
+        let header = UI.row([icon.sized(14, 14), heading, UI.gap(), button], gap: 7)
         let text = UI.label(detail, 12, .regular, .secondaryLabelColor, wrap: true)
         text.isSelectable = true
-        let retryButton = ActionButton(action, action: retry)
-        let innerWidth = max(96, width - retryButton.fittingSize.width - 46)
-        text.preferredMaxLayoutWidth = innerWidth
-        let contents = UI.column([UI.label(title, 13, .semibold), text.sized(innerWidth)], gap: 4)
-        return UI.card(UI.row([contents, UI.gap(), retryButton], gap: 5), color: WorkspaceStyle.warningSurface)
+        let body = UI.column([], gap: 2)
+        body.edgeInsets = .init(top: 6, left: inset, bottom: 6, right: inset)
+        body.addWide(header)
+        if !detail.isEmpty, detail != title {
+            body.addWide(UI.row([NSView().sized(14, 1), text], gap: 7))
+        }
+        return body
+    }
+}
+
+// Full-page failures share a quiet, centered layout. Only long diagnostics need scrolling.
+final class WorkspaceRecoveryView: TopView {
+    private let icon: DesktopSymbol
+    private let heading: NSTextField
+    private let message: NSTextField
+    private let primary: ActionButton
+    private let secondary: ActionButton?
+    private let scroll = NSScrollView()
+    private let content = TopView(frame: .zero)
+
+    init(_ issue: WorkspaceWarning, glyph: DesktopGlyph) {
+        icon = DesktopSymbol(glyph, size: 48)
+        heading = UI.label(issue.title, 20, .semibold, WorkspaceStyle.text, wrap: true)
+        message = UI.label(issue.detail, 13, .regular, .secondaryLabelColor, wrap: true)
+        primary = ActionButton(issue.action, action: issue.retry)
+        secondary = issue.secondary.map { ActionButton($0.title, action: $0.perform) }
+        super.init(frame: .zero)
+        heading.alignment = .center
+        message.alignment = .center
+        message.isSelectable = true
+        primary.controlSize = .large
+        primary.bezelColor = WorkspaceStyle.selection
+        primary.sizeToFit()
+        scroll.drawsBackground = false
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.documentView = content
+        addSubview(scroll)
+        for view in [icon, heading, message, primary] as [NSView] { content.addSubview(view) }
+        if let secondary {
+            secondary.bezelStyle = .rounded
+            secondary.controlSize = .small
+            secondary.sizeToFit()
+            content.addSubview(secondary)
+        }
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        scroll.frame = bounds
+        let width = scroll.contentSize.width
+        let textWidth = min(360, max(1, width - 48))
+        var y: CGFloat = 0
+        func place(_ view: NSView, _ size: NSSize, gap: CGFloat) {
+            y += gap
+            view.frame = NSRect(x: floor((width - size.width) / 2), y: y, width: size.width, height: size.height)
+            y += size.height
+        }
+        place(icon, .init(width: 48, height: 48), gap: 0)
+        for label in [heading, message] {
+            let height = label.sizeThatFits(.init(width: textWidth, height: .greatestFiniteMagnitude)).height
+            place(label, .init(width: textWidth, height: ceil(height)), gap: label === heading ? 16 : 7)
+        }
+        place(primary, primary.fittingSize, gap: 18)
+        if let secondary {
+            place(secondary, .init(width: secondary.fittingSize.width + 16, height: 26), gap: 5)
+        }
+        let top = max(20, floor((bounds.height - y) * 0.42))
+        for view in content.subviews { view.frame.origin.y += top }
+        content.frame.size = NSSize(width: width, height: max(bounds.height, top + y + 20))
     }
 }
 
 final class WorkspaceWarningDetails: NSView {
     init(_ errors: [WorkspaceWarning]) {
         super.init(frame: .zero)
-        let contents = UI.column([], gap: 8)
+        let contents = UI.column([], gap: 6)
         contents.sized(360)
-        for error in errors { contents.addWide(error.card(width: 360)) }
+        for (index, error) in errors.enumerated() {
+            if index > 0 { contents.addWide(UI.rule().sized(nil, 1)) }
+            contents.addWide(error.inlineView(inset: 8))
+        }
+        contents.layoutSubtreeIfNeeded()
         let size = contents.fittingSize
         let scroll = UI.scroll(contents)
         scroll.sized(360, min(320, size.height)).pin(to: self, inset: 8)

@@ -1,12 +1,125 @@
 // [INPUT]: AppKit windows, fixture reports, collection states and native assets.
-// [OUTPUT]: Verify menu rotation and disclosure in native windows, status item sizing, labels, layout, theme colors and interaction state.
+// [OUTPUT]: Verify hover-only dismissal and sidebar spacing, mobile sharing, copy layout, QR and version dismissal, menu rotation and disclosure in native windows, status item sizing, labels, layout, theme colors and interaction state.
 // [POS]: Native presentation and window lifecycle regressions.
 import AppKit
+import CoreImage
 import CoreText
 import XCTest
 @testable import Tokenory
 
 final class PresentationDataTests: XCTestCase {
+    @MainActor func testMobileDownloadUsesAppStoreURLForBothActions() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        var shared: URL?
+        let panel = MobileDownloadPanel(pasteboard: board) { shared = $0; return true }
+        let buttons = panel.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }
+        try XCTUnwrap(buttons.first { $0.toolTip == L("mobile.share") }).performClick(nil)
+        XCTAssertEqual(shared, MobileDownloadRow.url)
+        try XCTUnwrap(buttons.first { $0.toolTip == L("mobile.copy") }).performClick(nil)
+        XCTAssertEqual(board.string(forType: .string), MobileDownloadRow.url.absoluteString)
+        XCTAssertNil(panel.qr)
+    }
+
+    @MainActor func testMobileDownloadStaysUntilDismissedForThisVersion() throws {
+        let suite = "Tokenory.Mobile.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let language = UserDefaults.standard.object(forKey: "appLanguage")
+        defer {
+            UserDefaults.standard.set(language, forKey: "appLanguage")
+            defaults.removePersistentDomain(forName: suite)
+        }
+        for (lang, mode, width) in [("en", NSAppearance.Name.aqua, 128), ("zh-Hans", .darkAqua, 208),
+                                   ("zh-Hans", .aqua, 128), ("en", .darkAqua, 208)] {
+            UserDefaults.standard.set(lang, forKey: "appLanguage")
+            let row = try XCTUnwrap(MobileDownloadRow(defaults: defaults, version: "1.0"))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 32),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.appearance = NSAppearance(named: mode)
+            window.contentView = row
+            window.orderBack(nil)
+            row.layoutSubtreeIfNeeded()
+            XCTAssertEqual(row.phone.frame.minX, 10)
+            XCTAssertEqual(row.caption.frame.minX + 2 - row.phone.frame.maxX, 8)
+            XCTAssertLessThanOrEqual(row.caption.intrinsicContentSize.width + 2, row.caption.bounds.width)
+            XCTAssertTrue(row.hitTest(NSPoint(x: 5, y: 16)) === row.download)
+            XCTAssertTrue(row.hitTest(NSPoint(x: 36, y: 16)) === row.download)
+            let hover = try XCTUnwrap(NSEvent.enterExitEvent(
+                with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, trackingNumber: 0, userData: nil))
+            XCTAssertTrue(row.dismiss.isHidden)
+            let originalFrame = row.caption.frame
+            row.mouseEntered(with: hover)
+            XCTAssertFalse(row.dismiss.isHidden)
+            XCTAssertEqual(row.caption.frame, originalFrame)
+            XCTAssertEqual(row.caption.stringValue, L(lang == "en" && width == 128 ? "mobile.compact" : "mobile.devices"))
+            row.mouseExited(with: hover)
+            XCTAssertTrue(row.dismiss.isHidden)
+            XCTAssertFalse(row.dismiss.frame.intersects(row.download.frame))
+            row.download.performClick(nil)
+            let popup = try XCTUnwrap(row.download.popup)
+            let panel = try XCTUnwrap(popup.contentViewController?.view as? MobileDownloadPanel)
+            panel.layoutSubtreeIfNeeded()
+            XCTAssertNil(panel.qr)
+            XCTAssertNotNil(NSImage(named: "MobilePreview"))
+            func button(_ key: String) throws -> NSButton {
+                try XCTUnwrap(panel.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }.first {
+                    $0.accessibilityLabel() == L(key)
+                })
+            }
+            let controls = try ["mobile.share", "mobile.scan", "mobile.copy"].map { try button($0) }
+            for (control, glyph) in zip(controls, [DesktopLineGlyph.airDrop, .qrCode, .copy]) {
+                XCTAssertEqual(control.image?.tiffRepresentation, UI.line(glyph, size: 19).tiffRepresentation)
+                XCTAssertNotNil(control.image)
+                XCTAssertEqual(control.frame.height, 36)
+            }
+            if let service = NSSharingService(named: .sendViaAirDrop) {
+                var scope = NSSharingService.SharingContentScope.item
+                var rect = NSRect.zero
+                var edge = NSRectEdge.minY
+                XCTAssertTrue(panel.sharingService(service, sourceWindowForShareItems: [MobileDownloadRow.url],
+                                                 sharingContentScope: &scope) === panel.window)
+                XCTAssertTrue(panel.anchoringView(for: service, showRelativeTo: &rect, preferredEdge: &edge) === panel.air)
+                XCTAssertEqual(rect, panel.air.bounds)
+                XCTAssertEqual(edge, .maxX)
+            }
+            XCTAssertEqual(controls.map(\.title), [L("mobile.share"), "", ""])
+            let labels = panel.subviews.flatMap(\.subviews).compactMap { $0 as? NSTextField }
+            for label in labels where !label.stringValue.isEmpty {
+                XCTAssertGreaterThanOrEqual(label.bounds.height + 1, label.intrinsicContentSize.height)
+                XCTAssertGreaterThanOrEqual(label.bounds.width + 1, label.intrinsicContentSize.width)
+            }
+            controls[1].performClick(nil)
+            XCTAssertTrue(panel.showingCode)
+            let qr = try XCTUnwrap(panel.qr)
+            try button("mobile.back").performClick(nil)
+            XCTAssertFalse(panel.showingCode)
+            controls[1].performClick(nil)
+            XCTAssertTrue(qr === panel.qr)
+            let escape = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: try XCTUnwrap(panel.window).windowNumber, context: nil,
+                characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+            NSApp.sendEvent(escape)
+            XCTAssertFalse(panel.showingCode)
+            XCTAssertTrue(popup.isShown)
+            let data = try XCTUnwrap(qr.image?.tiffRepresentation)
+            let code = try XCTUnwrap(CIImage(data: data))
+            let detector = try XCTUnwrap(CIDetector(ofType: CIDetectorTypeQRCode, context: nil))
+            let result = detector.features(in: code).first as? CIQRCodeFeature
+            XCTAssertEqual(result?.messageString, "https://apps.apple.com/app/id6838636706")
+            popup.performClose(nil)
+            XCTAssertFalse(row.isHidden)
+        }
+        let row = try XCTUnwrap(MobileDownloadRow(defaults: defaults, version: "1.0"))
+        row.dismiss.performClick(nil)
+        XCTAssertTrue(row.isHidden)
+        XCTAssertNil(MobileDownloadRow(defaults: defaults, version: "1.0"))
+        XCTAssertNotNil(MobileDownloadRow(defaults: defaults, version: "1.1"))
+    }
+
     @MainActor func testImportHistoryAlignsWithHeadingAndTogglesFromTheWholeRow() throws {
         let store = UsageStore(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
         let session = PrefSession(store: store)
@@ -391,6 +504,18 @@ final class PresentationDataTests: XCTestCase {
         let viewport = host.subviews.first { $0 is NSScrollView }
         XCTAssertEqual(warning?.isHidden, false)
         XCTAssertFalse(warning?.frame.intersects(viewport?.frame ?? .zero) == true)
+        let originalFrame = viewport?.frame
+        (warning as? ActionButton)?.invoke()
+        _ = size()
+        XCTAssertEqual(viewport?.frame, originalFrame)
+        let recovery = host.subviews.first { $0.accessibilityIdentifier() == "menu-recovery" }
+        XCTAssertNotNil(recovery)
+        store.today = report(2)
+        _ = size()
+        XCTAssertTrue(recovery?.superview === host)
+        XCTAssertTrue(host.collapseWarning())
+        XCTAssertFalse(host.collapseWarning())
+        XCTAssertEqual(size().height, populated.height, accuracy: 1)
         store.today = nil
         XCTAssertEqual(size().height, populated.height, accuracy: 1)
     }
@@ -495,6 +620,7 @@ final class PresentationDataTests: XCTestCase {
 
     @MainActor func testLineControlIconsAreDistinctNativeTemplates() throws {
         var artwork = Set<Data>()
+        XCTAssertEqual(DesktopLineGlyph.conversation.assetName, "Line-message-circle")
         for glyph in DesktopLineGlyph.allCases {
             let icon = try XCTUnwrap(Bundle.main.image(forResource: NSImage.Name(glyph.assetName)), glyph.rawValue)
             XCTAssertTrue(icon.isTemplate, glyph.rawValue)
@@ -541,9 +667,9 @@ final class PresentationDataTests: XCTestCase {
     @MainActor func testWorkspacePaletteMatchesApprovedLightAndDarkRoles() {
         let roles: [(NSAppearance.Name, [UInt32])] = [
             (.aqua, [0xF5F5F7, 0xFFFFFF, 0x1D1D1F, 0x6E6E73, 0x0A84FF, 0x10A37F,
-                      0xE04F5F, 0xD99100, 0x5856D6, 0x0099B8, 0x7C7C88, 0x0071E3, 0xB25000, 0xFFF3DC]),
+                      0xE04F5F, 0xD99100, 0x5856D6, 0x0099B8, 0x7C7C88, 0x0071E3, 0xB25000]),
             (.darkAqua, [0x0E0E11, 0x17171C, 0xF5F5F7, 0x9898A2, 0x5C94FA, 0x4CDB90,
-                     0xFF7A75, 0xFABE52, 0xAD8FFF, 0x52D1EB, 0x9A9AA6, 0x5C94FA, 0xFABE52, 0x2E2212])
+                     0xFF7A75, 0xFABE52, 0xAD8FFF, 0x52D1EB, 0x9A9AA6, 0x5C94FA, 0xFABE52])
         ]
         let filterLabel = WorkspaceStyle.lightFilterLabel.usingColorSpace(.sRGB)!
         XCTAssertEqual(filterLabel.redComponent, 89 / 255, accuracy: 0.001)
@@ -558,7 +684,8 @@ final class PresentationDataTests: XCTestCase {
                           WorkspaceStyle.otherDevices, WorkspaceStyle.costColor,
                           WorkspaceStyle.fastUsage, WorkspaceStyle.cacheRead,
                           WorkspaceStyle.cacheWrite, WorkspaceStyle.reasoningTokens, WorkspaceStyle.selection,
-                          WorkspaceStyle.warning, WorkspaceStyle.warningSurface]
+                          WorkspaceStyle.warning]
+            XCTAssertEqual(colors.count, expected.count)
             for (color, rgb) in zip(colors, expected) {
                 let resolved = color.usingColorSpace(.sRGB)!
                 let actual = UInt32((resolved.redComponent * 255).rounded()) << 16
@@ -994,7 +1121,7 @@ final class PresentationDataTests: XCTestCase {
         XCTAssertNotEqual(trend.points[0].costSegment, trend.points[2].costSegment)
         XCTAssertNotEqual(trend.points[2].costSegment, trend.points[3].costSegment)
     }
-    func testSettingsPathValidationHandlesAliasesAndExistingDuplicates() async throws {
+    func testSettingsPathCleanupHandlesAliasesAndExistingDuplicates() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1002,15 +1129,17 @@ final class PresentationDataTests: XCTestCase {
         let link = root.appending(path: "alias")
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
-        let check = CollectionPathCheck(draft: ["codex": ["~/alias"]], saved: [:],
-                                        defaults: ["codex": [target.path]], home: root.path)
-        let conflict = await check.duplicateClient()
-        XCTAssertEqual(conflict, "codex")
-        let old = ["codex": [target.path, link.path]]
-        let retained = CollectionPathCheck(draft: old.merging(["claude": ["~/other"]]) { $1 },
-                                           saved: old, defaults: [:], home: root.path)
-        let unchanged = await retained.duplicateClient()
-        XCTAssertNil(unchanged)
+        let old = ["unchanged": [target.path, link.path]]
+        let draft = ["codex": "~/alias\n~/other\n~/other/\n~/extra",
+                     "claude": "~/logs\n~/alias\n~/other",
+                     "unchanged": old["unchanged"]!.joined(separator: "\n")]
+        let check = CollectionPathCheck(draft: draft, saved: old, defaults: ["codex": [target.path]], home: root.path)
+        let cleaned = await check.cleaned()
+        XCTAssertEqual(cleaned["codex"], "~/other\n~/extra")
+        XCTAssertEqual(cleaned["claude"], "~/logs\n~/other")
+        XCTAssertEqual(cleaned["unchanged"], draft["unchanged"])
+        XCTAssertEqual(CollectionPathCheck.expanded(cleaned, home: root.path)["codex"],
+                       [root.path + "/other", root.path + "/extra"])
     }
 
     func testPriceSettingsCanReadSnapshotOnlyCatalogs() async throws {

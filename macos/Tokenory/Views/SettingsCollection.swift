@@ -1,6 +1,6 @@
 // [INPUT]: Active client, editable scan paths and read-only worker defaults.
-// [OUTPUT]: Validated collection changes and in-place save feedback.
-// [POS]: Keeps the field editor alive while asynchronous validation updates the footer.
+// [OUTPUT]: Keep the save control in place and reflect automatic path cleanup after saving.
+// [POS]: Keep the field editor alive while editing and preserve input if saving fails.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import Observation
@@ -32,15 +32,23 @@ extension PrefSession {
             picker.isEnabled = collectionDraftInitialized && !clients.isEmpty && collectionStatus?.isPending != true
             return Pref.row([Pref.text(L("field.tool")), picker, Pref.space()], gap: 10)
         }
-        let box = PrefSurface(WorkspaceStyle.canvas, radius: 8)
-        let locked = PrefRegion { [self] in defaultPathsView() }
-        Pref.pin(Pref.column([locked, PrefPathEditor(self)], gap: 4), in: box, x: 8, y: 8)
-        return Pref.card([tool, box, Pref.note(L("settings.paths_note"), size: 11), PrefRegion { [self] in saveControls() }], gap: 12)
+        let paths = PrefRegion { [self] in
+            var rows = [defaultPathsView()]
+            let editable = defaultPathsLoaded || (collectionDraftInitialized && !scanPaths[selectedClient, default: ""].isEmpty)
+            if editable {
+                let box = PrefSurface(WorkspaceStyle.canvas, radius: 8)
+                rows.append(PrefPathEditor(self))
+                Pref.pin(Pref.column(rows, gap: 4), in: box, x: 8, y: 8)
+                return Pref.column([box, Pref.note(L("settings.paths_note"), size: 11)], gap: 10)
+            }
+            return rows[0]
+        }
+        return Pref.card([tool, paths, PrefRegion { [self] in saveControls() }], gap: 12)
     }
 
     private func defaultPathsView() -> NSView {
         if defaultPathsFailed {
-            return Pref.warning(L("settings.default_paths_failed"), action: Pref.button(L("action.retry")) { [self] in
+            return Pref.retryRow(L("settings.default_paths_failed"), action: Pref.button(L("action.retry")) { [self] in
                 Task { await loadDefaultScanPaths() }
             })
         }
@@ -78,9 +86,7 @@ extension PrefSession {
     }
 
     private func saveControls() -> NSView {
-        let current = pathCheck
-        let valid = current == nil || pathCheckResult?.input == current
-        let conflict = valid && current != nil ? pathCheckResult?.conflict : nil
+        guard defaultPathsLoaded else { return Pref.space() }
         let title: String
         if let status = collectionStatus {
             switch status.phase {
@@ -89,18 +95,14 @@ extension PrefSession {
             case .failed: title = L("action.retry")
             }
         } else { title = L("settings.save") }
-        let enabled = !busy && collectionStatus?.isSucceeded != true && hasCollectionEdits && defaultPathsLoaded && valid && conflict == nil
+        let enabled = !busy && collectionStatus?.isSucceeded != true && hasCollectionEdits
         let save = Pref.button(title, enabled: enabled, prominent: true, saveSettings)
         let titles = ["settings.save", "settings.saving", "settings.saved", "action.retry"].map(L)
         save.widthAnchor.constraint(equalToConstant: Pref.dropdownWidth(titles) + 30).isActive = true
-        var rows: [NSView] = []
-        if let conflict { rows.append(Pref.warning(LF("settings.duplicate_path", clientName(conflict)))) }
         if case .failed(let detail)? = collectionStatus?.phase {
-            rows.append(Pref.warning(L("settings.save_failed"), detail: detail, action: save))
-        } else {
-            rows.append(Pref.row([Pref.space(), Pref.activity(collectionStatus?.isPending == true), save]))
+            return Pref.row([Pref.note(detail), Pref.space(), save])
         }
-        return Pref.column(rows, gap: 12)
+        return Pref.row([Pref.space(), Pref.activity(collectionStatus?.isPending == true), save])
     }
 }
 
@@ -138,15 +140,17 @@ private final class PrefPathEditor: NSScrollView, NSTextViewDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     private func updateEditor() {
-        let (client, ready, pending) = withObservationTracking {
-            (prefs.selectedClient, prefs.collectionDraftInitialized, prefs.collectionStatus?.isPending == true)
+        let (client, ready, status) = withObservationTracking {
+            (prefs.selectedClient, prefs.collectionDraftInitialized, prefs.collectionStatus)
         } onChange: { [weak self] in
             Task { @MainActor in self?.updateEditor() }
         }
-        editor.isEditable = ready && !pending
-        guard ready, loadedClient != client else { return }
+        editor.isEditable = ready && status?.isPending != true
+        guard ready else { return }
+        let text = prefs.scanPaths[client] ?? ""
+        guard loadedClient != client || (status?.isSucceeded == true && editor.string != text) else { return }
         loadedClient = client
-        editor.string = prefs.scanPaths[client] ?? ""
+        editor.string = text
         editor.setSelectedRange(NSRange(location: 0, length: 0))
         editor.scrollRangeToVisible(editor.selectedRange())
     }
@@ -154,6 +158,6 @@ private final class PrefPathEditor: NSScrollView, NSTextViewDelegate {
     func textDidChange(_ notification: Notification) {
         guard let client = loadedClient else { return }
         prefs.scanPaths[client] = editor.string
-        prefs.validatePaths()
+        prefs.clearSavedCollectionStatus()
     }
 }

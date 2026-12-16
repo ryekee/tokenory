@@ -1,5 +1,5 @@
-// [INPUT]: Tool-scoped live and recent conversations, effective records, completed timing samples and Codex turn links.
-// [OUTPUT]: Aligned conversation and turn columns, inline elapsed time and a summary with a copyable session ID.
+// [INPUT]: Tool-scoped live throughput and recent conversations, effective records, completed timing samples and Codex turn links.
+// [OUTPUT]: Centered first-load recovery, retained conversations with sidebar retry, aligned conversation and turn columns, inline elapsed time and a summary with an animated copy confirmation for the session ID.
 // [POS]: The visible page changes when its data arrives. Only elapsed time ticks between samples.
 import AppKit
 import Observation
@@ -120,6 +120,10 @@ final class ConversationsView: TopView {
         breadcrumb.frame = NSRect(x: back.frame.maxX + 2, y: 4, width: max(0, trailingEdge - back.frame.maxX - 2), height: 18)
         progress.frame = NSRect(x: bounds.width - 21, y: 5, width: 16, height: 16)
         viewport.frame = NSRect(x: 0, y: 40, width: bounds.width, height: max(0, bounds.height - 40))
+        if let recovery = body.subviews.first as? WorkspaceRecoveryView {
+            body.frame.size = viewport.contentSize
+            recovery.frame = body.bounds
+        }
         let width = viewport.contentSize.width
         if width > 0, width != contentWidth {
             contentWidth = width
@@ -218,11 +222,10 @@ final class ConversationsView: TopView {
         let focused = (window?.firstResponder as? ConversationButton)?.identifier
         body.subviews = []
         cursor = 0
-        if let error = state.error {
-            let retry = ActionButton(L("action.retry")) { [weak self] in self?.state.refreshPage() }
-            let card = UI.card(UI.row([UI.label(error, 12, .regular, WorkspaceStyle.warning), UI.gap(), retry]), insets: 10,
-                               color: WorkspaceStyle.warningSurface)
-            add(card, height: 48)
+        if let error = state.error, state.report == nil {
+            let issue = WorkspaceWarning(title: L("record.conversations_failed"), detail: error, action: L("action.retry"),
+                                         retry: { [weak self] in self?.state.refreshPage() })
+            add(WorkspaceRecoveryView(issue, glyph: .conversation), height: viewport.contentSize.height)
         }
         if let report = state.report {
             if report.sessions.isEmpty {
@@ -289,7 +292,7 @@ final class ConversationsView: TopView {
             }
             if !items.isEmpty {
                 rows(items, heading: L(active ? "conversation.active" : "conversation.recent"),
-                     columns: [L("usage.tokens"), L("menubar.cost"), L(active ? "conversation.turn_speed" : "turns.average_speed")],
+                     columns: [L("usage.tokens"), L("menubar.cost"), L(active ? "conversation.throughput" : "turns.average_speed")],
                      reusable: !active, liveHeading: active)
             }
         }
@@ -492,18 +495,12 @@ final class ConversationsView: TopView {
     }
 
     static func copyIDButton(_ id: String, pasteboard: NSPasteboard = .general) -> ActionButton {
-        let button = UI.icon("doc.on.doc", L("conversation.copy_id"), {})
+        let button = CopyAction(label: L("conversation.copy_id"), size: 14)
         button.setAccessibilityIdentifier("conversation-copy-id")
-        button.contentTintColor = WorkspaceStyle.subtext
-        let copyImage = button.image
         button.invoke = { [weak button] in
             pasteboard.clearContents()
             guard pasteboard.setString(id, forType: .string) else { NSSound.beep(); return }
-            button?.image = UI.line(.check, size: 13)
-            Task { [weak button] in
-                try? await Task.sleep(for: .seconds(1))
-                button?.image = copyImage
-            }
+            button?.confirmCopy()
         }
         return button
     }

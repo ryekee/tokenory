@@ -1,5 +1,5 @@
 // [INPUT]: 接收工具、提供方或模型标识，读取品牌资源。
-// [OUTPUT]: 提供 Brand、BrandIcon 和 BrandLabel。
+// [OUTPUT]: 提供品牌图标，并为 Kubai 控件保留动效资源名。
 // [POS]: 每个图标共用一次品牌匹配结果来绘制图像和底色。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -83,6 +83,7 @@ enum Brand {
         guard let icon = NSImage(named: name)?.copy() as? NSImage else { return NSImage() }
         icon.size = .init(width: size, height: size)
         icon.isTemplate = template
+        if name.hasPrefix("Line-") || name.hasPrefix("Duo-") { IconMotion.identify(icon, as: name) }
         return icon
     }
 }

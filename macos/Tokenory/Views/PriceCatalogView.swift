@@ -1,5 +1,5 @@
 // [INPUT]: Prepared rates, selected scope and the ledger's used model identities.
-// [OUTPUT]: Price refresh and review, grouped native rate rows and a searchable model picker.
+// [OUTPUT]: Stable rate controls and explicit preview recovery, grouped native rate rows and a searchable model picker.
 // [POS]: The model picker sorts once away from the main actor and reuses rows while typing.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -14,11 +14,15 @@ extension PrefSession {
     }
 
     private func priceActions() -> NSView {
-        var rows: [NSView] = [Pref.row([
-            Pref.explanation(L("price.automatic"), L("price.explanation")),
-            Pref.activity(pricingBusy && priceReview == nil),
-            Pref.button(L("price.refresh"), enabled: !busy && priceReview == nil, refreshPricesAndPreview)
-        ], gap: 10, top: true)]
+        let retryPreview = priceFailure.map { $0.stage != .refresh } ?? false
+        let refresh = Pref.button(L(retryPreview ? "price.preview_again" : "price.refresh"),
+                                  enabled: !busy && priceReview == nil, refreshPricesAndPreview)
+        let header: [NSView] = [
+            Pref.explanation(L("price.automatic"), L("price.explanation"),
+                             feedback: priceFailure.map { $0.title + " · " + $0.detail } ?? priceNotice, selectable: true),
+            Pref.activity(pricingBusy && priceReview == nil), refresh
+        ]
+        var rows: [NSView] = [Pref.row(header, gap: 10, top: true)]
         if let review = priceReview {
             rows.append(Pref.divider())
             let estimate = review.estimate
@@ -31,8 +35,6 @@ extension PrefSession {
                 Pref.button(L("price.apply"), enabled: !busy, prominent: true) { [self] in applyReprice(estimate) }
             ]))
         }
-        if let failure = priceFailure { rows.append(Pref.warning(failure.title, detail: failure.detail)) }
-        else if let priceNotice, priceReview == nil { rows.append(Pref.success(priceNotice)) }
         return Pref.card(rows)
     }
 
@@ -69,6 +71,10 @@ extension PrefSession {
             let providers = filtered(catalog)
             if providers.isEmpty { rows.append(Pref.note(L("filter.no_models"), size: 13)) }
             else { rows.append(PrefProviderList(providers, prefs: self)) }
+        } else if ratesExpanded, catalogLoadFailed {
+            rows.append(Pref.retryRow(L("price.load_failed"), action: Pref.button(L("action.retry"), enabled: !busy) { [self] in
+                Task { await loadPriceCatalog() }
+            }))
         } else if ratesExpanded, store.error == nil {
             rows.append(Pref.row([Pref.activity(), Pref.note(L("usage.loading")), Pref.space()]))
         }

@@ -33,7 +33,6 @@ enum WorkspaceStyle {
     static let text = NSColor(light: 0x1D1D1F, dark: 0xF5F5F7)
     static let subtext = NSColor(light: 0x6E6E73, dark: 0x9898A2)
     static let warning = NSColor(light: 0xB25000, dark: 0xFABE52)
-    static let warningSurface = NSColor(light: 0xFFF3DC, dark: 0x2E2212)
     static let lightFilterLabel = NSColor(srgbRed: 89 / 255, green: 99 / 255, blue: 110 / 255, alpha: 1)
     static let darkDropdownLabel = NSColor(srgbRed: 205 / 255, green: 205 / 255, blue: 212 / 255, alpha: 1)
     static let darkDropdownUnderlay = NSColor.white.withAlphaComponent(0.08)

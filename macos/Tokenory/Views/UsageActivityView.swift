@@ -1,5 +1,5 @@
 // [INPUT]: Aligned annual use for the current scope and per-device calendars.
-// [OUTPUT]: Native activity calendar, per-day inspection, keyboard and VoiceOver navigation.
+// [OUTPUT]: Native activity calendar with a Kubai close control, per-day inspection, keyboard and VoiceOver navigation.
 // [POS]: Overview annual panel. Only the weeks around changing dates are invalidated.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -58,7 +58,7 @@ final class UsageActivityView: OVSection {
         details.label(day.label, 0, 18, width - 160, 22, size: 13, weight: .semibold, color: WorkspaceStyle.text)
             .setAccessibilityRole(.init(rawValue: "AXHeading"))
         let close = OVButton("") { [weak self] in self?.inspect(nil); self?.changed?(nil) }
-        close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: L("activity.close_day"))
+        close.image = UI.line(.close, size: 14)
         close.setAccessibilityLabel(L("activity.close_day"))
         details.place(close, width - 22, 18, 22, 22)
         guard let summary = day.summary else {
