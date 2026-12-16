@@ -1,4 +1,4 @@
-// [INPUT]: Main-turn evidence from successful source reads and the configured report timezone.
+// [INPUT]: Main and parallel turn evidence from successful source reads and the configured report timezone.
 // [OUTPUT]: In-memory activity for both live lists and short-lived stop markers for duplicate logs.
 // [POS]: Reconcile source snapshots after commit and project live readings onto effective session totals.
 use super::{sessions, Activity, Config, Filter, Query, Summary, TurnActivity, INACTIVE_MS};
@@ -32,36 +32,21 @@ impl Activity {
     ) {
         let cutoff = chrono::Utc::now().timestamp_millis() - INACTIVE_MS;
         for (client, outcome) in batch {
-            let current = self.other.entry(client).or_default();
-            let mut observed = outcome.activity;
-            // A targeted read or an inaccessible file cannot close a different session.
-            // A complete snapshot also retires sessions whose files have disappeared.
-            if partial
+            let merge = partial
                 || sources
                     .iter()
-                    .any(|s| s.client == client && !s.errors.is_empty())
-            {
-                for (id, prior) in current.iter() {
-                    if observed
-                        .get(id)
-                        .is_none_or(|next| next.order() < prior.order())
-                    {
-                        observed.insert(id.clone(), prior.clone());
-                    }
-                }
-            }
-            // A cancellation can leave no completed speed sample in the database.
-            // Keep that boundary while an older copy could still qualify as live.
-            observed.retain(|id, turn| {
-                (turn.active || turn.last_ms >= cutoff) && sessions::usable(client, id)
-            });
-            if *current != observed {
-                if current.values().any(|turn| turn.active)
-                    || observed.values().any(|turn| turn.active)
-                {
-                    self.version += 1;
-                }
-                *current = observed;
+                    .any(|s| s.client == client && !s.errors.is_empty());
+            let mut main = outcome.activity;
+            main.retain(|id, _| sessions::usable(client, id));
+            let changed = reconcile(self.other.entry(client).or_default(), main, merge, cutoff);
+            let child_changed = reconcile(
+                self.children.entry(client).or_default(),
+                outcome.children,
+                merge,
+                cutoff,
+            );
+            if changed || child_changed {
+                self.version += 1;
             }
         }
     }
@@ -91,12 +76,7 @@ impl Activity {
                 continue;
             }
             for (id, turn) in sessions {
-                if !turn.active
-                    || turn.start_ms > now
-                    || turn.last_ms > now + 5_000
-                    || now - turn.last_ms >= INACTIVE_MS
-                    || query.thread_id.as_ref().is_some_and(|key| key != id)
-                {
+                if !active(turn, now) || query.thread_id.as_ref().is_some_and(|key| key != id) {
                     continue;
                 }
                 // Existing effective rows can qualify a conversation across a date or model
@@ -143,9 +123,150 @@ impl Summary {
             self.model = Some(model.clone());
         }
         // Tool waits extend freshness, but cannot advance the denominator of a token sample.
-        self.speed = turn.sample.and_then(|(generated, reported)| {
-            (generated > 0 && reported > turn.start_ms && reported <= turn.last_ms)
-                .then(|| generated as f64 * 1000.0 / (reported - turn.start_ms) as f64)
-        });
+        self.speed = rate(turn);
+        self.fast = turn.fast;
     }
+}
+
+pub(super) fn rate(turn: &TurnActivity) -> Option<f64> {
+    turn.sample.and_then(|(generated, reported)| {
+        (generated > 0 && reported > turn.start_ms && reported <= turn.last_ms)
+            .then(|| generated as f64 * 1000.0 / (reported - turn.start_ms) as f64)
+    })
+}
+
+pub(super) fn active(turn: &TurnActivity, now: i64) -> bool {
+    turn.active
+        && turn.start_ms <= now
+        && turn.last_ms <= now + 5000
+        && now - turn.last_ms < INACTIVE_MS
+}
+
+// Partial reads preserve other sources and terminal markers prevent stale replays.
+fn reconcile<K: Clone + Eq + std::hash::Hash>(
+    current: &mut HashMap<K, TurnActivity>,
+    mut observed: HashMap<K, TurnActivity>,
+    merge: bool,
+    cutoff: i64,
+) -> bool {
+    if merge {
+        for (id, prior) in current.iter() {
+            if observed
+                .get(id)
+                .is_none_or(|next| next.order() < prior.order())
+            {
+                observed.insert(id.clone(), prior.clone());
+            }
+        }
+    }
+    observed.retain(|_, turn| turn.active || turn.last_ms >= cutoff);
+    if *current == observed {
+        return false;
+    }
+    let changed = current.values().chain(observed.values()).any(|t| t.active);
+    *current = observed;
+    changed
+}
+
+#[derive(Default)]
+pub(super) struct Parallel {
+    pub(super) speed: f64,
+    pub(super) start: i64,
+    last: i64,
+    expiry: i64,
+    children: Vec<super::LiveChild>,
+}
+
+impl Parallel {
+    pub(super) fn add(&mut self, start: i64, last: i64, child: super::LiveChild) {
+        if self.start == 0 || start < self.start {
+            self.start = start;
+        }
+        self.last = self.last.max(last);
+        self.speed += child.speed.unwrap_or_default();
+        self.children.push(child);
+        let expiry = last + INACTIVE_MS;
+        if self.expiry == 0 || expiry < self.expiry {
+            self.expiry = expiry;
+        }
+    }
+    pub(super) fn apply(&self, summary: &mut Summary) {
+        // Never add a completed turn's historical average. Requery on the first expiry.
+        let main = summary.expires_ms.and(summary.speed);
+        summary.speed = if self.speed > 0.0 {
+            Some(main.unwrap_or_default() + self.speed)
+        } else {
+            main
+        };
+        summary.children = self.children.clone();
+        summary.children.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        summary.fast |= summary.children.iter().any(|c| c.fast);
+        summary.last_ms = summary.last_ms.max(self.last);
+        summary.expires_ms = Some(summary.expires_ms.unwrap_or(self.expiry).min(self.expiry));
+    }
+}
+
+type RootRates = HashMap<&'static str, HashMap<String, Parallel>>;
+
+pub(super) fn parallel(
+    db: &super::Database,
+    config: &Config,
+    q: &Query,
+    selected: Option<&str>,
+    now: i64,
+    groups: &mut HashMap<String, HashMap<String, i64>>,
+) -> Result<RootRates> {
+    let mut rates = RootRates::new();
+    let f = &q.filter;
+    if selected.is_none() && f.source.as_deref().is_some_and(|s| s != "local") {
+        return Ok(rates);
+    }
+    for client in ["codex", "claude", "antigravity", "antigravity-cli"] {
+        if selected
+            .or(f.client.as_deref())
+            .is_some_and(|s| s != client)
+        {
+            continue;
+        }
+        let rows = match client {
+            "codex" => super::codex_live::collect(db, &db.connection, now)?,
+            "claude" => {
+                let mut rows = HashMap::<String, Parallel>::new();
+                for ((parent, id), turn) in
+                    db.conversations.children.get(client).into_iter().flatten()
+                {
+                    if active(turn, now) && sessions::usable(client, parent) {
+                        rows.entry(parent.clone()).or_default().add(
+                            turn.start_ms,
+                            turn.last_ms,
+                            super::LiveChild {
+                                id: id.clone(),
+                                name: None,
+                                speed: rate(turn),
+                                fast: turn.fast,
+                            },
+                        );
+                    }
+                }
+                rows
+            }
+            _ => super::antigravity_live::collect(db, &db.connection, client, now)?,
+        };
+        for (id, p) in &rows {
+            if q.thread_id.as_ref().is_some_and(|key| key != id) {
+                continue;
+            }
+            let group = groups.entry(client.into()).or_default();
+            if selected.is_none()
+                && !group.contains_key(id)
+                && (f.provider.is_some() || f.model.is_some() || !within_dates(config, f, p.last)?)
+            {
+                continue;
+            }
+            let last = group.entry(id.clone()).or_default();
+            *last = (*last).max(p.last);
+        }
+        rates.insert(client, rows);
+    }
+    Ok(rates)
 }

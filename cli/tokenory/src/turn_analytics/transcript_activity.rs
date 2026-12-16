@@ -1,4 +1,4 @@
-// [INPUT]: Confirmed main-turn events, their timestamps and already-deduplicated response usage.
+// [INPUT]: Confirmed main and child turn events, their timestamps and already-deduplicated response usage.
 // [OUTPUT]: The latest open or terminal turn per session, independent of historical timing validation.
 // [POS]: Shared by Claude, Devin, OpenCode-family and linked Pi/OpenClaw transcript parsers.
 use super::{ParseOutcome, Pending, TurnActivity};
@@ -165,7 +165,7 @@ impl Pending {
         }
     }
 
-    fn snapshot(&self, client: &str) -> TurnActivity {
+    pub(super) fn snapshot(&self, client: &str) -> TurnActivity {
         // MiMo builds use both seconds and milliseconds, just as in the ledger.
         let epoch_ms = |at: i64| {
             if client == "micode" && (1..=1_000_000_000_000).contains(&at) {
@@ -192,6 +192,11 @@ impl Pending {
             (total > 0).then_some((total, epoch_ms(at)))
         });
         TurnActivity {
+            fast: self
+                .latest_response
+                .as_ref()
+                .and_then(|id| self.response_speeds.get(id))
+                .is_some_and(|s| s.is_some_and(|v| v.speed == tokens_core::speed::Speed::Fast)),
             start_ms: epoch_ms(self.start),
             last_ms: epoch_ms(self.start.max(self.activity.last_ms)),
             turn_id: self.id.clone(),

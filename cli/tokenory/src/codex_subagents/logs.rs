@@ -1,5 +1,5 @@
 // [INPUT]: Metadata, user input and attributed resumptions from plain and compressed Codex rollouts.
-// [OUTPUT]: Owned threads, spawn evidence, user turns and separately flagged live continuations.
+// [OUTPUT]: Owned threads, spawn evidence, user turns and separately flagged live continuations and child progress.
 // [POS]: Log decoding boundary. User messages are read only to recognize legacy input and are never retained.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use anyhow::Result;
@@ -21,6 +21,15 @@ pub(crate) struct ThreadActivity {
     pub(crate) provider: Option<String>,
     pub(crate) kind: ThreadKind,
     pub(crate) main_turns: Vec<MainTurn>,
+    pub(crate) child_turn: Option<ChildTurn>,
+}
+
+#[derive(Clone)]
+pub(crate) struct ChildTurn {
+    pub(crate) id: String,
+    pub(crate) started_ms: i64,
+    pub(crate) last_ms: i64,
+    pub(crate) stopped: bool,
 }
 
 #[derive(Clone)]
@@ -177,6 +186,7 @@ fn own_metadata(row: &Value, alias: &str) -> Option<ThreadActivity> {
         provider: nonempty(&meta["model_provider"]).map(str::to_owned),
         kind,
         main_turns: Vec::new(),
+        child_turn: None,
     })
 }
 
@@ -277,6 +287,16 @@ fn parse(path: &Path, mut reader: impl BufRead) -> Result<Option<ThreadActivity>
             // For renamed logs only the first record can establish ownership.
             return Ok(None);
         }
+        // Forks replay their parent transcript, often including large tool outputs.
+        // Before an owned child start only boundary rows can affect child activity.
+        if owner.as_ref().is_some_and(|thread| {
+            matches!(thread.kind, ThreadKind::Spawned { .. })
+                && thread.child_turn.as_ref().is_none_or(|t| t.stopped)
+        }) && !metadata_row
+            && !line.contains(r#""task_started""#)
+        {
+            continue;
+        }
         if !metadata_row {
             let turn_row = [
                 r#""turn_context""#,
@@ -329,18 +349,44 @@ fn parse(path: &Path, mut reader: impl BufRead) -> Result<Option<ThreadActivity>
             let Some(activity) = own_metadata(&row, alias) else {
                 return Ok(None);
             };
-            if matches!(activity.kind, ThreadKind::Spawned { .. }) {
-                // Child usage is already reconciled by the usage parser.
-                return Ok(Some(activity));
-            }
             copied_history = nonempty(&payload["forked_from_id"]).is_some();
             owner = Some(activity);
             continue;
         }
-        let Some(current_owner) = &owner else {
+        let Some(current_owner) = &mut owner else {
             continue;
         };
         let explicit_turn = nonempty(&payload["turn_id"]);
+        // Child turns need no user input. Keep only the newest owned boundary,
+        // never letting forked parent events or child work enter main_turns.
+        if matches!(current_owner.kind, ThreadKind::Spawned { .. }) {
+            if kind == "event_msg" && event == "task_started" {
+                if let (Some(id), Some(ms)) = (explicit_turn, timestamp(&row["timestamp"])) {
+                    if main_turn_belongs_to_owner(current_owner, id, ms, copied_history)
+                        && current_owner
+                            .child_turn
+                            .as_ref()
+                            .is_none_or(|t| t.id != id && ms >= t.started_ms)
+                    {
+                        current_owner.child_turn = Some(ChildTurn {
+                            id: id.to_owned(),
+                            started_ms: ms,
+                            last_ms: ms,
+                            stopped: false,
+                        });
+                    }
+                }
+            } else if let Some(turn) = current_owner.child_turn.as_mut() {
+                if !turn.stopped && explicit_turn.is_none_or(|id| id == turn.id) {
+                    if let Some(ms) = timestamp(&row["timestamp"]) {
+                        turn.last_ms = turn.last_ms.max(ms);
+                    }
+                    turn.stopped = kind == "event_msg"
+                        && matches!(event, "task_complete" | "turn_aborted" | "task_aborted");
+                }
+            }
+            continue;
+        }
         if let Some(turn) = explicit_turn
             .or(active.as_deref())
             .and_then(|id| turns.get_mut(id))

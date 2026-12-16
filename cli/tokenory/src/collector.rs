@@ -1,5 +1,5 @@
 // [INPUT]: 读取各客户端日志和当前价格快照。
-// [OUTPUT]: 全量或按变更来源采集，生成规范化用量、主回合活动、完成回合、代理归因与诊断。
+// [OUTPUT]: 全量或按变更来源采集，生成规范化用量、主回合和子代理活动、完成回合、代理归因与诊断。
 // [POS]: 采集与账本边界；同轮解析关联来源，按已确认的事件消除 Devin 重复项，并在写入成功后缓存输入。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -564,6 +564,9 @@ async fn collect(
                 Ok(outcome) => {
                     for (session, observation) in outcome.activity {
                         activity.observe(&session, observation);
+                    }
+                    for ((parent, child), observation) in outcome.children {
+                        activity.observe_child(&parent, &child, observation);
                     }
                     if client == tokens_core::ClientId::OpenCode {
                         open_code_sqlite_ids.extend(outcome.covered_ids);

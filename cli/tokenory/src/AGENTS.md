@@ -1,7 +1,7 @@
 # cli/tokenory/src/
 > L2 | Parent: ../../../AGENTS.md
 
-conversations.rs / conversations/live.rs / conversations/sessions.rs / conversations/tests.rs: conversationReport 按日期及工具筛选本机对话，再按工具与会话 ID 汇总跨日有效账本，过滤已知子代理和非会话汇总。菜单栏和对话页共用 14 种工具的主回合活动。activeOnly 按本轮开始时间升序，同一时刻按工具和会话 ID 排列，对话页仍按最近活动排序。状态只在 worker 内存中维护，账本写入成功后更新，连续 10 分钟无活动时隐藏。保留近期终止状态，防止旧副本使已中止的任务再次出现。用量及费用按会话累计，实时速度只取本轮已回报的生成量和对应时间。Codex 主对话按唯一别名与回合 ID 展开，已确认的自动续跑在执行时按自己的回合 ID 展开请求。其他工具分别分页读取用量记录和已完成的回合样本，不按相邻时间分摊费用。
+conversations.rs / conversations/live.rs / conversations/codex_live.rs / conversations/antigravity_live.rs / conversations/sessions.rs / conversations/tests.rs: conversationReport 按日期及工具筛选本机对话，再按工具与会话 ID 汇总跨日有效账本，过滤已知子代理和非会话汇总。菜单栏、速度 HUD 和对话页共用 14 种工具的主回合活动。activeOnly 配合 speedOnly 时跳过标题、历史回合及费用汇总，按根会话返回当前速度、已确认的 Fast 标记和活跃子代理列表。子代理尚无用量回报时保留空值和到期时间，避免重复加总。activeOnly 按本轮开始时间升序，同一时刻按工具和会话 ID 排列，对话页仍按最近活动排序。状态只在 worker 内存中维护，账本写入成功后更新，连续 10 分钟无活动时隐藏。保留近期终止状态，防止旧副本使已中止的任务再次出现。用量及费用按会话累计，实时总吞吐量按各代理本轮已回报的生成量和对应时间分别测速，再按根对话求和。Codex 和 Antigravity 沿已确认的父链查询，Claude Code 按会话和代理 ID 去重，缺少代理 ID 的行与账本共用文件名解析规则。Codex 主对话按唯一别名与回合 ID 展开，已确认的自动续跑在执行时按自己的回合 ID 展开请求。其他工具分别分页读取用量记录和已完成的回合样本，不按相邻时间分摊费用。
 clients.rs: 声明客户端来源和扫描路径，包括 Copilot SDK 日志与独立的 TRAE CLI。
 codex_watch.rs: 按采集器默认目录和额外路径监听 14 种工具的会话日志与数据库，含 Codex headless 和压缩归档。已跟踪的 Codex JSONL 保留到文件移除、路径退出采集范围或 worker 退出，其他来源闲置 10 分钟后停止轮询。忽略只反映 SQLite 读锁的 `-shm` 通知，规整 `-wal` 等数据变更并轮询活跃文件/WAL 元数据以覆盖 FSEvents 合并通知。
 collector.rs: 只读采集源日志并更新账本及独立回合分析。按变更工具刷新，Codex、Claude 和 Antigravity 可定向读取日志或数据库。Codex 驱动的 OpenClaw 和已覆盖的 Devin Desktop 记录按对应关联来源核对。Antigravity App 以 responseId 跨 RPC / SQLite 会话迁移并保留原价，增量扫描合并同名数据库副本。生成表读取不完整或 Copilot SDK 轮转日志缺失时保留已采历史。只有来自请求的时间参与小时分布。分析失败只影响诊断。Devin CLI 和 Pi 在确认是同一请求后替换旧键，沿用原价格快照。仅撤销被本轮有效 CLI 用量覆盖的本机 Devin Desktop 事件。跨会话迁移旧 Antigravity 记录时按工具限定历史键范围。
@@ -12,7 +12,7 @@ agent_work_time.rs: 以本机已完成回合计算 Agent 工时。按半开时�
 codex_turns.rs: 从文本日志和压缩归档校验已完成的主回合，并识别 OpenClaw 驱动的本机 Codex 回合状态，缓存未变化日志，保存无正文的统计并按日期和模型查询。按回合开头的同线程、同模型设置保存所选推理速度。
 codex_subagents.rs / codex_subagents/logs.rs: 从文本日志和压缩归档识别明确派生的 Codex 子代理和用户发起的主代理回合，与 OpenClaw 的 Codex 引擎共用用户输入识别和续跑归属，应用更新、守护进程恢复、中断续跑、目标推进和跨对话消息需有明确触发及本对话的先前用户输入。只将用户发起的回合计入主回合数。持久化线程、父关系及回合开始证据。用有效账本汇总可归属的 Tokens、已有费用估算和未计价 Tokens，独立计算启动数。
 claude_subagents.rs: 按有效账本中的 Claude 子代理身份汇总对话、模型及计价，按首笔可见请求归档计数，并从可用的父会话日志读取本机和共享日期总览使用的标题。
-antigravity_subagents.rs: 将 App 与 CLI 的启动证据与账本修订一同保存，按有效账本生成本机日期和多 Mac 共享日期的子代理对话明细。
+antigravity_subagents.rs: 识别 invoke_subagent 和 Swarm 的成员加入记录，将 App 与 CLI 的启动证据与账本修订一同保存，按有效账本生成本机日期和多 Mac 共享日期的子代理对话明细。
 config.rs: 读取系统时区用于新记录归档并保存采集配置；读取扫描器实际默认路径，拒绝新添重复目录并保留历史配置。
 db.rs: 维护 SQLite schema、记录和备份；恢复后修订号大于恢复前账本与备份的修订号。迁移/恢复包含独立回合表，自动备份保留 3 份，预览保留 24 小时内最近 3 份。
 device_snapshot.rs: 从单一 SQLite 读事务导出有效历史，包含按工具、来源、供应商、模型汇总的用量和可筛选的 Codex、Antigravity 和 Claude 子代理计数。新快照标记请求数的完整性。支持读取旧版设备快照，原始对话与日志路径留在本机。云端与本机展开明细共用日期规则，精确事件按北京时间归日，按日导入和近似时间保留原日期。
@@ -20,7 +20,7 @@ device_snapshot.rs: 从单一 SQLite 读事务导出有效历史，包含按工�
 import.rs: 识别历史文件格式，预览、提交和撤销历史导入。
 ipc.rs: 更新设置时保留仍在采集范围内的文件跟踪。`recordPricing` 接收一条明细并复用最近解析的快照，`priceSnapshot` 返回完整目录。每次开始扫描时读取系统时区。增量采集改变账本或主对话活动时，发送 `conversationChanged` 通知。增量采集中收到手动扫描请求时返回排队状态，在增量批次后启动一次全量扫描。向原生应用提供 worker JSON 协议、默认采集路径、有效账本的已用模型、对话目录、按会话查标题、总览子代理卡及 codexTurns / turnAnalytics / agentWorkTime 查询。列表用的 turnAnalytics 可附按工具和会话分组的本地标题，供速度页搜索。时间戳窗口查询省略标题。`dailySourceUsage` 接受空对象，一次返回全部日期的有效用量，每行仅有 date、client、source、tokens。 `deviceUsageSnapshot` 接受 `stream: true`，按同一请求 ID 返回有序 UTF-8 分块及完成帧。旧单帧请求超过 64 MiB 时返回可恢复错误。
 lib.rs: 导出账本引擎模块。
-main.rs: 提供 CLI 命令和单写者锁；compact 回收空闲页。
+main.rs: 提供 CLI 命令和单写者锁。worker 和 restore 遇到写入锁争用时返回 75，compact 回收空闲页。
 remote_pricing.rs: 独立拉取并校验兼容表和分档表，拒绝空表、跨渠道版本及无效起算点。两份表分别保留最近一次有效修订。
 price_coverage.rs: 扩展模型和别名的归档费率，含 Muse 原厂归属与分档规则。首次扫描由 IPC 先合并官方表和缓存，再补齐待计价记录。用 OpenClaw 原生事件键核验请求时间，保留文件时间回退与按日聚合的边界。
 cache_savings.rs: 按记录的归档价目分批计算历史缓存净节省金额，保存进度。历史结果全部就绪时递增一次账本修订，日期筛选读取同一版汇总。 重新扫描仅修正会话或子代理归属时保留原缓存节省金额。升级前保存的导入和重估预览按原价格快照补齐净额。

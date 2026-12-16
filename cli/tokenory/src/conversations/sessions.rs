@@ -151,6 +151,8 @@ pub(super) fn summary(
         duration_ms,
         speed,
         average_speed: speed,
+        fast: false,
+        children: Vec::new(),
         usage,
     })
 }

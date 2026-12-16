@@ -373,7 +373,8 @@ fn build_parent_subagent_type_lookup(parent_path: &Path) -> Option<HashMap<Strin
     Some(subagent_types)
 }
 
-fn sidechain_agent_id_from_stem(stem: &str) -> Option<String> {
+/// Shared fallback for ledger attribution and per-agent live turn tracking.
+pub fn sidechain_agent_id_from_stem(stem: &str) -> Option<String> {
     let agent_stem = stem.strip_prefix("agent-")?;
     if !agent_stem.contains('-') {
         return Some(agent_stem.to_string());

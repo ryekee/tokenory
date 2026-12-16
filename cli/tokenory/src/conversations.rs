@@ -1,5 +1,5 @@
-// [INPUT]: Local main-turn and recovery events, effective priced records and completed turns.
-// [OUTPUT]: Start-ordered menu and recency-ordered dashboard lists, lifetime totals, records and measured turns.
+// [INPUT]: Local main-turn, parallel child and recovery events, effective priced records and completed turns.
+// [OUTPUT]: Lightweight active speed snapshots, start-ordered menu and recency-ordered dashboard lists, lifetime totals, records and measured turns.
 // [POS]: Read-only ledger projection. Live status stays in the worker and is never synced or restored.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -15,7 +15,10 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
+mod antigravity_live;
+mod codex_live;
 mod live;
+use live::Parallel;
 mod sessions;
 pub(crate) use live::ActivityBatch;
 
@@ -38,6 +41,8 @@ struct Continuation {
 
 #[derive(Default)]
 pub(crate) struct Activity {
+    children: HashMap<&'static str, HashMap<(String, String), TurnActivity>>,
+    codex_children: codex_live::Children,
     threads: HashMap<String, HashMap<String, Marker>>,
     other: HashMap<&'static str, HashMap<String, TurnActivity>>,
     pub(crate) version: u64,
@@ -47,6 +52,9 @@ impl Activity {
     // Apply evidence only after a successful ledger commit. Replayed/shorter copies
     // cannot reopen a terminal turn. A new user turn supersedes an unfinished one.
     pub(crate) fn record(&mut self, batch: &[ThreadActivity]) {
+        if self.codex_children.record(batch) {
+            self.version += 1;
+        }
         for thread in batch {
             if thread.main_turns.is_empty() {
                 continue;
@@ -96,6 +104,7 @@ pub(crate) struct Query {
     filter: Filter,
     search: String,
     active_only: bool,
+    speed_only: bool,
     thread_id: Option<String>,
     thread_client: Option<String>,
     timings_only: bool,
@@ -124,6 +133,8 @@ struct Usage {
     partial: bool,
     #[serde(skip)]
     generated: i64,
+    #[serde(skip)]
+    fast: bool,
     #[serde(skip)]
     last: i64,
 }
@@ -160,9 +171,19 @@ struct Turn {
     usage: Usage,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
+struct LiveChild {
+    id: String,
+    name: Option<String>,
+    speed: Option<f64>,
+    fast: bool,
+}
+
+#[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct Summary {
+    fast: bool,
+    children: Vec<LiveChild>,
     client: String,
     id: String,
     title: Option<String>,
@@ -190,13 +211,16 @@ const OWNED: &str = " FROM usage_records r INDEXED BY usage_codex_session
         AND NOT EXISTS (SELECT 1 FROM codex_activity_aliases b
                         WHERE b.ledger_id=a.ledger_id AND b.thread_id!=a.thread_id))";
 
+const FAST_SQL: &str = "coalesce(max(json_extract(r.body,'$.metadata.inferenceSpeed.speed')='fast'
+    AND json_extract(r.body,'$.metadata.inferenceSpeed.source') IN ('reported','selected')),0)";
+
 fn usage(c: &Connection, id: &str) -> Result<BTreeMap<String, Usage>> {
     let mut stmt = c.prepare_cached(&format!(
         "SELECT coalesce(json_extract(r.body,'$.metadata.codexTurnId'),'') AS turn,
         sum(tokens),count(*),CASE WHEN count(requests)=count(*) THEN sum(requests) END,
         sum(estimated_cost),count(estimated_cost)!=count(*),sum(output+reasoning),
         CASE WHEN count(json_extract(r.body,'$.metadata.codexReportedMs'))=count(*)
-             THEN max(json_extract(r.body,'$.metadata.codexReportedMs')) ELSE 0 END
+             THEN max(json_extract(r.body,'$.metadata.codexReportedMs')) ELSE 0 END, {FAST_SQL}
         {OWNED} GROUP BY turn"
     ))?;
     let rows = stmt.query_map([id], |r| {
@@ -210,6 +234,7 @@ fn usage(c: &Connection, id: &str) -> Result<BTreeMap<String, Usage>> {
                 partial: r.get(5)?,
                 generated: r.get(6)?,
                 last: r.get(7)?,
+                fast: r.get(8)?,
             },
         ))
     })?;
@@ -280,6 +305,7 @@ fn read_session(
     let mut turns = Vec::new();
     let (mut duration, mut output) = (0_i64, 0_i64);
     let mut current = None;
+    let mut fast = false;
     let mut expires = None;
     for row in resumed.into_iter().chain(rows) {
         let (key, start, model, completed, generated) = row?;
@@ -314,6 +340,7 @@ fn read_session(
         });
         if status == "active" {
             current = speed;
+            fast = u.fast;
         }
         turns.push(Turn {
             id: key,
@@ -343,6 +370,8 @@ fn read_session(
     }
     let average = (duration > 0).then(|| output as f64 * 1000. / duration as f64);
     let summary = Summary {
+        fast,
+        children: Vec::new(),
         client: "codex".into(),
         id: id.to_owned(),
         title,
@@ -450,6 +479,10 @@ pub(crate) fn report(
     now: i64,
 ) -> Result<Report> {
     q.filter.validate()?;
+    ensure!(
+        !q.speed_only || (q.active_only && q.thread_id.is_none() && q.search.is_empty()),
+        "speedOnly requires the live session list"
+    );
     let selected = q
         .thread_id
         .as_ref()
@@ -483,15 +516,20 @@ pub(crate) fn report(
     let other_live = db
         .conversations
         .include_live(c, config, &q, selected, now, &mut grouped)?;
+    let parallel = live::parallel(db, config, &q, selected, now, &mut grouped)?;
     let needle = q.search.trim().to_lowercase();
     let mut ordered = Vec::new();
     for (client, matches) in grouped {
-        let mut titles = crate::turn_analytics::selected_titles(
-            &client,
-            matches.keys().map(String::as_str).collect(),
-            config,
-            claude_titles,
-        );
+        let mut titles = if q.speed_only {
+            HashMap::new()
+        } else {
+            crate::turn_analytics::selected_titles(
+                &client,
+                matches.keys().map(String::as_str).collect(),
+                config,
+                claude_titles,
+            )
+        };
         for (id, last) in matches {
             let title = titles.remove(&id);
             if !needle.is_empty()
@@ -510,6 +548,7 @@ pub(crate) fn report(
                     .and_then(|sessions| sessions.get(id.as_str()))
                     .map(|turn| turn.start_ms)
             };
+            let start = start.or_else(|| parallel.get(client.as_str())?.get(&id).map(|p| p.start));
             // Menu updates must not move a row under the pointer. Break ties by
             // tool and session ID before considering any changing sample fields.
             let order = if q.active_only {
@@ -528,13 +567,25 @@ pub(crate) fn report(
         .skip(if paged { q.offset as usize } else { 0 })
         .take(if paged { PAGE } else { usize::MAX })
     {
+        let children = parallel.get(client.as_str()).and_then(|rows| rows.get(&id));
         if client != "codex" {
             let marker = other_live
                 .get(client.as_str())
                 .and_then(|sessions| sessions.get(id.as_str()));
-            let mut summary = sessions::summary(c, client, id, title)?;
+            let mut summary = if q.speed_only {
+                Summary {
+                    client,
+                    id,
+                    ..Default::default()
+                }
+            } else {
+                sessions::summary(c, client, id, title)?
+            };
             if let Some(marker) = marker {
                 summary.apply_live(marker);
+            }
+            if let Some(p) = children {
+                p.apply(&mut summary);
             }
             if selected.is_some() {
                 if q.timings_only {
@@ -546,14 +597,21 @@ pub(crate) fn report(
             result.sessions.push(summary);
             continue;
         }
-        let (summary, turns) =
-            read_session(db, &id, title, last, active.get(id.as_str()).copied())?;
+        let marker = active.get(id.as_str()).copied();
+        let (mut summary, turns) = if q.speed_only {
+            (codex_live::speed_summary(c, id, marker)?, Vec::new())
+        } else {
+            read_session(db, &id, title, last, marker)?
+        };
+        if let Some(p) = children {
+            p.apply(&mut summary);
+        }
         if q.active_only && summary.expires_ms.is_none() {
             continue;
         }
         if selected.is_some() {
             if let Some(turn) = &q.turn_id {
-                result.details = requests(c, &id, turn, q.offset)?;
+                result.details = requests(c, &summary.id, turn, q.offset)?;
             }
             result.turns = turns;
         }

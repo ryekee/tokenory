@@ -1,5 +1,5 @@
 // [INPUT]: Native transcripts, agent databases, and the client catalog.
-// [OUTPUT]: Completed turns, per-session activity snapshots, local titles, timing and source capabilities.
+// [OUTPUT]: Completed turns, main and child activity snapshots, local titles, timing and source capabilities.
 // [POS]: Additional-client parsing boundary; never retain message or tool content.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 mod antigravity;
@@ -60,6 +60,7 @@ struct Pending {
 /// open turn cannot resurface after a new one has finished.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TurnActivity {
+    pub fast: bool,
     pub turn_id: String,
     pub start_ms: i64,
     pub last_ms: i64,
@@ -81,6 +82,7 @@ pub struct ParseOutcome {
     pub invalidated_ids: Vec<String>,
     pub covered_ids: HashSet<String>,
     pub(crate) activity: HashMap<String, TurnActivity>,
+    pub(crate) children: HashMap<(String, String), TurnActivity>,
 }
 impl ParseOutcome {
     pub(crate) fn observe(&mut self, session: &str, activity: TurnActivity) {
@@ -96,6 +98,21 @@ impl ParseOutcome {
             return;
         }
         self.activity.insert(session.to_owned(), activity);
+    }
+
+    pub(crate) fn observe_child(&mut self, parent: &str, child: &str, activity: TurnActivity) {
+        let key = (parent.to_owned(), child.to_owned());
+        if !child.trim().is_empty()
+            && !activity.turn_id.trim().is_empty()
+            && activity.start_ms > 0
+            && activity.last_ms >= activity.start_ms
+            && self
+                .children
+                .get(&key)
+                .is_none_or(|old| old.order() <= activity.order())
+        {
+            self.children.insert(key, activity);
+        }
     }
 
     fn record(&mut self, pending: Pending, client: &str) {
@@ -213,21 +230,39 @@ pub fn parse_claude(reader: impl BufRead) -> Result<Vec<CodexTurn>> {
     Ok(parse_claude_outcome(reader)?.turns)
 }
 pub fn parse_claude_outcome(reader: impl BufRead) -> Result<ParseOutcome> {
-    let mut current = None::<Pending>;
+    parse_claude_input(reader, None)
+}
+
+fn parse_claude_input(reader: impl BufRead, file_agent: Option<&str>) -> Result<ParseOutcome> {
+    let mut main = None::<Pending>;
+    let mut children = HashMap::<(String, String), Option<Pending>>::new();
     let mut result = ParseOutcome::default();
     let mut damaged = false;
     for line in reader.lines() {
         let line = line?;
         let Ok(d) = serde_json::from_str::<Value>(&line) else {
             damaged |= !line.trim().is_empty();
-            if let Some(t) = &mut current {
+            for t in main.iter_mut().chain(children.values_mut().flatten()) {
                 t.invalid = true;
             }
             continue;
         };
-        if d["isSidechain"] == true || d.get("agentId").is_some_and(|v| !v.is_null()) {
-            continue;
-        }
+        let side = file_agent.is_some() || d["isSidechain"] == true || !d["agentId"].is_null();
+        let current = if side {
+            let Some(id) = d["agentId"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .or(file_agent)
+            else {
+                continue;
+            };
+            let Some(parent) = d["sessionId"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            children.entry((parent.into(), id.into())).or_default()
+        } else {
+            &mut main
+        };
         let m = &d["message"];
         let kind = d["type"].as_str().unwrap_or("");
         let content = &m["content"];
@@ -239,15 +274,17 @@ pub fn parse_claude_outcome(reader: impl BufRead) -> Result<ParseOutcome> {
                         && !a.iter().any(|b| b["type"] == "tool_result")
                 }));
         if human {
-            if let Some(t) = current.take() {
+            if let Some(t) = current.take().filter(|_| !side) {
                 result.record_transcript(t, "claude");
             }
             if let (Some(start), Some(id), Some(session)) = (
                 ms(&d["timestamp"]),
-                d["uuid"].as_str(),
+                d["uuid"]
+                    .as_str()
+                    .or_else(|| if side { d["timestamp"].as_str() } else { None }),
                 d["sessionId"].as_str(),
             ) {
-                current = Some(Pending {
+                *current = Some(Pending {
                     session: session.into(),
                     id: id.into(),
                     project: project(d["cwd"].as_str().unwrap_or("")),
@@ -258,7 +295,7 @@ pub fn parse_claude_outcome(reader: impl BufRead) -> Result<ParseOutcome> {
             }
             continue;
         }
-        let Some(t) = &mut current else { continue };
+        let Some(t) = current else { continue };
         let at = ms(&d["timestamp"]);
         if d["sessionId"].as_str() == Some(t.session.as_str()) {
             match kind {
@@ -369,7 +406,12 @@ pub fn parse_claude_outcome(reader: impl BufRead) -> Result<ParseOutcome> {
             t.end = at;
         }
     }
-    if let Some(t) = current {
+    for ((parent, id), pending) in children {
+        if let Some(t) = pending {
+            result.observe_child(&parent, &id, t.snapshot("claude"));
+        }
+    }
+    if let Some(t) = main {
         result.record_transcript(t, "claude");
     }
     // A partial/corrupt log is not authoritative evidence for deleting history.
@@ -1225,7 +1267,14 @@ impl Cache {
         }
         let turns = match client {
             "antigravity" | "antigravity-cli" => antigravity::parse(path, client)?,
-            "claude" => parse_claude_outcome(std::io::BufReader::new(std::fs::File::open(path)?))?,
+            "claude" => parse_claude_input(
+                std::io::BufReader::new(std::fs::File::open(path)?),
+                path.file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(tokens_core::sessions::claudecode::sidechain_agent_id_from_stem)
+                    .as_deref()
+                    .filter(|s| !s.is_empty()),
+            )?,
             "devin-cli" => parse_devin_outcome(path)?,
             "kilo" | "micode" | "opencode" => parse_opencode_outcome(path, client)?,
             "pi" => parse_linked_transcript(

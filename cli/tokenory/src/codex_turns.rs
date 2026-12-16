@@ -224,6 +224,7 @@ pub(crate) fn parse_client(
                     activity.entry(id.clone()).or_insert_with(|| {
                         (
                             TurnActivity {
+                                fast: false,
                                 turn_id: id.clone(),
                                 start_ms: start,
                                 last_ms: start,

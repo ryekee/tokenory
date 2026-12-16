@@ -1,6 +1,6 @@
 // [INPUT]: Antigravity App / CLI SQLite steps, generations and optional executor boundaries.
-// [OUTPUT]: Main conversation activity across automatic continuations and measured user turns.
-// [POS]: Antigravity turn-analytics boundary; excludes child subagent trajectories and unverified spans.
+// [OUTPUT]: Main activity, isolated live child samples including system-started Swarm members and measured user turns.
+// [POS]: Antigravity turn-analytics boundary; child trajectories never enter measured history.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use super::{live_inputs::Progress, ParseOutcome};
 use crate::codex_turns::CodexTurn;
@@ -205,15 +205,13 @@ pub(super) fn parse(path: &Path, client: &str) -> Result<ParseOutcome> {
     }
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.execute_batch("BEGIN;")?;
-    if !table_exists(&conn, "steps")?
-        || !table_exists(&conn, "gen_metadata")?
-        || is_subagent_conversation(&conn)?
-    {
+    if !table_exists(&conn, "steps")? || !table_exists(&conn, "gen_metadata")? {
         return Ok(ParseOutcome::default());
     }
 
+    let child = is_subagent_conversation(&conn)?;
     let db_gens = read_antigravity_db_generations(&conn, path)?;
-    let has_generations = !db_gens.generations.is_empty();
+    let measure_history = !child && !db_gens.generations.is_empty();
 
     let mut by_response_id: HashMap<&str, &AntigravityGeneration> = HashMap::new();
     let mut by_gen_idx: HashMap<i64, &AntigravityGeneration> = HashMap::new();
@@ -249,7 +247,7 @@ pub(super) fn parse(path: &Path, client: &str) -> Result<ParseOutcome> {
         let step_turn_uuid = proto_string_field(meta, 12).filter(|s| !s.trim().is_empty());
 
         if step_type == STEP_USER_INPUT && source == Some(SOURCE_USER_EXPLICIT) {
-            if let Some(prev) = active.take().filter(|_| has_generations) {
+            if let Some(prev) = active.take().filter(|_| measure_history) {
                 record_turn(&mut result, prev, client);
             }
             progress = None;
@@ -280,24 +278,27 @@ pub(super) fn parse(path: &Path, client: &str) -> Result<ParseOutcome> {
             continue;
         }
 
-        let Some(user_turn) = active.as_mut() else {
-            continue;
-        };
         let gen_idx = proto_message_field(meta, 20)
             .and_then(|m| proto_varint_field(m, 3))
             .and_then(|v| i64::try_from(v).ok());
-        // Antigravity can resume a user task via a system message, with either
-        // a fresh UUID or the previous UUID. Require an explicit generation
-        // reference. Ordinary notifications and standalone background threads
-        // must not launch a live conversation or create historical user turns.
+        // Swarm members start on system messages without a user prompt or
+        // parent_references. Their first generation index (zero) can be absent.
+        // Keep these candidates separate until an indexed spawn confirms ownership.
+        // Main-thread resumptions still require a generation reference.
         if step_type == STEP_SYSTEM_MESSAGE {
-            let (Some(live), Some(id), Some(at)) = (progress.as_mut(), step_turn_uuid, created_ms)
-            else {
+            let (Some(id), Some(at)) = (step_turn_uuid, created_ms) else {
                 continue;
             };
-            if source != Some(SOURCE_SYSTEM) || gen_idx.is_none() || at < live.event.start_ms {
+            if source != Some(SOURCE_SYSTEM) || (active.is_some() && gen_idx.is_none()) {
                 continue;
             }
+            if progress.is_none() && active.is_none() && (running(status) || status == STATUS_DONE)
+            {
+                progress = Progress::start(&db_gens.session_id, id, Some(at));
+            }
+            let Some(live) = progress.as_mut().filter(|p| at >= p.event.start_ms) else {
+                continue;
+            };
             if !running(status) && status != STATUS_DONE {
                 if live.event.turn_id == id {
                     live.touch(Some(at));
@@ -313,12 +314,13 @@ pub(super) fn parse(path: &Path, client: &str) -> Result<ParseOutcome> {
         // Live activity follows the executor. Measured turns remain scoped to
         // the user's original UUID, even when the executor keeps working.
         let mut step_progress = progress.as_mut().filter(|p| {
-            (!user_turn.has_turn_uuid && p.event.turn_id == user_turn.turn_id)
-                || step_turn_uuid.is_none_or(|id| id == p.event.turn_id)
+            active.as_ref().is_some_and(|user_turn| {
+                !user_turn.has_turn_uuid && p.event.turn_id == user_turn.turn_id
+            }) || step_turn_uuid.is_none_or(|id| id == p.event.turn_id)
         });
-        let turn = (!user_turn.has_turn_uuid
-            || step_turn_uuid.is_none_or(|id| id == user_turn.turn_id))
-        .then_some(user_turn);
+        let turn = active.as_mut().filter(|user_turn| {
+            !user_turn.has_turn_uuid || step_turn_uuid.is_none_or(|id| id == user_turn.turn_id)
+        });
         if turn.is_none() && step_progress.is_none() {
             continue;
         }
@@ -431,9 +433,15 @@ pub(super) fn parse(path: &Path, client: &str) -> Result<ParseOutcome> {
         if live.event.active && status == STATUS_DONE && executor_finished_at(&conn, idx)? {
             live.event.active = false;
         }
-        live.publish(&mut result);
+        if child || active.is_none() {
+            // parent_references contains trajectory IDs, not a reliable parent
+            // conversation ID. Resolve the transcript edge in the committed ledger.
+            result.observe_child("", &db_gens.session_id, live.event);
+        } else {
+            live.publish(&mut result);
+        }
     }
-    if let Some(last) = active.filter(|_| has_generations) {
+    if let Some(last) = active.filter(|_| measure_history) {
         record_turn(&mut result, last, client);
     }
     Ok(result)
@@ -529,6 +537,49 @@ mod tests {
     }
 
     #[test]
+    fn swarm_system_wakeup_yields_only_child_rates_until_executor_stops() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("worker.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type,status,metadata,step_payload);
+            CREATE TABLE executor_metadata(idx INTEGER PRIMARY KEY,data BLOB);
+            CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB);
+            CREATE TABLE parent_references(idx INTEGER PRIMARY KEY);",
+        )?;
+        let wake = [field(1, &[8, 1]), vec![24, 5], field(12, b"w")].concat();
+        db.execute("INSERT INTO steps VALUES(0,101,3,?1,NULL)", [wake])?;
+        let planner = [
+            field(1, &[8, 2]),
+            field(8, &[8, 3]),
+            field(9, &field(11, b"r")),
+            field(12, b"w"),
+        ]
+        .concat();
+        db.execute(
+            "INSERT INTO steps VALUES(1,15,3,?1,?2)",
+            [planner, field(20, &field(7, b"tool"))],
+        )?;
+        let usage = [vec![24, 16, 72, 10, 80, 6], field(11, b"r")].concat();
+        let generation = field(1, &[field(4, &usage), field(19, b"model")].concat());
+        db.execute("INSERT INTO gen_metadata VALUES(0,?1)", [generation])?;
+        for client in ["antigravity", "antigravity-cli"] {
+            let result = parse(&path, client)?;
+            assert!(
+                result.activity.is_empty()
+                    && result.turns.is_empty()
+                    && result.invalidated_ids.is_empty()
+            );
+            let child = &result.children[&(String::new(), "worker".into())];
+            assert!(child.active);
+            assert_eq!(child.sample, Some((16, 3000)));
+        }
+        db.execute("INSERT INTO executor_metadata VALUES(0,?1)", [[24u8, 1]])?;
+        assert!(!parse(&path, "antigravity")?.children[&(String::new(), "worker".into())].active);
+        Ok(())
+    }
+
+    #[test]
     fn app_and_cli_share_user_tool_and_terminal_states_without_children() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("main.db");
@@ -569,6 +620,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read().sample, Some((16, 3000)));
+        db.execute("INSERT INTO parent_references VALUES (1)", [])
+            .unwrap();
+        for client in ["antigravity", "antigravity-cli"] {
+            let result = parse(&path, client).unwrap();
+            assert!(result.activity.is_empty());
+            assert!(result.turns.is_empty() && result.invalidated_ids.is_empty());
+            let live = &result.children[&(String::new(), "main".into())];
+            assert!(live.active);
+            assert_eq!(live.sample, Some((16, 3000)));
+        }
+        db.execute("DELETE FROM parent_references", []).unwrap();
         db.execute(
             "INSERT INTO steps VALUES (3,132,3,?1,NULL)",
             [field(8, &[8, 4])],
@@ -591,7 +653,10 @@ mod tests {
         assert!(!read().active);
         db.execute("INSERT INTO parent_references VALUES (1)", [])
             .unwrap();
-        assert!(parse(&path, "antigravity").unwrap().activity.is_empty());
-        assert!(parse(&path, "antigravity-cli").unwrap().activity.is_empty());
+        for client in ["antigravity", "antigravity-cli"] {
+            let result = parse(&path, client).unwrap();
+            assert!(result.activity.is_empty());
+            assert!(!result.children[&(String::new(), "main".into())].active);
+        }
     }
 }

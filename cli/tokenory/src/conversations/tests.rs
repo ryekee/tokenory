@@ -1,5 +1,5 @@
 // [INPUT]: Isolated worker scans, local ledger rows and main-session progress observations.
-// [OUTPUT]: Stable menu ordering, cross-tool and resumed activity, totals, filtering, child exclusion, expiry and timing regressions.
+// [OUTPUT]: Stable menu ordering, cross-tool and resumed activity, totals, filtering, HUD speed-only parity, Fast provenance, child attribution, expiry and timing regressions.
 use super::{report, ActivityBatch, Query, TurnActivity};
 use crate::{
     collector::{collect_live_changes, collect_once, persist, DiagnosticCache},
@@ -632,6 +632,20 @@ async fn concurrent_sessions_abort_expiry_and_child_exclusion() {
     let sessions = list["sessions"].as_array().unwrap();
     assert_eq!(sessions.len(), 2);
     assert!(sessions.iter().all(|s| s["id"] != CHILD));
+    let speed_only: Query =
+        serde_json::from_value(json!({"activeOnly":true,"speedOnly":true})).unwrap();
+    let minimal = snapshot(&db, home.path(), speed_only, "2026-11-21T23:59:58Z");
+    assert_eq!(minimal["total"], 2);
+    for (row, full) in minimal["sessions"].as_array().unwrap().iter().zip(sessions) {
+        for key in ["id", "client", "speed", "expiresMs", "children", "fast"] {
+            assert_eq!(row[key], full[key], "{key}");
+        }
+        assert_eq!(row["records"], 0);
+        assert!(row["title"].is_null() && row["cost"].is_null());
+    }
+    assert_eq!(minimal["sessions"][0]["children"][0]["id"], CHILD);
+    assert_eq!(minimal["sessions"][0]["children"][0]["speed"], 6.);
+    assert_eq!(minimal["sessions"][0]["fast"], false);
     line(
         &a,
         json!({"type":"event_msg","timestamp":"2026-11-21T23:59:59Z","payload":{"type":"turn_aborted","turn_id":"a"}}),
@@ -777,6 +791,7 @@ fn progress_is_scoped_to_the_tool_and_never_uses_average_speed_as_live_speed() {
     let mut db = Database::open(tmp.path()).unwrap();
     let start = ms("2026-11-21T12:00:00Z");
     let event = TurnActivity {
+        fast: false,
         turn_id: "current".into(),
         start_ms: start,
         last_ms: start + 6000,
@@ -1053,6 +1068,7 @@ fn menu_keeps_start_order_when_tools_alternate_reports() {
             batch.entry(client).or_default().observe(
                 id,
                 TurnActivity {
+                    fast: false,
                     turn_id: "current".into(),
                     start_ms: start + offset,
                     last_ms: start + last,
@@ -1083,5 +1099,143 @@ fn menu_keeps_start_order_when_tools_alternate_reports() {
         assert_eq!(rows[1]["lastMs"], start + claude);
         assert_eq!(rows[2]["id"], SECOND);
         assert_eq!(read(false)["sessions"][0]["lastMs"], start + pi.max(claude));
+    }
+}
+
+#[tokio::test]
+async fn claude_parallel_rates_follow_the_parent_even_after_main_completion() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let root = home.path().join(".claude/projects/example");
+    let agents = root.join(MAIN).join("subagents");
+    fs::create_dir_all(&agents).unwrap();
+    let config = Config {
+        home_dir: home.path().into(),
+        timezone: "UTC".into(),
+        ..Default::default()
+    };
+    let mut db = Database::open(data.path()).unwrap();
+    let mut cache = DiagnosticCache::default();
+    let file = |id: &str| {
+        if id == "main" {
+            root.join(format!("{MAIN}.jsonl"))
+        } else if id == "one" {
+            agents.join("agent-aside_question-0320a3d71bc1d01e.jsonl")
+        } else {
+            agents.join(format!("agent-{id}.jsonl"))
+        }
+    };
+    let event = |id: &str, mut row: Value| {
+        row["sessionId"] = json!(MAIN);
+        if id != "main" {
+            row["isSidechain"] = json!(true);
+            // Some rows lack agentId. Their file-derived ID must match
+            // explicit IDs on usage rows, including prefixed filenames.
+            if id != "one" {
+                row["agentId"] = json!(id);
+            } else if row["type"] == "assistant" {
+                row["agentId"] = json!("0320a3d71bc1d01e");
+            }
+        }
+        line(&file(id), row);
+    };
+    for (id, tokens) in [("main", 100), ("one", 160), ("two", 200)] {
+        fs::write(file(id), "").unwrap();
+        event(
+            id,
+            json!({"type":"user","uuid":id,"timestamp":"2026-11-21T12:00:00Z","message":{"role":"user","content":"test"}}),
+        );
+        event(
+            id,
+            json!({"type":"assistant","uuid":format!("answer-{id}"),"requestId":id,"timestamp":"2026-11-21T12:00:02Z",
+            "message":{"role":"assistant","id":id,"model":"claude-sonnet-4","stop_reason":"tool_use","content":[{"type":"tool_use","id":"call"}],"usage":{"input_tokens":1,"speed":if id=="one" {"fast"} else {"standard"},"output_tokens":tokens}}}),
+        );
+    }
+    persist(&mut db, collect_once(&config, &mut cache).await.unwrap()).unwrap();
+    let read = |db: &Database, active_only| {
+        snapshot(
+            db,
+            home.path(),
+            Query {
+                active_only,
+                ..Default::default()
+            },
+            "2026-11-21T12:00:10Z",
+        )
+    };
+    for menu in [true, false] {
+        let view = read(&db, menu);
+        assert_eq!(view["total"], 1);
+        assert_eq!(view["sessions"][0]["id"], MAIN);
+        assert_eq!(view["sessions"][0]["speed"], 230.);
+        assert_eq!(view["sessions"][0]["fast"], true);
+        assert_eq!(view["sessions"][0]["children"][0]["fast"], true);
+        assert_eq!(view["sessions"][0]["children"][1]["fast"], false);
+    }
+    for (id, speed) in [("one", 150.), ("main", 100.), ("two", 0.)] {
+        event(
+            id,
+            json!({"type":"system","subtype":"turn_duration","timestamp":"2026-11-21T12:00:08Z"}),
+        );
+        changes(&mut db, &config, &mut cache, vec![file(id)]).await;
+        let menu = read(&db, true);
+        if speed > 0. {
+            assert_eq!(menu["sessions"][0]["speed"], speed);
+            assert_eq!(menu["sessions"][0]["fast"], false);
+            assert_eq!(menu["sessions"][0]["children"].as_array().unwrap().len(), 1);
+        } else {
+            assert_eq!(menu["total"], 0);
+        }
+    }
+    assert!(read(&db, false)["sessions"][0]["averageSpeed"].is_null());
+}
+
+#[test]
+fn speed_only_preserves_warming_swarm_and_does_not_infer_fast_from_load() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut db = Database::open(tmp.path()).unwrap();
+    let start = ms("2026-11-21T12:00:00Z");
+    db.connection.execute(
+        "INSERT INTO antigravity_subagent_spawns(client,child_id,parent_id,name) VALUES('antigravity',?1,?2,'worker')",
+        [CHILD, MAIN],
+    ).unwrap();
+    let read = |db: &Database, time: &str| {
+        snapshot(
+            db,
+            tmp.path(),
+            Query {
+                active_only: true,
+                speed_only: true,
+                ..Default::default()
+            },
+            time,
+        )
+    };
+    for sample in [None, Some((786, start + 4000))] {
+        let mut evidence = ActivityBatch::new();
+        evidence.entry("antigravity").or_default().observe_child(
+            "",
+            CHILD,
+            TurnActivity {
+                fast: false,
+                turn_id: "task".into(),
+                start_ms: start,
+                last_ms: start + 4000,
+                model: None,
+                sample,
+                active: true,
+            },
+        );
+        db.conversations.record_other(evidence, false, &[]);
+        let data = read(&db, "2026-11-21T12:00:05Z");
+        assert_eq!(data["total"], 1);
+        let root = &data["sessions"][0];
+        assert_eq!(root["id"], MAIN);
+        assert_eq!(root["speed"], json!(sample.map(|_| 196.5)));
+        assert_eq!(root["children"][0]["speed"], root["speed"]);
+        assert_eq!(root["children"][0]["name"], "worker");
+        assert_eq!(root["fast"], false);
+        assert_eq!(root["expiresMs"], start + 604000);
+        assert_eq!(read(&db, "2026-11-21T12:10:04Z")["total"], 0);
     }
 }

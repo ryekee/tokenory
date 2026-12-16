@@ -20,6 +20,7 @@ impl Progress {
         Some(Self {
             session: session.into(),
             event: TurnActivity {
+                fast: false,
                 turn_id: id.into(),
                 start_ms,
                 last_ms: start_ms,

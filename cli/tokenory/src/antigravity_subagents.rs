@@ -1,5 +1,5 @@
 // [INPUT]: Antigravity transcript.jsonl files under ~/.gemini/*/brain/<parent>/.system_generated/logs/ and effective_usage records.
-// [OUTPUT]: Durable Antigravity launch evidence and tool-scoped reports in local and shared device dates.
+// [OUTPUT]: Durable Antigravity invoke_subagent and Swarm launch evidence and tool-scoped reports in local and shared device dates.
 // [POS]: Local transcript evidence is committed with the ledger revision. Device exports aggregate it without identities.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -137,6 +137,38 @@ fn extract_created_conversation_id(content: &str) -> Option<String> {
     (!id.is_empty()).then(|| id.to_string())
 }
 
+// Swarm publishes a structured result instead of the invoke_subagent marker.
+// Match only the tool result, never a quoted example in a prompt or model reply.
+fn swarm_member(entry: &Value, content: &str) -> Option<(String, Option<String>)> {
+    if entry["source"] != "MODEL" || entry["status"] != "DONE" {
+        return None;
+    }
+    if !content.contains("sidecar://swarm/swarm_board/") {
+        return None;
+    }
+    let mut body = content.trim();
+    for prefix in ["Created At: ", "Completed At: "] {
+        if body.starts_with(prefix) {
+            body = body.split_once('\n')?.1.trim_start();
+        }
+    }
+    let row: Value = serde_json::from_str(body).ok()?;
+    if row["status"] != "added"
+        || !row["open_board"]
+            .as_str()?
+            .contains("sidecar://swarm/swarm_board/")
+    {
+        return None;
+    }
+    let id = row["conversation_id"].as_str()?.trim();
+    let name = row["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
+    (!id.is_empty()).then(|| (id.to_owned(), name))
+}
+
 fn parse_transcript_file(path: &Path, parent_id: &str) -> Vec<SpawnRecord> {
     let Ok(file) = File::open(path) else {
         return Vec::new();
@@ -170,16 +202,22 @@ fn parse_transcript_file(path: &Path, parent_id: &str) -> Vec<SpawnRecord> {
             let Some(content) = value.get("content").and_then(Value::as_str) else {
                 continue;
             };
-            let Some(child_id) = extract_created_conversation_id(content) else {
+            let (child_id, name) = if let Some(id) = extract_created_conversation_id(content) {
+                (id, pending_names.pop_front().or_else(|| last_name.clone()))
+            } else if let Some(member) = swarm_member(&value, content) {
+                member
+            } else {
                 continue;
             };
+            if child_id == parent_id {
+                continue;
+            }
             let started_ms = value
                 .get("created_at")
                 .or_else(|| value.get("createdAt"))
                 .and_then(Value::as_str)
                 .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
                 .map(|dt| dt.timestamp_millis());
-            let name = pending_names.pop_front().or_else(|| last_name.clone());
             spawns.push(SpawnRecord {
                 parent_id: parent_id.to_string(),
                 child_id,
@@ -638,6 +676,35 @@ mod tests {
             parent,
             &lines.iter().map(String::as_str).collect::<Vec<_>>(),
         );
+    }
+
+    #[test]
+    fn swarm_launch_is_scoped_to_successful_tool_results() {
+        let home = TempDir::new().unwrap();
+        let row = |status: &str, id: &str| {
+            serde_json::json!({
+            "type":"GENERIC","source":"MODEL","status":status,"created_at":"2026-12-16T21:24:11+08:00",
+            "content":format!("Created At: 2026-12-16T21:24:11+08:00\nCompleted At: 2026-12-16T21:24:30+08:00\n{}",serde_json::json!({
+                "status":"added","name":"worker","conversation_id":id,"open_board":"[Open](sidecar://swarm/swarm_board/?auto_open=false)"
+            }))
+        }).to_string()
+        };
+        for dir in CLIENTS {
+            write_transcript(
+                home.path(),
+                dir,
+                "root",
+                &[
+                    &row("DONE", "child"),
+                    &row("ERROR", "other"),
+                    &row("DONE", "root"),
+                ],
+            );
+            let children = load_spawns(home.path(), Some(dir));
+            assert_eq!(children.len(), 1);
+            assert_eq!(children[0].child_id, "child");
+            assert_eq!(children[0].name.as_deref(), Some("worker"));
+        }
     }
 
     fn record(

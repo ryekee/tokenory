@@ -1,12 +1,12 @@
 // [INPUT]: Verified Codex rollouts, explicit user turns, live continuations and effective ledger totals.
-// [OUTPUT]: Scoped agent totals and shared user-input and resumption detection for native and OpenClaw rollouts.
+// [OUTPUT]: Scoped agent totals, live child boundaries and shared user-input and resumption detection.
 // [POS]: Stores evidence separately from pricing and completed-turn speed data.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 mod logs;
 
 use logs::ThreadKind;
 pub(crate) use logs::{
-    human_input_turn, legacy_human_input, resumes_main_task, Cache, ThreadActivity,
+    human_input_turn, legacy_human_input, resumes_main_task, Cache, ChildTurn, ThreadActivity,
 };
 
 use crate::queries::Filter;
