@@ -46,6 +46,30 @@ def gemini_page(input_price="$0.30 (text / image / video / audio)",
 
 
 class OfficialPricingTests(unittest.TestCase):
+    def test_gemini_html_isolates_standard_paid_column_and_model(self):
+        table = """Standard
+
+<table>
+<thead><tr><th>Feature</th><th>Free Tier</th><th>Paid Tier, per 1M tokens in USD</th></tr></thead>
+<tbody>
+<tr><th>Input price</th><th>Free</th><th>$2, prompts <= 200k tokens
+$4, prompts > 200k tokens</th></tr>
+<tr><td>Output price</td><td>Free</td><td>$12</td></tr>
+<tr><td>Context caching price</td><td>Free</td><td>$0.20</td></tr>
+</tbody>
+</table>"""
+        heading = "## Example {#gemini-test}\n*[`gemini-test`](/docs/models/gemini-test)*\n"
+        other = "\n## Genie 4 {#genie-4}\n" + table
+        entries, blocked = google(heading + table + "\nBatch\n" + table.split("\n", 1)[1] + other)
+        self.assertFalse(blocked)
+        self.assertEqual(entries["gemini-test"]["longContextFrom"], 200001)
+        self.assertEqual(entries["gemini-test"]["longContext"]["input"], 4)
+        for invalid in ("", table.replace("1M", "1K"), table + "\n" + table,
+                        table.replace("<td>Free</td>", "")):
+            entries, blocked = google(heading + invalid + other)
+            self.assertFalse(entries)
+            self.assertIn("gemini-test", blocked)
+
     def test_claude_extracts_fast_and_cache_write(self):
         entries, blocked = anthropic(CLAUDE)
         opus = entries["claude-opus-5-5"]

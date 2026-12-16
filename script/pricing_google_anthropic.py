@@ -1,4 +1,4 @@
-# [INPUT]: Anthropic and Gemini official pricing documentation in Markdown.
+# [INPUT]: Anthropic and Gemini official pricing documentation in Markdown with embedded HTML tables.
 # [OUTPUT]: Price-feed entries, explicit long-context thresholds and models requiring investigation.
 # [POS]: Extract only text-token rules the deployed worker can represent.
 """Read public price pages. The caller must independently verify model IDs."""
@@ -200,14 +200,31 @@ def _google_amount(body):
     return _amount("$" + low.group(1)), _amount("$" + high.group(1)), int(low.group(2)) * 1000 + 1
 
 
+def _google_rows(section):
+    """Read only the Standard tier, preserving multi-line paid cells."""
+    tables = re.findall(r"(?ms)^Standard[ \t]*\n\s*<table>(.*?)</table>", section)
+    tabs = re.findall(r'\{%\s*tab title="Standard"\s*%\}(.*?)\{%\s*/tab\s*%\}', section, re.S)
+    if len(tables) + len(tabs) != 1:
+        raise ValueError("missing or duplicate standard pricing table")
+    if tables:
+        rows = [[cell.strip() for _, cell in re.findall(r"<(th|td)>(.*?)</\1>", row, re.S)]
+                for row in re.findall(r"<tr>(.*?)</tr>", tables[0], re.S)]
+    else:
+        rows = [re.split(r"(?m)^\* +", row)[1:] for row in re.split(r"(?m)^\s*---\s*$", tabs[0])]
+    if not rows or len(rows[0]) != 3 or rows[0][2].strip() != "Paid Tier, per 1M tokens in USD":
+        raise ValueError("missing per-million USD header")
+    return rows[1:]
+
+
 def google(text):
     """Return Gemini text model entries and blocked model IDs."""
-    headings = list(re.finditer(r'(?m)^##\s+.*?\{%\s*id="(gemini-[a-z0-9.\-]+)"\s*%\}\s*$', text))
+    headings = list(re.finditer(
+        r'(?m)^## +.*?\{(?:%\s*id="gemini-[a-z0-9.-]+"\s*%|#gemini-[a-z0-9.-]+)\}[ \t]*$', text))
     if not headings:
         raise ValueError("missing Gemini model sections")
     entries, blocked = {}, {}
-    for i, heading in enumerate(headings):
-        section = text[heading.end():headings[i + 1].start() if i + 1 < len(headings) else len(text)]
+    for heading in headings:
+        section = text[heading.end():].split("\n## ", 1)[0]
         ids = set(re.findall(r'\[' + chr(96) + r'(gemini-[a-z0-9.\-]+)' + chr(96) + r'\]\(/docs/models/[^)]+\)', section))
         for model in sorted(ids):
             if re.search(r"(?:live|transcrib|tts|image|audio|robotic|embedding|decision)", model):
@@ -219,28 +236,21 @@ def google(text):
             if re.search(r"\b(?:deprecated|retired|automatically route)\b", section, re.I):
                 blocked[model] = "model deprecation or routing change"
                 continue
-            tab = re.search(r'\{%\s*tab title="Standard"\s*%\}(.*?)\{%\s*/tab\s*%\}', section, re.S)
-            if not tab:
-                blocked[model] = "standard pricing table missing"
-                continue
             try:
-                table = tab.group(1)
-                if not re.search(r"Paid Tier, per 1M tokens in USD", table):
-                    raise ValueError("missing per-million USD header")
-                rows = re.split(r"(?m)^\s*---\s*$", table)
                 prices = {}
-                for row in rows:
-                    cells = re.findall(r"(?ms)^\s*\*\s+([^\n]+)(.*?)(?=^\s*\*\s+|\Z)", row)
-                    if len(cells) < 3:
+                for cells in _google_rows(section):
+                    if not cells:
                         continue
-                    label = cells[0][0].strip().lower()
+                    label = cells[0].strip().lower()
                     kind = ("input" if label.startswith("input price") else
                             "output" if label.startswith("output price") else
                             "cacheRead" if label.startswith("context caching price") else None)
                     if kind:
                         if kind in prices:
                             raise ValueError("duplicate price category")
-                        prices[kind] = _google_amount(cells[2][0] + cells[2][1])
+                        if len(cells) != 3:
+                            raise ValueError("unexpected pricing columns")
+                        prices[kind] = _google_amount(cells[2])
                 if set(prices) != {"input", "output", "cacheRead"}:
                     raise ValueError("incomplete text-token prices")
                 preamble = text[:headings[0].start()]

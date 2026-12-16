@@ -37,8 +37,12 @@ def _table(text, speed):
 
 
 def openai(text):
-    if ("Short context: ≤272K input tokens. Long context: >272K input tokens." not in text
-            or "Prices per 1M tokens" not in text):
+    thresholds = (
+        "Short context: ≤272K input tokens. Long context: >272K input tokens.",
+        "Use **Short** for up to 272,000 input tokens. Above that, use **Long** where available.",
+    )
+    intro = text.split("### Standard pricing data", 1)[0]
+    if not any(rule in intro for rule in thresholds) or "Prices per 1M tokens" not in intro:
         raise ValueError("unrecognized context threshold or currency units")
     standard = _table(text, "Standard")
     speeds = {s.lower(): _table(text, s) for s in ("Fast", "Ultrafast")}

@@ -41,6 +41,16 @@ class SyncTests(unittest.TestCase):
         rows = {"gpt-existing": self.live, "gpt-test": self.row}
         return sync.plan(self.feeds, {"openai": (rows, {})}, self.catalog, now or self.now)
 
+    def test_short_context_prose_preserves_inclusive_threshold_and_units(self):
+        current = page().replace(
+            "Short context: ≤272K input tokens. Long context: >272K input tokens.",
+            "Use **Short** for up to 272,000 input tokens. Above that, use **Long** where available.")
+        self.assertEqual(oa.openai(current), oa.openai(page()))
+        for changed in (current.replace("272,000", "273,000"), current.replace("1M", "1K"),
+                        current.replace("up to", "less than")):
+            with self.assertRaises(ValueError):
+                oa.openai(changed)
+
     def test_tables_and_unsupported_write_duration(self):
         self.assertEqual(self.row["fast"], 2)
         self.assertNotIn("ultrafast", self.row)
