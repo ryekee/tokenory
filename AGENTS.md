@@ -2,14 +2,16 @@
 Swift 6 + AppKit + Rust + SQLite + Sparkle 2.10.1
 
 ## 模块地图
-- `macos/Tokenory/`：原生菜单栏和统计窗口。通过 IPC 调用 Rust worker。超时记录在 macOS 统一日志的 `ee.ryek.tokenory / EngineIPC`。后台读取保留可用读数和内部诊断，需要重试或确认的错误卡片使用警告底色和文字按钮。全年活动日历和回合统计在后台整理，记录按账本版本分页并显示归档时区的时分，明细默认展示本条记录的有效单价，复制 JSON 时才读取完整价格快照。设置按通用、HUD、采集与来源、价格、数据与同步五个分区取数，内容区直接展示设置卡片。统计窗口侧栏常驻，边界可拖动调宽，主窗口与设置使用原生统一工具栏和延伸至顶边的分栏材质，页面筛选悬浮在左上角，总览可按名称查看单台 Mac 或所有设备的合计，明细另设对话筛选，日期和扫描位于右上角。主窗口关闭后隐藏，HUD 的三击动作选为忽略时，第二击直接唤回窗口。总览按所选设备和日期显示十项用量洞察，另在同一网格的「工时」小卡中展示本机累计工时和各工具时长。月度费用按选区日均折算 30 天，最近 12 周的费用分布只影响虚线柱的高度，「下月预测」紧随其后，用最近 7 至 28 个已结束的日期估算下个自然月的等价费用和 Tokens，金额为主读数，Tokens 下方对比最近一个完整自然月的费用。周节律取截止日及前 6 天，单日请求体量优先按小时展示。各小卡等高，切换日期时保留洞察在视口中的位置。首次慢加载沿用总览指标和图表布局。明细翻页的左右箭头及筛选右侧的对话按钮保持原位，速度空图与成图等高。搜索与排序按钮按界面语言定宽，Fast 回合的闪电紧跟标题。菜单栏弹窗随会话增减调节高度，超出屏幕时滚动读数区域。工具用量按占比横向排列，普通数值刷新时底部操作位置固定，扫描和检查更新时用实心蓝底白色图标，内联检查发现新版后再点一次进入 Sparkle 更新流程。菜单栏和侧栏优先提示部分采集。已有报告的刷新错误和设置错误在侧栏打开。工时按工具、模型、供应商和报告时区预载每日累计量，日期切换复用本地日汇总。支持原位日期检查、固定图表读数及工具下的模型聚合。历史导入由 worker 识别格式，保存与重估在原有卡片内反馈。
-- 菜单栏和侧栏「对话」共用本机 14 种工具的「进行中」。菜单栏按当前回合开始时间从早到晚排列，读数更新时保持行序。`cli/tokenory/src/conversations.rs` 按工具和会话 ID 汇总本机有效账本并展开 Codex 回合。`conversations/live.rs` 结合各工具的主回合状态、用量和回报时间计算实时读数，重试或自动续跑按来源信号恢复到原会话。`conversations/sessions.rs` 提供其他工具的用量记录与已完成回合的测速样本。侧栏「明细」保留逐笔记录、独立分页和对话筛选。
+- 启动交接：`macos/Tokenory/App/LaunchCoordinator.swift` 按签名、账本与构建号选择保留的应用，旧版只请求正常退出。Rust 的 `writer.lock` 负责最终互斥，worker 和 restore 占用冲突返回 75，`UsageStore` 等待账本释放后重新连接。
+- `macos/Tokenory/`：原生菜单栏和统计窗口。通过 IPC 调用 Rust worker。超时记录在 macOS 统一日志的 `ee.ryek.tokenory / EngineIPC`。后台读取保留可用读数和内部诊断，整页不可用时居中显示恢复操作，局部错误用小型警告图标、简短指引和对应操作，保留已有读数。UserFacingError 和 CloudFailure 将技术诊断转换为中英文提示。全年活动日历和回合统计在后台整理，记录按账本版本分页并显示归档时区的时分，明细默认展示本条记录的有效单价，复制 JSON 时才读取完整价格快照。设置按通用、HUD、采集与来源、价格、数据与同步、在手机上查看六个分区取数，内容区直接展示设置卡片。「在手机上查看」常驻设置，内嵌下载面板和同步设置入口，不受侧栏入口隐藏状态影响。统计窗口侧栏常驻，边界可拖动调宽，主窗口与设置使用原生统一工具栏和延伸至顶边的分栏材质，页面筛选悬浮在左上角，总览可按名称查看单台 Mac 或所有设备的合计，明细另设圆形气泡对话筛选，右上角「回到今天」保留跨度和筛选，左下角采集状态负责手动扫描，扫描时旋转圆形箭头。侧栏底部点「在手机上查看」打开 MobileDownload.swift 的双栏预览，用 Kubai Line 按钮隔空投送、扫码和复制下载链接，投送时保留弹窗。悬停时显示关闭按钮，关闭入口后按桌面版本号隐藏。主窗口关闭后隐藏，HUD 的三击动作选为忽略时，第二击直接唤回窗口。总览按所选设备和日期显示十项用量洞察，另在同一网格的「工时」小卡中展示本机累计工时和各工具时长。月度费用按选区日均折算 30 天，最近 12 周的费用分布只影响虚线柱的高度，「下月预测」用虚线面积图显示每日预计 Tokens，紧随其后，用最近 7 至 28 个已结束的日期估算下个自然月的等价费用和 Tokens，金额为主读数，Tokens 下方对比最近一个完整自然月的费用。周节律取截止日及前 6 天，单日请求体量优先按小时展示。各小卡等高，切换日期时保留洞察在视口中的位置。首次慢加载沿用总览指标和图表布局。明细翻页的左右箭头及筛选右侧的对话按钮保持原位，速度空图与成图等高。搜索与排序按钮按界面语言定宽，Fast 回合的闪电紧跟标题。菜单栏顶部只标「速度」，进行中每行保留 tok/s。弹窗随会话增减调节高度，超出屏幕时滚动读数区域。工具用量按占比横向排列，普通数值刷新时底部操作位置固定，扫描和检查更新时用实心蓝底白色图标，内联检查发现新版后再点一次进入 Sparkle 更新流程。菜单栏和侧栏优先提示部分采集。菜单栏有读数时点击警告，在底部操作区查看指引。无读数时直接显示恢复操作。保存时按工具去重采集位置。导入与重估检测到预览已变时自动重读，写入前再次确认。已有报告的刷新错误和设置错误在侧栏打开。工时按工具、模型、供应商和报告时区预载每日累计量，日期切换复用本地日汇总。支持原位日期检查、固定图表读数及工具下的模型聚合。历史导入由 worker 识别格式，保存与重估在原有卡片内反馈。
+- 菜单栏和侧栏「对话」共用本机 14 种工具的「进行中」。菜单栏按当前回合开始时间从早到晚排列，读数更新时保持行序。`cli/tokenory/src/conversations.rs` 按工具和会话 ID 汇总本机有效账本并展开 Codex 回合。`conversations/live.rs` 结合各工具的主回合状态、用量和回报时间计算实时读数，Codex、Claude Code 和 Antigravity App / CLI 将活跃子代理的速度合入根对话，包含按系统消息唤醒的 Antigravity Swarm 成员，重试或自动续跑按来源信号恢复到原会话。`conversations/sessions.rs` 提供其他工具的用量记录与已完成回合的测速样本。侧栏「明细」保留逐笔记录、独立分页和对话筛选。
 - `macos/TokenoryTests/`：原生状态、展示和协议测试。
 - `cli/tokenory/`：本地账本、采集、导入、计价和 IPC。全量扫描在写入成功后复用未变化的来源，关联来源共同去重。已跟踪的 Codex JSONL 在会话闲置后继续检查文件变化。SQLite 实时监听跳过共享内存通知，手动扫描可在增量采集结束后执行。子代理查询在 `src/codex_subagents`、`src/antigravity_subagents.rs` 和 `src/claude_subagents.rs`；data 保存离线全量目录。
 - 手机洞察同步：设备快照按北京时间和工具传输已完成回合的 Agent 工时，也传输按历史费率计算的缓存净节省及已计价的缓存 token 数。旧版快照可省略这些字段。
 - 多 Mac 同步：`cli/tokenory/src/device_snapshot.rs` 导出有效账本的用量及子代理汇总。原生代码位于 `macos/Tokenory/`，其中 `Models/DeviceUsageSnapshot.swift` 按设备计算总览与活动图，`Services/DeviceCloudSync.swift` 管理私有库的设备授权、快照替换和撤回，`Stores/DeviceSyncStore.swift` 对接本机 worker、云端和界面。
 - `cli/tokens-core/`：上游日志解析及价格数据适配。Codex 补计上下文压缩用量，采集 `.jsonl.zst` 历史归档并与文本副本去重。Pi 按日志条目及时间区分独立请求。Devin CLI 按会话内请求去重并标出已覆盖的 Desktop 事件，Antigravity App、Insiders 与 CLI 直读本地 SQLite 并与旧缓存去重。Copilot 合并 SDK 日志与既有来源，Hermes 按助手消息时间分配累计用量，TRAE CLI 直接读取独立的本机日志。
-- `assets/line/`：菜单栏弹窗和 Liquid Glass 工具栏使用 Kubai 单色轮廓图标，模板跟随控件前景色。
+- `macos/Tokenory/Views/IconMotion.swift`：按下功能图标播放 Kubai 单色或双色动效，隐藏后停止。CopyAction.swift 负责复制链接与会话 ID 的双页和对勾互变。
+- `assets/line/`：移动端下载入口、菜单栏弹窗和 Liquid Glass 工具栏使用 Kubai 单色轮廓图标，模板跟随控件前景色。
 - `assets/duotone/`：与移动端共用图形的 Kubai 双色功能图标，由 `script/generate_duotone_icons.mjs` 生成桌面主题的明暗素材。
 - `assets/brand/`：产品图标和原生品牌资源的生成源；providers 为生成的全量供应商品牌源。
 - `script/`：构建、资源生成、签名和发布入口。`sync_pricing.py` 由 `.github/workflows/pricing.yml` 定时执行，独立维护两份在线费率表。
@@ -18,7 +20,7 @@ Swift 6 + AppKit + Rust + SQLite + Sparkle 2.10.1
 - `local-data/design-assets/`：本地设计原型、草图和审阅记录。
 - `local-data/dev-assets/`：本地开发笔记、决策、验收记录和工具配置副本。编译结果存放在忽略的 `.build/` 和 Cargo `target/`。
 - `codex/upstream-sync`：本地分支，跟踪 `upstream/main`。审阅 `cli/tokens-core/` 的增量，测试通过后合入。
-- 原生 HUD：`Views/MechanicalHUDView.swift`、`Services/HUDController.swift`；处理双击、三击、闲置自动隐藏、用量唤醒和屏幕跟随或固定。滚轮或试听音效播放失败时，后续播放可重试。界面和交互约定见 `DESIGN.md`。
+- 原生 HUD：机械表盘、拉姆斯、辉光与液态玻璃共用主题偏好、手势和停靠。GlassHUDView 复用菜单栏材质，组合双表时共用一个窗口。拉姆斯使用 RamsFlapView、RamsDialView 和 RamsHardware，翻片落下时播放独立音效。辉光双表共用 NixieTubeView 与 NixieHardware，NixieReadoutView 和 NixieSpeedView 分别展示当日读数与实时速度。`Views/MechanicalHUDView.swift` 提供标准和紧凑里程表，`Views/MechanicalSpeedView.swift` 显示整数总吞吐量和 18 段灯带，`Views/SpeedHUDDetails.swift` 单击展开对话与子代理，`Services/SpeedHUDState.swift` 计算速度、冷却及相对位置。菜单栏与时速表复用 ConversationStore，单独显示时速表使用 speedOnly 轻量读取。`Services/HUDController.swift` 负责成组或独立停靠；处理双击、三击、闲置自动隐藏、用量唤醒和屏幕跟随或固定。滚轮或试听音效播放失败时，后续播放可重试。界面和交互约定见 `DESIGN.md`。
 
 ## 入口和约束
 - `macos/project.yml`：XcodeGen 项目源。不要手改生成的 Xcode 项目。
