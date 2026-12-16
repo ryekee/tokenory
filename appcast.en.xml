@@ -3,18 +3,23 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.3.1</title>
-            <pubDate>Mon, 14 Dec 2026 14:34:08 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.3.1</link>
-            <sparkle:version>41</sparkle:version>
-            <sparkle:shortVersionString>0.3.1</sparkle:shortVersionString>
+            <title>0.4.0</title>
+            <pubDate>Thu, 17 Dec 2026 03:23:48 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.4.0</link>
+            <sparkle:version>42</sparkle:version>
+            <sparkle:shortVersionString>0.4.0</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.3.1/Tokenory-0.3.1-macOS-arm64.zip" length="21364786" type="application/octet-stream" sparkle:edSignature="Iugu7qDpKscY9pan/q2Ea+dRMeBAaQnjmF4+yNqIZ0/QEZkXBiZMDmwS5AabdCZRoqiEMC6h+PfKTN/A16phCQ==" />
-        <description xml:lang="en" sparkle:format="markdown">## Fixes
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.4.0/Tokenory-0.4.0-macOS-arm64.zip" length="22110149" type="application/octet-stream" sparkle:edSignature="5rDU8KMGAIIj6K9KjvTExETeEYQ317iEjkxUM3201GFh1kT6RvzQT+CDJWjKpBY4gkZv7adWFXK8NjUfscXADQ==" />
+        <description xml:lang="en" sparkle:format="markdown">## New Features
 
-- Fixed a delay in usage updates when resuming a session after 10 minutes or more of inactivity.
-- Fixed visual issues in the menu bar.
+- Pair the new live speedometer with the odometer. Both support Compact mode and four themes — Mechanical, Dieter Rams, Nixie and Liquid Glass.
+- Live speed now includes parallel subagents in Codex, Claude Code and Antigravity.
+- Get the mobile app from Settings via AirDrop, a QR code or a shared link.
+
+## Fixes
+
+- Improved recovery after app restarts and sync failures.
 </description></item>
     </channel>
 </rss>
