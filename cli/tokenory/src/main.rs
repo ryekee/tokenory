@@ -1,11 +1,11 @@
 // [INPUT]: CLI 参数和本地账本目录。
-// [OUTPUT]: 单写者保护的采集、导入、恢复与 compact 存储维护命令，以及离线费率目录校验。
+// [OUTPUT]: 单写者保护的账本命令、离线费率目录校验。worker 和 restore 遇到写入锁争用时返回 75。
 // [POS]: 命令行入口。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use fs2::FileExt;
-use std::{fs::File, path::PathBuf};
+use std::{fs::File, io::ErrorKind, path::PathBuf, process::ExitCode};
 use tokenory::{
     db::Database,
     import::{apply_import, preview_import, undo_import, ApplyOptions},
@@ -92,12 +92,16 @@ enum ImportAction {
         id: String,
     },
 }
-fn main() -> Result<()> {
+
+// EngineClient maps EX_TEMPFAIL to a recoverable ledger conflict.
+const WRITER_BUSY: u8 = 75;
+
+fn main() -> Result<ExitCode> {
     let args = Args::parse();
     if let Command::ValidatePricing { file } = &args.command {
         tokenory::remote_pricing::Feed::parse(&std::fs::read(file)?)?;
         println!("Pricing feed is valid");
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
     let directory = args.data_dir.unwrap_or_else(|| {
         dirs::home_dir()
@@ -119,8 +123,20 @@ fn main() -> Result<()> {
             .create(true)
             .truncate(false)
             .open(directory.join("writer.lock"))?;
-        f.try_lock_exclusive()
-            .context("Tokenory writer is already running; use the app or stop it first")?;
+        if let Err(error) = f.try_lock_exclusive() {
+            if error.kind() != ErrorKind::WouldBlock {
+                return Err(error).context("Failed to acquire Tokenory writer lock");
+            }
+            if matches!(args.command, Command::Worker { .. }) {
+                return Ok(ExitCode::from(WRITER_BUSY));
+            }
+            if matches!(args.command, Command::Restore { .. }) {
+                eprintln!("Tokenory writer is already running; use the app or stop it first");
+                return Ok(ExitCode::from(WRITER_BUSY));
+            }
+            return Err(error)
+                .context("Tokenory writer is already running; use the app or stop it first");
+        }
         Some(f)
     };
     let mut db = Database::open(&directory)?;
@@ -156,7 +172,7 @@ fn main() -> Result<()> {
             let runtime = tokio::runtime::Runtime::new()?;
             let result = runtime.block_on(tokenory::ipc::run(&mut db, config));
             runtime.shutdown_timeout(std::time::Duration::from_millis(100));
-            return result;
+            return result.map(|()| ExitCode::SUCCESS);
         }
         Command::Scan => {
             let config = tokenory::config::Config::load(&directory)?;
@@ -234,5 +250,5 @@ fn main() -> Result<()> {
         }
     };
     println!("{}", serde_json::to_string(&value)?);
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
