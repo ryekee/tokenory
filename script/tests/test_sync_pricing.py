@@ -24,6 +24,14 @@ def page():
     return md
 
 
+def current_openai_page():
+    return page().replace(
+        "Short context: ≤272K input tokens. Long context: >272K input tokens.",
+        "For models and service tiers with **Long** rates, use **Short** for requests with up to "
+        "272,000 input tokens, including cached input. Above 272,000 input tokens, "
+        "Long rates apply to all input and output tokens in that request.")
+
+
 class SyncTests(unittest.TestCase):
     def setUp(self):
         self.now = dt.datetime(2026, 12, 12, tzinfo=dt.timezone.utc)
@@ -50,6 +58,19 @@ class SyncTests(unittest.TestCase):
                         current.replace("up to", "less than")):
             with self.assertRaises(ValueError):
                 oa.openai(changed)
+
+    def test_current_openai_context_rule_preserves_existing_rates(self):
+        current = current_openai_page()
+        self.assertEqual(oa.openai(current), oa.openai(page()))
+
+    def test_current_openai_context_rule_treats_semantic_changes_as_review(self):
+        current = current_openai_page()
+        for old, new in (("up to", "fewer than"), ("Above 272,000", "Above 273,000"),
+                         ("including cached input", "excluding cached input"),
+                         ("all input and output tokens in that request", "just the excess input tokens"),
+                         ("Prices per 1M tokens.", "Prices per 1K tokens.")):
+            with self.subTest(new=new), self.assertRaisesRegex(ValueError, "context threshold or currency units"):
+                oa.openai(current.replace(old, new))
 
     def test_tables_and_unsupported_write_duration(self):
         self.assertEqual(self.row["fast"], 2)

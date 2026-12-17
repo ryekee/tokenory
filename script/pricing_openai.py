@@ -1,6 +1,6 @@
 # [INPUT]: OpenAI's official text token pricing tables in Markdown.
 # [OUTPUT]: Tokenory entries for standard, Fast and Ultrafast requests.
-# [POS]: Match the two context ranges and verify every speed multiplier.
+# [POS]: Verify the inclusive short-context cutoff, whole-request long rates and speed multipliers.
 import re
 from decimal import Decimal
 
@@ -40,6 +40,9 @@ def openai(text):
     thresholds = (
         "Short context: ≤272K input tokens. Long context: >272K input tokens.",
         "Use **Short** for up to 272,000 input tokens. Above that, use **Long** where available.",
+        ("For models and service tiers with **Long** rates, use **Short** for requests with up to "
+         "272,000 input tokens, including cached input. Above 272,000 input tokens, "
+         "Long rates apply to all input and output tokens in that request."),
     )
     intro = text.split("### Standard pricing data", 1)[0]
     if not any(rule in intro for rule in thresholds) or "Prices per 1M tokens" not in intro:
