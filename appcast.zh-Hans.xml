@@ -3,23 +3,22 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.4.0</title>
-            <pubDate>Thu, 17 Dec 2026 03:23:48 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.4.0</link>
-            <sparkle:version>42</sparkle:version>
-            <sparkle:shortVersionString>0.4.0</sparkle:shortVersionString>
+            <title>0.4.1</title>
+            <pubDate>Thu, 17 Dec 2026 23:47:57 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.4.1</link>
+            <sparkle:version>43</sparkle:version>
+            <sparkle:shortVersionString>0.4.1</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.4.0/Tokenory-0.4.0-macOS-arm64.zip" length="22110149" type="application/octet-stream" sparkle:edSignature="5rDU8KMGAIIj6K9KjvTExETeEYQ317iEjkxUM3201GFh1kT6RvzQT+CDJWjKpBY4gkZv7adWFXK8NjUfscXADQ==" />
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.4.1/Tokenory-0.4.1-macOS-arm64.zip" length="22109438" type="application/octet-stream" sparkle:edSignature="23qps+MP5nMVD1lDy3BlZrFz0kuDzRGYOrTxsLZy7gOLHXW1/GkS+vwyJiBueeXGu4xdtze67Xji2ckRTn0QBA==" />
         <description xml:lang="zh-Hans" sparkle:format="markdown">## 新功能
 
-- 新增时速表，可与里程表组合显示。两块表都支持机械表盘、拉姆斯、辉光和液态玻璃四种主题及紧凑模式。
-- 实时速度计入 Codex、Claude Code 和 Antigravity 的并行子代理。
-- 在设置中可通过隔空投送、二维码或复制链接获取手机版。
+- 右键点击任一仪表，即可开关双表、切换主题和紧凑模式。右键菜单取代了三击操作。
+- 液态玻璃双表在紧凑模式下更窄，Tokens 支持缩写，轻触声跟随数字变化。
 
 ## 修复
 
-- 改善了应用重启和同步失败后的恢复体验。
+- 双击里程表立即打开主窗口。连续点击时速表只展开或收起明细。
 </description></item>
     </channel>
 </rss>
