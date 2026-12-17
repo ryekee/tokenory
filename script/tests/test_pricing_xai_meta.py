@@ -59,6 +59,72 @@ Muse Ember 1.0 (`muse-ember-1.0`) has two price tiers, and the input tokens set 
 """
 
 
+META_STANDARD = """
+## Model pricing
+
+### Muse Wonder
+
+Model: `muse-wonder-1.0`.
+
+| Usage | Standard mode (per 1M tokens) |
+| --- | --- |
+| Cached input | $0.20 |
+| Input | $4.00 |
+| Output | $20.00 |
+
+### Muse Spark
+
+Models: `muse-spark-1.3`, `muse-spark-1.2`, and `muse-spark-1.1`, in Standard mode.
+
+| Usage | Standard mode (per 1M tokens) |
+| --- | --- |
+| Cached input | $0.15 |
+| Input | $1.25 |
+| Output | $4.25 |
+
+### Muse Ember
+
+Models: `muse-ember-1.1` and `muse-ember-1.0`, in Standard mode only.
+
+Muse Ember 1.1 has no long-context rates: it charges the same rate at any context length.
+
+Muse Ember 1.1 (`muse-ember-1.1`) rates:
+
+| Usage | Standard mode (per 1M tokens) |
+| --- | --- |
+| Cached input | $0.002 |
+| Input | $0.07 |
+| Output | $0.35 |
+
+Muse Ember 1.0 (`muse-ember-1.0`): all input tokens set the tier, cached tokens included. A request with up to 200K input tokens uses the first rate. A request with more uses the long-context rate in full.
+
+| Usage | Up to 200K input tokens (per 1M tokens) | Over 200K input tokens (per 1M tokens) |
+| --- | --- | --- |
+| Cached input | $0.004 | $0.012 |
+| Input | $0.10 | $0.30 |
+| Output | $0.50 | $1.50 |
+
+### Token pricing notes
+
+No long-context premium on Muse Wonder, Muse Spark, and Muse Ember 1.1.
+
+### Muse Video
+
+Model: `muse-video-2.0`. Billed by generated video duration.
+
+| Usage | Price |
+| --- | --- |
+| Generated video | $0.08 per second |
+| Input video | $0.08 per second |
+
+### Segment Anything Model 3.1
+
+| Usage | Price |
+| --- | --- |
+| Image segmentation | $2.50 per 1,000 images |
+"""
+
+
 class PricingXaiMetaTests(unittest.TestCase):
     def test_grok_boundary_and_flat(self):
         entries, blocked = xai(GROK)
@@ -101,6 +167,36 @@ class PricingXaiMetaTests(unittest.TestCase):
         entries, blocked = meta(META.replace("in Contributor mode.", "under another mode."))
         self.assertNotIn("muse-spark-2.0-contributor", entries)
         self.assertIn("muse-spark-2.0-contributor", blocked)
+
+    def test_meta_current_standard_prices_ignore_media_tables(self):
+        entries, blocked = meta(META_STANDARD)
+        self.assertEqual(blocked, {})
+        self.assertEqual(set(entries), {
+            "muse-wonder-1.0", "muse-spark-1.1", "muse-spark-1.2", "muse-spark-1.3",
+            "muse-ember-1.0", "muse-ember-1.1",
+        })
+        self.assertEqual(entries["muse-wonder-1.0"]["standard"],
+                         {"input": 4, "output": 20, "cacheRead": .20})
+        self.assertEqual(entries["muse-spark-1.3"]["standard"],
+                         {"input": 1.25, "output": 4.25, "cacheRead": .15})
+        self.assertEqual(entries["muse-ember-1.1"]["standard"],
+                         {"input": .07, "output": .35, "cacheRead": .002})
+        self.assertNotIn("longContext", entries["muse-ember-1.1"])
+        self.assertEqual(entries["muse-ember-1.0"]["longContextFrom"], 200001)
+        self.assertEqual(entries["muse-ember-1.0"]["longContext"]["output"], 1.5)
+
+    def test_meta_standard_does_not_guess_policy_or_accept_unknown_categories(self):
+        page = META_STANDARD.replace("No long-context premium on Muse Wonder, Muse Spark, and Muse Ember 1.1.", "")
+        entries, blocked = meta(page)
+        self.assertNotIn("muse-spark-1.3", entries)
+        self.assertIn("muse-wonder-1.0", blocked)
+        page = page.replace("Muse Ember 1.1 has no long-context rates: it charges the same rate at any context length.", "")
+        entries, blocked = meta(page)
+        self.assertNotIn("muse-ember-1.1", entries)
+        self.assertIn("muse-ember-1.1", blocked)
+        for extra in ("| Input | $0.99 |", "| Web Search | $0.99 |"):
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, "usage category"):
+                meta(META_STANDARD.replace("| Input | $4.00 |", "| Input | $4.00 |\n" + extra))
 
     def test_meta_invalid_table_fails_closed(self):
         with self.assertRaises(ValueError):

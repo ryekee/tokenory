@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # [INPUT]: Provider-owned pricing pages, models.dev and the current updates branch.
-# [OUTPUT]: Validated changes to pricing.json and pricing-tiers.json, plus exceptions.
+# [OUTPUT]: Validated feed changes and review exceptions; retired IDs retain historical prices.
 # [POS]: Only the workflow commits files. The application never uploads usage to this job.
 """Check five first-party price lists. Default to a dry run on a checkout of updates."""
 import argparse
@@ -19,7 +19,8 @@ from pathlib import Path
 from pricing_google_anthropic import (ANTHROPIC_FETCH_URL, ANTHROPIC_URL, GOOGLE_FETCH_URL,
                                       GOOGLE_URL, anthropic, google)
 from pricing_openai import OPENAI_FETCH_URL, OPENAI_URL, openai
-from pricing_xai_meta import META_FETCH_URL, META_URL, XAI_FETCH_URL, XAI_URL, meta, xai
+from pricing_xai_meta import (META_FETCH_URL, META_RETIRED, META_URL, XAI_FETCH_URL,
+                              XAI_URL, meta, xai)
 
 VENDORS = {
     "openai": (OPENAI_FETCH_URL, OPENAI_URL, openai, "gpt-"),
@@ -38,7 +39,6 @@ KNOWN = {
     "claude-mythos-5-2", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash",
     "gemini-omni-1.2-flash", "gemini-3.1-flash-lite", "gemini-nano-banana-3",
     "gemini-nano-banana-2.1", "gemini-3-flash-preview", "gemini-2.5-flash-lite",
-    "muse-ember-1.1",
 }
 
 
@@ -150,17 +150,21 @@ def plan(feeds, parsed, catalog, now):
     changes = {1: {}, 2: {}}
     for vendor, (entries, blocked) in parsed.items():
         seen = set(entries) | set(blocked)
+        # Retirement excuses only the documented absence. If the ID appears
+        # again it is subject to the same verification as any other model.
+        retired = ({model for model, day in META_RETIRED.items()
+                    if day <= now.date().isoformat()} - seen) if vendor == "meta" else set()
         require(not entries.keys() & blocked.keys(), "ambiguous selection")
         # Detect launches that move to a new section or stop matching a parser.
         # A comparison catalog can raise an alert but can never supply a price.
         for model, spec in catalog.get(vendor, {}).get("models", {}).items():
-            if (spec.get("release_date", "") >= "2026-12-12" and model not in seen
+            if (spec.get("release_date", "") >= "2026-12-12" and model not in seen and model not in retired
                     and model.startswith(VENDORS[vendor][3])
                     and spec.get("modalities", {}).get("output") == ["text"]
                     and re.fullmatch(r"[a-z0-9.-]{1,120}", model)):
                 errors.append(f"{vendor}/{model}: new model not found on official pricing page")
         for provider, model in published:
-            if provider == vendor and model not in seen:
+            if provider == vendor and model not in seen and model not in retired:
                 errors.append(f"{vendor}/{model}: missing from official source")
         for model in sorted(seen):
             pair = vendor, model
