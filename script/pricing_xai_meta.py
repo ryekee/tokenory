@@ -1,5 +1,5 @@
 # [INPUT]: Official xAI and Meta pricing documentation in Markdown.
-# [OUTPUT]: Text-token price entries and models needing investigation.
+# [OUTPUT]: Text-token price entries (not media rates) and models needing investigation.
 # [POS]: Parse explicit prices and context boundaries for the published feed.
 """Parse vendor-owned price pages. The caller verifies model identities independently."""
 import re
@@ -9,6 +9,13 @@ XAI_URL = "https://docs.grok.com/developers/models"
 XAI_FETCH_URL = XAI_URL + ".md"
 META_URL = "https://dev.meta.ai/docs/pricing-rate-limits"
 META_FETCH_URL = META_URL + ".md"
+# Meta retired exactly these pay-as-you-go IDs on this date; the separate
+# Muse Code subscription mode and the Standard model IDs are not retired.
+META_RETIRED = {
+    "muse-spark-1.2-contributor": "2026-12-16",
+    "muse-spark-1.3-contributor": "2026-12-16",
+}
+_META_STANDARD = ["standard mode (per 1m tokens)"]
 _ID = r"[a-z0-9][a-z0-9.-]*"
 _AMOUNT = re.compile(r"^\$([0-9]+(?:\.[0-9]+)?)$")
 
@@ -128,14 +135,18 @@ def meta(text):
         raise ValueError("missing Muse model pricing")
     end = re.search(r"(?m)^##\s+", text[match.end():])
     section = text[match.end():match.end() + end.start()] if end else text[match.end():]
-    names = list(re.finditer(r"(?im)^###\s+Muse\s+([^\n]+)\s*$", section))
+    names = list(re.finditer(r"(?im)^###[ \t]+([^\r\n]+)", section))
     if not names:
         raise ValueError("missing Muse model sections")
     entries, blocked = {}, {}
     for index, heading in enumerate(names):
-        family = heading.group(1).strip().lower()
-        if not re.fullmatch(r"[a-z]+", family):
+        # Bound a family at *any* sibling heading, not just another Muse
+        # family. Video has a Usage table too, but its unit is seconds.
+        name = heading.group(1).strip().lower()
+        heading_match = re.fullmatch(r"muse ([a-z]+)", name)
+        if not heading_match or name in ("muse image", "muse video"):
             continue
+        family = heading_match.group(1)
         family_text = section[heading.end():names[index + 1].start() if index + 1 < len(names) else len(section)]
         # Later headings contain image/audio prices, so only process sections which
         # declare token-priced model IDs in their opening prose.
@@ -180,8 +191,15 @@ def meta(text):
                     entry["longContext"] = _column(table, 1)
                     entry["longContextFrom"] = 200001
                     entries[model] = entry
-                elif header[1:] == ["standard mode (per 1m tokens)"]:
-                    blocked[model] = "model-specific context policy requires review"
+                elif header[1:] == _META_STANDARD:
+                    display = re.escape(model.removeprefix("muse-").replace("-", " "))
+                    flat = re.search(r"(?i)\bMuse " + display
+                                     + r" has no long-context rates: it charges the same rate at any context length\.",
+                                     lead)
+                    if flat and not model.endswith("-contributor"):
+                        entries[model] = _entry("meta", model, META_URL, _column(table, 0))
+                    else:
+                        blocked[model] = "model-specific context policy requires review"
                 else:
                     blocked[model] = "unsupported price table"
             for model in ids - assigned:
@@ -189,7 +207,8 @@ def meta(text):
             continue
         header, rows = tables[0]
         table = _usage_table(header, rows)
-        if header[1:] != ["contributor mode (per 1m tokens)", "standard mode (per 1m tokens)"]:
+        standard_only = header[1:] == _META_STANDARD
+        if not standard_only and header[1:] != ["contributor mode (per 1m tokens)", *_META_STANDARD]:
             for model in ids:
                 blocked[model] = "unsupported pricing modes"
             continue
@@ -198,7 +217,12 @@ def meta(text):
         declaration = declaration.group(1) if declaration else ""
         for model in ids:
             escaped = re.escape("`" + model + "`")
-            if model.endswith("-contributor"):
+            if standard_only:
+                known = not model.endswith("-contributor") and (
+                    re.search(escaped + r".*?in Standard mode", declaration.split(";")[0], re.I | re.S)
+                    or (len(ids) == 1 and re.fullmatch(escaped + r"\s*\.", declaration.strip(), re.I)))
+                column = 0
+            elif model.endswith("-contributor"):
                 known = re.search(escaped + r".*?in Contributor mode", declaration, re.I | re.S)
                 column = 0
             else:
@@ -209,6 +233,9 @@ def meta(text):
                 column = 1
             if not known:
                 blocked[model] = "model pricing mode is unclear"
+                continue
+            if standard_only and re.search(r"\b(?:free|until|through|starting|effective|after)\b", lead, re.I):
+                blocked[model] = "temporary or scheduled price"
                 continue
             # Require the official page's same-rate statement for each family.
             if not re.search(r"no long-context premium on[^\n]*\bmuse\s+" + re.escape(family) + r"\b", text, re.I):

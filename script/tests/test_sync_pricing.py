@@ -129,6 +129,30 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(after["ultrafast"], 6)
         self.assertNotIn("ultrafastChange", after)
 
+    def test_meta_retirement_preserves_history_without_masking_new_disappearances(self):
+        def old_rate(model):
+            return dict(provider="meta", model=model, source=sync.META_URL,
+                        standard=dict(input=.10, output=.20, cacheRead=.002))
+        retired = [old_rate(f"muse-spark-{v}-contributor") for v in ("1.2", "1.3")]
+        unexpected = old_rate("muse-spark-1.4-contributor")
+        self.feeds[1]["entries"].extend([*retired, unexpected])
+        now = dt.datetime(2026, 12, 17, tzinfo=dt.timezone.utc)
+        meta = ({}, {})
+        outputs, errors, _ = sync.plan(self.feeds, {"meta": meta}, self.catalog, self.now)
+        self.assertFalse(outputs)
+        self.assertEqual(len(errors), 3)
+        outputs, errors, _ = sync.plan(self.feeds, {"meta": meta}, self.catalog, now)
+        self.assertFalse(outputs)
+        self.assertEqual(errors, ["meta/muse-spark-1.4-contributor: missing from official source"])
+        standard = dict(old_rate("muse-spark-1.3"), standard=dict(input=1.25, output=4.25, cacheRead=.15))
+        catalog = {"meta": {"models": {"muse-spark-1.3": {
+            "id": "muse-spark-1.3", "cost": dict(input=1.25, output=4.25, cache_read=.15)}}}}
+        outputs, errors, _ = sync.plan(self.feeds, {"meta": ({"muse-spark-1.3": standard}, {})}, catalog, now)
+        self.assertEqual(len(errors), 1)
+        entries = json.loads(outputs["pricing.json"])["entries"]
+        self.assertEqual(entries[1:3], retired)
+        self.assertEqual(entries[-1], standard)
+
     def test_duplicate_published_id_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
