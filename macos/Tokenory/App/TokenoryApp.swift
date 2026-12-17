@@ -1,5 +1,5 @@
 // [INPUT]: AppKit window controllers and native window lifecycle events.
-// [OUTPUT]: Single-copy launch handoff, dashboard access, HUD navigation to Conversations or a single thread and separate Settings.
+// [OUTPUT]: Single-copy launch handoff, dashboard access, HUD navigation to Conversations or a single thread and direct access to HUD settings.
 import AppKit
 import Combine
 
@@ -213,6 +213,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func showConversation(_ id: UsageConversation.ID?) {
         showDashboard()
         (dashboard?.contentView as? DashboardView)?.openConversation(id)
+    }
+
+    func showHUDSettings() {
+        showSettings()
+        (preferences?.contentViewController as? SettingsView)?.show(.hud)
     }
 
     @objc func showSettings() {

@@ -96,6 +96,8 @@ final class PairedHUDTests: XCTestCase {
                 if type == .leftMouseDown { face.mouseDown(with: event) } else { face.mouseUp(with: event) }
             }
         }
+        var navigations = 0
+        face.onAccessibilityOpenConversations = { navigations += 1 }
         try click()
         let popup = try XCTUnwrap(NSApp.windows.first { $0.identifier?.rawValue == "speed-hud-details" && $0.isVisible })
         func controls(_ view: NSView) -> [ActionButton] {
@@ -112,10 +114,20 @@ final class PairedHUDTests: XCTestCase {
         button.invoke()
         XCTAssertGreaterThan(popup.frame.height, height)
         await conversations.prepareMenu()
-        try click()
+        try click(2)
         XCTAssertFalse(popup.isVisible)
+        try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+        XCTAssertEqual(navigations, 0)
+        try click()
+        try click(2)
+        XCTAssertEqual(navigations, 0)
+        XCTAssertFalse(NSApp.windows.contains { $0.identifier?.rawValue == "speed-hud-details" && $0.isVisible })
+        try click(3)
+        XCTAssertTrue(p.enabled && p.speedEnabled)
         conversations.setMenuVisible(false)
-        p.compact = true
+        let menu = try XCTUnwrap(face.menu as? HUDContextMenu)
+        menu.menuNeedsUpdate(menu)
+        menu.performActionForItem(at: 4)
         try await wait { base.frame.width == 200 && speed.frame.width == base.frame.width }
         XCTAssertEqual(speed.frame.minX, base.frame.minX, accuracy: 0.5)
         XCTAssertEqual(speed.frame.maxX, base.frame.maxX, accuracy: 0.5)
@@ -185,10 +197,15 @@ final class PairedHUDTests: XCTestCase {
         try await wait { speed.isVisible }
         let restored = HUDPreferences(defaults: defaults)
         XCTAssertTrue(restored.speedEnabled && restored.compact && !restored.enabled)
+        let activeMenu = try XCTUnwrap(speed.contentView?.menu as? HUDContextMenu)
+        activeMenu.menuWillOpen(activeMenu)
         await feed.set([])
         conversations.changed()
         try await wait { conversations.live.isEmpty }
         XCTAssertTrue(speed.isVisible)
+        try await Task.sleep(for: .milliseconds(3200))
+        XCTAssertTrue(speed.isVisible)
+        activeMenu.menuDidClose(activeMenu)
         try await Task.sleep(for: .milliseconds(3200))
         XCTAssertFalse(speed.isVisible)
     }

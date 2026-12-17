@@ -1,5 +1,5 @@
 // [INPUT]: Rounded throughput, calibrated spring position, root colors and explicit Fast evidence.
-// [OUTPUT]: A transparent gauge row for the same glass surface as the odometer.
+// [OUTPUT]: Rounded readings and a system-font unit for the same glass surface as the odometer.
 // [POS]: MechanicalSpeedView owns input and frame scheduling. Only the arc and tip move each frame.
 import AppKit
 import QuartzCore
@@ -133,10 +133,10 @@ final class GlassHUDSpeedView: NSView {
 
     private func updateDigits(animated: Bool) {
         let pointSize: CGFloat = tight ? 17 : small ? 19 : 21
-        let regular = NSFont.monospacedSystemFont(ofSize: pointSize, weight: .semibold)
+        let regular = GlassHUDDigits.font(size: pointSize)
         let width = (value as NSString).size(withAttributes: [.font: regular]).width
         let scale = min(1, (digits.bounds.width - 2) / max(1, width))
-        let font = scale == 1 ? regular : NSFont.monospacedSystemFont(ofSize: pointSize * scale, weight: .semibold)
+        let font = scale == 1 ? regular : GlassHUDDigits.font(size: pointSize * scale)
         digits.update(value, font: font, animated: animated)
     }
 
@@ -148,7 +148,7 @@ final class GlassHUDSpeedView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let unit = "tok/s" as NSString
-        let unitFont = NSFont.monospacedSystemFont(ofSize: tight ? 9 : 10, weight: .medium)
+        let unitFont = NSFont.systemFont(ofSize: tight ? 9 : 10, weight: .medium)
         let unitSize = unit.size(withAttributes: [.font: unitFont])
         unit.draw(at: CGPoint(x: unitX, y: bounds.midY - unitSize.height/2 + 2),
                   withAttributes: [.font: unitFont, .foregroundColor: MenuGlassTokens.secondaryInk])

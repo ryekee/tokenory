@@ -225,21 +225,15 @@ final class HUDTests: XCTestCase {
         let preferences = HUDPreferences(defaults: defaults)
         XCTAssertFalse(preferences.enabled)
         XCTAssertFalse(preferences.autoHideWhenIdle)
-        XCTAssertEqual(preferences.dismissal, .disable)
         XCTAssertFalse(preferences.soundEnabled)
         XCTAssertEqual(preferences.volume, 0.35)
         preferences.placement = .topCenter
         preferences.autoHideWhenIdle = true
-        preferences.dismissal = .minute1
         preferences.enabled = true; preferences.soundEnabled = true; preferences.volume = 0.6; preferences.metric = .cost
         let restored = HUDPreferences(defaults: defaults)
         XCTAssertEqual(restored.placement, .topCenter)
         XCTAssertTrue(restored.enabled); XCTAssertTrue(restored.soundEnabled)
         XCTAssertTrue(restored.autoHideWhenIdle)
-        XCTAssertEqual(restored.dismissal, .minute1)
-        XCTAssertEqual(HUDDismissal.allCases.map(\.duration), [nil, .seconds(30), .seconds(60), .seconds(300), nil])
-        restored.dismissal = .ignore
-        XCTAssertEqual(HUDPreferences(defaults: defaults).dismissal, .ignore)
         XCTAssertEqual(restored.volume, 0.6); XCTAssertEqual(restored.metric, .cost)
         defaults.set(8, forKey: "hud.volume")
         XCTAssertEqual(HUDPreferences(defaults: defaults).volume, 1)
@@ -450,7 +444,7 @@ final class HUDTests: XCTestCase {
         XCTAssertEqual(HUDPreferences(defaults: defaults).pinnedDisplayID, visibleDisplayID)
     }
 
-    func testIdleHUDWakesForUsageAndTripleClickHonorsSavedAction() async throws {
+    func testIdleHUDWakesForUsageAndPausesForContextMenu() async throws {
         let name = "Tokenory-HUD-visibility-\(UUID())"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
@@ -492,22 +486,80 @@ final class HUDTests: XCTestCase {
         store.today = report(120, cost: 2)
         try await Task.sleep(for: .milliseconds(35))
         XCTAssertEqual(controller.panel?.isVisible, true)
-        preferences.dismissal = .seconds30
-        controller.dismissFromHUD()
-        preferences.autoHideWhenIdle = false
-        store.today = report(140, cost: 2)
-        try await Task.sleep(for: .milliseconds(35))
-        XCTAssertEqual(controller.panel?.isVisible, false)
+        let menu = try XCTUnwrap(controller.panel?.contentView?.menu as? HUDContextMenu)
+        menu.menuWillOpen(menu)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(controller.panel?.isVisible == true)
+        menu.menuDidClose(menu)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(controller.panel?.isVisible == true)
         XCTAssertTrue(preferences.enabled)
-        preferences.enabled = false
-        try await Task.sleep(for: .milliseconds(35))
-        preferences.enabled = true
-        try await Task.sleep(for: .milliseconds(35))
-        XCTAssertEqual(controller.panel?.isVisible, true)
-        preferences.dismissal = .disable
-        controller.dismissFromHUD()
-        XCTAssertFalse(preferences.enabled)
-        XCTAssertEqual(controller.panel?.isVisible, false)
+    }
+
+    func testNativeRightClickOpensBothInstrumentMenus() throws {
+        let name = "HUD-open-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let prefs = HUDPreferences(defaults: defaults)
+        prefs.enabled = true
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 220, height: 92),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.center()
+        defer { panel.orderOut(nil) }
+        for face in [MechanicalHUDView(store: UsageStore(), preferences: prefs, canPlaySound: { false }),
+                     MechanicalSpeedView(preferences: prefs)] as [NSView] {
+            var events: [Bool] = []
+            let menu = HUDContextMenu(preferences: prefs) { events.append($0) }
+            face.menu = menu
+            panel.setContentSize(face.frame.size)
+            panel.contentView = face
+            panel.orderFrontRegardless()
+            prefs.compact.toggle()
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown,
+                location: NSPoint(x: face.bounds.midX, y: face.bounds.midY), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            let timer = Timer(timeInterval: 0.3, target: menu, selector: #selector(NSMenu.cancelTracking),
+                              userInfo: nil, repeats: false)
+            RunLoop.main.add(timer, forMode: .common)
+            panel.sendEvent(event)
+            timer.invalidate()
+            XCTAssertEqual(events, [true, false])
+            XCTAssertEqual(menu.items[4].state, prefs.compact ? .on : .off)
+        }
+    }
+
+    func testHUDContextMenuReflectsPreferencesAndRestoresLastInstrument() throws {
+        let name = "HUD-menu-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let prefs = HUDPreferences(defaults: defaults)
+        prefs.enabled = true
+        let menu = HUDContextMenu(preferences: prefs) { _ in }
+        XCTAssertEqual(menu.items.filter { !$0.isSeparatorItem }.map(\.title),
+                       ["hud.odometer", "hud.speedometer", "hud.odoAutoHide", "hud.compact", "hud.theme", "hud.menu.settings"].map { L($0) })
+        XCTAssertEqual(menu.items[0].state, .on)
+        XCTAssertEqual(menu.items[1].state, .off)
+        menu.performActionForItem(at: 3)
+        menu.performActionForItem(at: 4)
+        XCTAssertTrue(prefs.autoHideWhenIdle && prefs.compact)
+        for (index, theme) in HUDTheme.allCases.enumerated() {
+            let themes = try XCTUnwrap(menu.items[6].submenu)
+            XCTAssertEqual(themes.items.map(\.title), HUDTheme.allCases.map(\.label))
+            themes.performActionForItem(at: index)
+            XCTAssertEqual(prefs.theme, theme)
+            menu.menuNeedsUpdate(menu)
+            XCTAssertEqual(menu.items[6].submenu?.items.filter { $0.state == .on }.map(\.title), [theme.label])
+        }
+        menu.performActionForItem(at: 1)
+        menu.performActionForItem(at: 0)
+        menu.menuNeedsUpdate(menu)
+        XCTAssertFalse(menu.items[3].isEnabled)
+        XCTAssertEqual(menu.items[1].state, .on)
+        menu.performActionForItem(at: 1)
+        XCTAssertFalse(prefs.anyEnabled)
+        prefs.toggleGroup()
+        XCTAssertTrue(prefs.speedEnabled && !prefs.enabled)
     }
 
     func testOpeningAnExistingDashboardUsesTheSameWindowAndSkipsClosedWindows() async {
@@ -555,7 +607,7 @@ final class HUDTests: XCTestCase {
         XCTAssertNil(delegate.hiddenWindow)
     }
 
-    func testHUDDoubleClickOpensStatisticsAndTripleClickUsesConfiguredAction() async throws {
+    func testHUDDoubleClickOpensImmediatelyAndThirdClickDoesNothing() async throws {
         let name = "Tokenory-HUD-clicks-\(UUID())"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
@@ -567,18 +619,8 @@ final class HUDTests: XCTestCase {
         defer { controller.stop() }
         let panel = try XCTUnwrap(controller.panel)
         let readout = CGPoint(x: 110, y: 59)
-        func caseBrightness() throws -> CGFloat {
-            let content = try XCTUnwrap(panel.contentView)
-            let sample = NSRect(x: 10, y: 43, width: 2, height: 2)
-            content.displayIfNeeded()
-            let bitmap = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: sample))
-            content.cacheDisplay(in: sample, to: bitmap)
-            return try XCTUnwrap(bitmap.colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB)).redComponent
-        }
-        func click(_ count: Int, at location: CGPoint, spacing: Duration = .milliseconds(50),
-                   checkFeedback: Bool = false, opensImmediately: Bool = false) async throws {
+        func click(_ count: Int, at location: CGPoint) throws {
             let previousOpens = openedStatistics
-            let restingBrightness = try caseBrightness()
             for click in 1...count {
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                     let event = try XCTUnwrap(NSEvent.mouseEvent(
@@ -586,49 +628,28 @@ final class HUDTests: XCTestCase {
                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
                         context: nil, eventNumber: click, clickCount: click, pressure: type == .leftMouseDown ? 1 : 0
                     ))
-                    NSApp.postEvent(event, atStart: false)
+                    panel.sendEvent(event)
                 }
-                try await Task.sleep(for: spacing)
-                if opensImmediately, click == 2 {
-                    XCTAssertEqual(openedStatistics, previousOpens + 1)
-                }
-                if checkFeedback, click == 2 {
-                    XCTAssertEqual(openedStatistics, 0)
-                    XCTAssertLessThan(try caseBrightness(), restingBrightness - 0.03)
-                }
-            }
-            try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.2))
-            if checkFeedback {
-                XCTAssertEqual(try caseBrightness(), restingBrightness, accuracy: 0.02)
+                XCTAssertEqual(openedStatistics, previousOpens + (click >= 2 ? 1 : 0))
             }
         }
-        try await click(2, at: readout, checkFeedback: true)
-        XCTAssertEqual(openedStatistics, 1)
-        XCTAssertTrue(panel.isVisible)
-        try await click(2, at: CGPoint(x: 10, y: 59), spacing: .seconds(NSEvent.doubleClickInterval * 0.65))
-        XCTAssertEqual(openedStatistics, 2)
-        preferences.dismissal = .ignore
-        try await click(3, at: readout, opensImmediately: true)
+        try click(2, at: readout)
+        try click(2, at: CGPoint(x: 10, y: 59))
+        try click(3, at: readout)
         XCTAssertEqual(openedStatistics, 3)
         XCTAssertTrue(preferences.enabled)
         XCTAssertTrue(panel.isVisible)
-        preferences.dismissal = .disable
-        try await click(3, at: readout)
-        XCTAssertEqual(openedStatistics, 3)
-        XCTAssertFalse(preferences.enabled)
-        XCTAssertFalse(panel.isVisible)
     }
 
-    func testNativeKeysChangeMetricAndSoundAndDraggingCancelsAPendingOpen() async throws {
+    func testNativeKeysChangeMetricAndSoundAndDraggingDoesNotOpenStatistics() async throws {
         let name = "Tokenory-HUD-keys-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         let preferences = HUDPreferences(defaults: defaults)
         preferences.volume = 0
-        preferences.dismissal = .disable
-        var opens = 0, dismissals = 0, drags = 0, ends = 0
+        var opens = 0, drags = 0, ends = 0
         let view = MechanicalHUDView(store: UsageStore(), preferences: preferences, canPlaySound: { false },
-                                     dismiss: { dismissals += 1 }, openStatistics: { opens += 1 },
+                                     openStatistics: { opens += 1 },
                                      onDragChanged: { drags += 1 }, onDragEnded: { ends += 1 })
         let panel = NSPanel(contentRect: view.bounds, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
@@ -654,7 +675,14 @@ final class HUDTests: XCTestCase {
         try press(196, 20, count: 2)
         XCTAssertFalse(preferences.soundEnabled)
         try press(110, 59)
-        try press(110, 59, count: 2)
+        try send(.leftMouseDown, 110, 59, count: 2)
+        try send(.leftMouseDragged, 120, 59, count: 2)
+        try send(.leftMouseUp, 120, 59, count: 2)
+        XCTAssertEqual(opens, 0)
+        XCTAssertEqual(drags, 1)
+        XCTAssertEqual(ends, 1)
+        drags = 0
+        ends = 0
         try send(.leftMouseDown, 49, 20)
         try send(.leftMouseDragged, 51, 20)
         XCTAssertEqual(drags, 0)
@@ -665,7 +693,6 @@ final class HUDTests: XCTestCase {
         XCTAssertEqual(preferences.metric, .tokens)
         try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
         XCTAssertEqual(opens, 0)
-        XCTAssertEqual(dismissals, 0)
     }
 
     func testMenuReadingsShareOneFontAndKeepSpeedHeadingUnitFree() throws {
@@ -844,7 +871,7 @@ final class HUDTests: XCTestCase {
         let panel = NSPanel(contentRect: NSRect(origin: .zero, size: MechanicalHUDView.windowSize),
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.contentView = MechanicalHUDView(
-            store: store, preferences: preferences, canPlaySound: { false }, dismiss: {}, animator: animator
+            store: store, preferences: preferences, canPlaySound: { false }, animator: animator
         )
         panel.orderFrontRegardless()
         defer { panel.orderOut(nil); panel.contentView = nil }

@@ -14,7 +14,7 @@ final class CompactMechanicalHUDTests: XCTestCase {
         let prefs = HUDPreferences(defaults: defaults)
         prefs.compact = true
         prefs.volume = 0
-        let view = MechanicalHUDView(store: UsageStore(), preferences: prefs, canPlaySound: { false }, dismiss: {})
+        let view = MechanicalHUDView(store: UsageStore(), preferences: prefs, canPlaySound: { false })
         let panel = NSPanel(contentRect: view.bounds, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         panel.contentView = view

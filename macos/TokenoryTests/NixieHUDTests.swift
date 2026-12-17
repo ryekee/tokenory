@@ -140,7 +140,7 @@ final class NixieHUDTests: XCTestCase {
             p.compact = compact
             let store = UsageStore()
             store.today = LiveUsage(revision: 1, summary: summary(12345678), clients: [])
-            let odo = MechanicalHUDView(store: store, preferences: p, canPlaySound: { false }, dismiss: {})
+            let odo = MechanicalHUDView(store: store, preferences: p, canPlaySound: { false })
             let speed = MechanicalSpeedView(preferences: p)
             let windows = [odo as NSView, speed as NSView].map { view in
                 let panel = NSPanel(contentRect: view.bounds, styleMask: [.borderless, .nonactivatingPanel],

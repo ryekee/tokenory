@@ -1,4 +1,4 @@
-// [INPUT]: Drum crossings, flap landings, tube ignition, theme and sound preferences.
+// [INPUT]: Drum crossings, visible glass steps, flap landings, tube ignition, theme and sound preferences.
 // [OUTPUT]: Localized playback failures, independent one-shot effects and previews, with retry after playback fails.
 // [POS]: Reuses two players until the theme changes. No persistent audio engine.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -58,7 +58,7 @@ final class HUDSound {
         guard preferences.soundEnabled, preferences.volume > 0, now >= nextTickTime else { return }
         rollPlayer = play(rollPlayer, volume: preferences.volume)
         // Avoid asking for an unavailable output on each drum crossing.
-        let spacing = sample == .drum ? 0.04 : 0.08
+        let spacing = sample == .drum || sample == .glass ? 0.04 : 0.08
         nextTickTime = now + (rollPlayer == nil ? 1 : spacing)
     }
 

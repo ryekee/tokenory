@@ -1,10 +1,50 @@
 // [INPUT]: Today's ledger, persisted HUD preferences, panel visibility and native pointer events.
-// [OUTPUT]: Standard and Compact nonactivating counters with a compact button tray aligned to the readout with partial pricing in help and VoiceOver, rebounding metric and sound keys and interruptible multi-click handling.
+// [OUTPUT]: Standard and Compact nonactivating counters with a compact button tray aligned to the readout with partial pricing in help and VoiceOver, rebounding metric and sound keys and immediate double-click navigation and a shared context menu. Compact glass abbreviates Tokens while keeping exact values for speech and synchronizing ticks to visible steps.
 // [POS]: Owns the AppKit HUD surface. The controller positions the panel, Shared controls host rolling drums, split flaps, glowing cathodes or glass digits.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import Observation
 import QuartzCore
+
+extension HUDReading {
+    private init(step: Int64, target: HUDReading) {
+        day = target.day
+        metric = target.metric
+        value = step
+        partial = target.partial
+    }
+
+    // Split the difference without multiplying a potentially large ledger total.
+    func glassSteps(from start: Int64, compact: Bool, locale: Locale) -> [(Int64, String)] {
+        guard let value, value > start, start >= 0 else { return [] }
+        let delta = value - start
+        let count = min(4, delta)
+        var last = HUDReading(step: start, target: self).glassText(compact: compact, locale: locale)
+        var steps: [(Int64, String)] = []
+        for i in 1...count {
+            let step = start + delta / count * i + delta % count * i / count
+            let text = HUDReading(step: step, target: self).glassText(compact: compact, locale: locale)
+            if text != last {
+                steps.append((step, text))
+                last = text
+            }
+        }
+        return steps
+    }
+
+    func glassText(compact: Bool, locale: Locale = Localization.locale) -> String {
+        guard compact, metric == .tokens, let value else { return formatted }
+        // Promote a rounded 1,000K to 1M, or 10,000万 to 1亿.
+        let units = compactUsageUnits(locale: locale)
+        for (higher, lower) in zip(units, units.dropFirst()) {
+            let limit = Int64(higher.divisor)
+            if value < limit, value >= limit - Int64(lower.divisor) / 200 {
+                return "1" + higher.suffix
+            }
+        }
+        return compactTokens(value, locale: locale)
+    }
+}
 
 @MainActor
 final class MechanicalHUDView: NSView {
@@ -24,22 +64,22 @@ final class MechanicalHUDView: NSView {
     }
 
     private static func glassFont(compact: Bool) -> NSFont {
-        .monospacedSystemFont(ofSize: compact ? 17.5 : 19.5, weight: .semibold)
+        GlassHUDDigits.font(size: compact ? 17.5 : 19.5)
     }
 
     // 14 pt leading inset, 8 pt gap, 52 pt controls, 10 pt trailing inset.
     private static let glassChrome: CGFloat = 84
     static func minimumGlassWidth(for reading: HUDReading, compact: Bool) -> CGFloat {
-        let width = GlassHUDDigits.width(reading.formatted, font: glassFont(compact: compact))
-        return max(216, width + glassChrome)
+        let width = GlassHUDDigits.width(reading.glassText(compact: compact), font: glassFont(compact: compact))
+        return max(GlassHUDView.minimumWidth(compact), width + glassChrome)
     }
 
     private let compact: Bool
     private let store: UsageStore
     private let preferences: HUDPreferences
     private let animator: HUDAnimator
+    private let audio: HUDSound
     private let canPlaySound: () -> Bool
-    private let dismiss: () -> Void
     private let openStatistics: () -> Void
     private let onDragChanged: (() -> Void)?
     private let onDragEnded: (() -> Void)?
@@ -48,14 +88,15 @@ final class MechanicalHUDView: NSView {
     private var drums: HUDDrumView? { readout as? HUDDrumView }
     private var flaps: RamsFlapView? { readout as? RamsFlapView }
     private var nixie: NixieReadoutView? { readout as? NixieReadoutView }
+    private var glassTarget: HUDReading?
+    private var glassValue: Int64?
+    private var glassLocale: Locale?
+    private var glassSequence: Task<Void, Never>?
     private var glass: GlassHUDDigits? { readout as? GlassHUDDigits }
-    private var glassReading: HUDReading?
     private let keys: [HUDKey]
     private let tokens = HUDKey(frame: NSRect(x: 19, y: 64.75, width: 18.5, height: 13.5))
     private let cost = HUDKey(frame: NSRect(x: 40, y: 64.75, width: 18.5, height: 13.5))
     private let speaker = HUDKey(frame: NSRect(x: 189, y: 64.75, width: 14, height: 13.5))
-    private let feedback = NSView(frame: NSRect(x: 5, y: 5, width: 210, height: 82))
-    private var pendingOpen: Task<Void, Never>?
     private var stopSoundTask: Task<Void, Never>?
     private var link: CADisplayLink?
     private var rollStart: TimeInterval = 0
@@ -70,19 +111,17 @@ final class MechanicalHUDView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     init(store: UsageStore, preferences: HUDPreferences,
-         canPlaySound: @escaping () -> Bool, dismiss: @escaping () -> Void,
-         openStatistics: (() -> Void)? = nil, animator: HUDAnimator? = nil,
+         canPlaySound: @escaping () -> Bool,
+         openStatistics: (() -> Void)? = nil, animator: HUDAnimator? = nil, audio: HUDSound = .shared,
          onDragChanged: (() -> Void)? = nil, onDragEnded: (() -> Void)? = nil,
          onHoverChanged: ((Bool) -> Void)? = nil) {
         let compact = preferences.compact
         self.compact = compact
         let theme = preferences.theme
         let size: CGSize
-        let corner: CGFloat
         switch theme {
         case .liquidGlass:
-            size = CGSize(width: 226, height: compact ? 52 : 64)
-            corner = min(MenuBarSurface.radius, (size.height - 10) / 2)
+            size = GlassHUDView.size(width: GlassHUDView.minimumWidth(compact), compact: compact, pair: nil)
             let digits = GlassHUDDigits(frame: CGRect(x: 19, y: 5, width: size.width - 10 - Self.glassChrome,
                                                      height: size.height - 10))
             digits.leading = true
@@ -91,15 +130,12 @@ final class MechanicalHUDView: NSView {
             readout = digits
         case .nixie:
             size = NixieHardware.windowSize(compact: compact)
-            corner = NixieHardware.radius
             readout = NixieReadoutView(frame: NixieHardware.bay(compact: compact), compact: compact)
         case .rams:
             size = RamsHardware.windowSize(compact: compact)
-            corner = RamsHardware.radius
             readout = RamsFlapView(frame: RamsHardware.bay(compact: compact), compact: compact)
         case .mechanical:
             size = Self.windowSize(compact: compact)
-            corner = compact ? 11 : 14
             readout = HUDDrumView(frame: compact ? Self.compactDrums : NSRect(x: 16.5, y: 16.75, width: 187, height: 38),
                                   compact: compact)
         }
@@ -107,9 +143,9 @@ final class MechanicalHUDView: NSView {
         self.store = store
         self.preferences = preferences
         self.canPlaySound = canPlaySound
-        self.dismiss = dismiss
         self.openStatistics = openStatistics ?? { openDashboard() }
         self.animator = animator ?? HUDAnimator()
+        self.audio = audio
         self.onDragChanged = onDragChanged
         self.onDragEnded = onDragEnded
         self.onHoverChanged = onHoverChanged
@@ -119,7 +155,7 @@ final class MechanicalHUDView: NSView {
         if let flaps {
             flaps.onFlip = { [weak self] in
                 guard let self, canPlaySound(), preferences.soundEnabled else { return }
-                HUDSound.shared.tick(preferences: preferences)
+                self.audio.tick(preferences: preferences)
                 releaseAudio(after: 95)
             }
             RamsHardware.configure(keys, compact: compact)
@@ -136,8 +172,6 @@ final class MechanicalHUDView: NSView {
         if theme == .nixie { NixieHardware.configure(keys, compact: compact) }
         if compact || theme != .mechanical {
             readout.autoresizingMask = theme == .liquidGlass ? [.width, .height] : [.width]
-            feedback.frame = bounds.insetBy(dx: 5, dy: 5)
-            feedback.autoresizingMask = readout.autoresizingMask
         }
         if compact && theme == .mechanical {
             for (i, key) in keys.enumerated() {
@@ -152,13 +186,6 @@ final class MechanicalHUDView: NSView {
             key.action = #selector(performKey(_:))
             addSubview(key)
         }
-        feedback.wantsLayer = true
-        feedback.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.12).cgColor
-        feedback.layer?.cornerRadius = corner
-        feedback.layer?.cornerCurve = .continuous
-        feedback.isHidden = true
-        feedback.setAccessibilityElement(false)
-        addSubview(feedback)
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(self, selector: #selector(settleRoll), name: NSWorkspace.didWakeNotification, object: nil)
         workspace.addObserver(self, selector: #selector(accessibilityChanged),
@@ -189,11 +216,11 @@ final class MechanicalHUDView: NSView {
         guard window != nil else { return }
         observationID += 1
         let id = observationID
-        let (reading, sound, dismissal, connected, failed) = withObservationTracking {
+        let (reading, sound, audible, connected, failed) = withObservationTracking {
             let day = store.todayDay ?? LocalUsageDay(now: Date()).day
             let zone = store.todayTimeZone ?? TimeZone.autoupdatingCurrent.identifier
             let next = HUDReading(day: day + ":" + zone, metric: preferences.metric, summary: store.today?.summary)
-            return (next, preferences.soundEnabled, preferences.dismissal, store.connected,
+            return (next, preferences.soundEnabled, preferences.soundEnabled && preferences.volume > 0, store.connected,
                     store.today == nil && store.todayUsageError != nil)
         } onChange: { [weak self] in
             Task { @MainActor in
@@ -203,21 +230,12 @@ final class MechanicalHUDView: NSView {
         }
         let animated = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if let glass {
-            if glassReading != reading {
-                let previous = glassReading
-                glassReading = reading
-                let increased = animated && previous?.metric == reading.metric && previous?.day == reading.day
-                    && previous?.value != nil && (reading.value ?? -1) > (previous?.value ?? 0)
-                glass.update(reading.formatted, font: Self.glassFont(compact: compact), animated: increased)
-                if increased, sound, canPlaySound() {
-                    HUDSound.shared.tick(preferences: preferences)
-                    releaseAudio(after: 60)
-                }
-            }
+            updateGlass(glass, reading: reading, animated: animated)
+            if !audible { audio.stop() }
         } else if let nixie {
             let slots = NixieReadoutView.capacity(for: store.today?.summary)
             if nixie.update(reading, slots: slots, animated: animated), sound, canPlaySound() {
-                HUDSound.shared.tick(preferences: preferences)
+                self.audio.tick(preferences: preferences)
                 releaseAudio(after: 65)
             }
         } else if let flaps {
@@ -244,21 +262,59 @@ final class MechanicalHUDView: NSView {
         else if reading.metric == .cost { help = L(reading.partial ? "hud.partial_cost" : "cost.estimate") }
         else { help = L("hud.today_help") }
         window?.title = L("hud.title")
-        readout.toolTip = help
+        readout.toolTip = glass != nil && compact && reading.metric == .tokens && reading.value != nil
+            ? reading.formatted + " Tokens\n" + help : help
         readout.setAccessibilityLabel(L(reading.metric == .tokens ? "hud.today_tokens" : "hud.today_cost"))
         readout.setAccessibilityValue((reading.partial ? "≈" : "") + reading.formatted)
         readout.setAccessibilityHelp(help)
-        var actions = [NSAccessibilityCustomAction(name: L("action.open_stats")) { [weak self] in
+        let actions = [NSAccessibilityCustomAction(name: L("action.open_stats")) { [weak self] in
             self?.openStatistics()
             return true
         }]
-        if dismissal != .ignore {
-            actions.append(NSAccessibilityCustomAction(name: L("hud.dismiss.action")) { [weak self] in
-                self?.dismiss()
-                return true
-            })
-        }
         readout.setAccessibilityCustomActions(actions)
+    }
+
+    private func updateGlass(_ glass: GlassHUDDigits, reading: HUDReading, animated: Bool) {
+        let locale = Localization.locale
+        let previous = glassTarget
+        let sameLocale = glassLocale == locale
+        guard previous != reading || !sameLocale else { return }
+        glassSequence?.cancel()
+        glassSequence = nil
+        glassLocale = locale
+        glassTarget = reading
+        let font = Self.glassFont(compact: compact)
+        guard animated, sameLocale, let previous, previous.day == reading.day, previous.metric == reading.metric,
+              let old = previous.value, let target = reading.value, target >= old, let start = glassValue,
+              start < target else {
+            glassValue = reading.value
+            glass.update(reading.glassText(compact: compact, locale: locale), font: font, animated: false)
+            stopRolling()
+            return
+        }
+        let steps = reading.glassSteps(from: start, compact: compact, locale: locale)
+        guard let first = steps.first else { glassValue = target; return }
+        let interval = 0.42 / Double(steps.count)
+        showGlassStep(first, duration: min(interval, 0.22))
+        guard steps.count > 1 else { glassValue = target; return }
+        glassSequence = Task { @MainActor [weak self] in
+            for step in steps.dropFirst() {
+                do { try await Task.sleep(for: .seconds(interval)) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                showGlassStep(step, duration: min(interval, 0.22))
+            }
+            self?.glassValue = target
+            self?.glassSequence = nil
+        }
+    }
+
+    private func showGlassStep(_ step: (Int64, String), duration: TimeInterval) {
+        glassValue = step.0
+        glass?.update(step.1, font: Self.glassFont(compact: compact), animated: true, duration: duration)
+        if preferences.soundEnabled, preferences.volume > 0, canPlaySound() {
+            audio.tick(preferences: preferences)
+            releaseAudio(after: 60)
+        }
     }
 
     private func startRolling() {
@@ -274,7 +330,7 @@ final class MechanicalHUDView: NSView {
 
     @objc private func advance() {
         if animator.advance(elapsed: max(0, ProcessInfo.processInfo.systemUptime - rollStart)), canPlaySound() {
-            HUDSound.shared.tick(preferences: preferences)
+            audio.tick(preferences: preferences)
         }
         drums?.render(animator)
         guard !animator.isRolling else { return }
@@ -289,7 +345,7 @@ final class MechanicalHUDView: NSView {
         stopSoundTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(milliseconds)) } catch { return }
             guard let self, !animator.isRolling else { return }
-            HUDSound.shared.stop()
+            audio.stop()
         }
     }
 
@@ -298,7 +354,7 @@ final class MechanicalHUDView: NSView {
         link = nil
         stopSoundTask?.cancel()
         stopSoundTask = nil
-        HUDSound.shared.stop()
+        audio.stop()
     }
 
     @objc private func accessibilityChanged() {
@@ -306,7 +362,12 @@ final class MechanicalHUDView: NSView {
     }
 
     @objc private func settleRoll() {
-        glass?.settle()
+        glassSequence?.cancel()
+        glassSequence = nil
+        if let glass, let target = glassTarget {
+            glassValue = target.value
+            glass.update(target.glassText(compact: compact), font: Self.glassFont(compact: compact), animated: false)
+        }
         nixie?.settle()
         flaps?.settle()
         animator.settle()
@@ -316,7 +377,6 @@ final class MechanicalHUDView: NSView {
 
     func suspend() {
         observationID += 1
-        cancelDashboardOpen()
         settleRoll()
     }
 
@@ -349,7 +409,6 @@ final class MechanicalHUDView: NSView {
         if !dragging {
             pressedKey?.highlight(false)
             pressedKey = nil
-            cancelDashboardOpen()
             dragging = true
         }
         onDragChanged?()
@@ -370,40 +429,14 @@ final class MechanicalHUDView: NSView {
             if key.frame.contains(point) { performKey(key) }
             return
         }
-        guard feedback.frame.contains(point) else { return }
-        switch event.clickCount {
-        case 2:
-            cancelDashboardOpen()
-            if preferences.dismissal == .ignore { openStatistics(); return }
-            feedback.isHidden = false
-            // Subtract queued delivery time from the system's multi-click deadline.
-            let age = max(0, ProcessInfo.processInfo.systemUptime - event.timestamp)
-            let delay = max(0, NSEvent.doubleClickInterval - age)
-            pendingOpen = Task { @MainActor [weak self] in
-                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-                guard let self, !Task.isCancelled else { return }
-                pendingOpen = nil
-                feedback.isHidden = true
-                openStatistics()
-            }
-        case 3:
-            cancelDashboardOpen()
-            if preferences.dismissal != .ignore { dismiss() }
-        default: break
-        }
-    }
-
-    private func cancelDashboardOpen() {
-        pendingOpen?.cancel()
-        pendingOpen = nil
-        feedback.isHidden = true
+        if event.clickCount == 2, bounds.insetBy(dx: 5, dy: 5).contains(point) { openStatistics() }
     }
 
     @objc private func performKey(_ sender: HUDKey) {
         sender.releaseKey()
         if sender === speaker {
             preferences.soundEnabled.toggle()
-            HUDSound.shared.preview(preferences: preferences)
+            audio.preview(preferences: preferences)
         } else if keys.count == 2 {
             preferences.metric = preferences.metric == .tokens ? .cost : .tokens
         } else {
@@ -420,7 +453,7 @@ final class MechanicalHUDView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         if glass != nil { return }
-        let shell = feedback.frame
+        let shell = bounds.insetBy(dx: 5, dy: 5)
         if nixie != nil {
             NixieHardware.drawCase(shell)
             return

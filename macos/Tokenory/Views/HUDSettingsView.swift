@@ -9,8 +9,6 @@ extension PrefSession {
     func hudCards() -> [NSView] {
         let prefs = HUDPreferences.shared
         let state = PrefRegion {
-            let dismissal = Pref.dropdown("hud.dismiss.title", prefs.dismissal, HUDDismissal.allCases,
-                                          title: { $0.label }, change: { prefs.dismissal = $0 })
             let themes = HUDTheme.allCases
             let picker = OVSegments(themes.map(\.label), selected: themes.firstIndex(of: prefs.theme) ?? 0,
                                     label: L("hud.theme")) { prefs.theme = themes[$0] }
@@ -30,10 +28,7 @@ extension PrefSession {
                                            title: { $0.label }, change: { prefs.pairing = $0 })
                 rows.append(Pref.row([Pref.text(L("hud.pair")), Pref.space(), layout]))
             }
-            rows += [
-                Pref.toggleRow("hud.follow_pointer", value: prefs.followPointer) { prefs.followPointer = $0 },
-                Pref.row([Pref.text(L("hud.dismiss.title")), Pref.space(), dismissal])
-            ]
+            rows.append(Pref.toggleRow("hud.follow_pointer", value: prefs.followPointer) { prefs.followPointer = $0 })
             return Pref.column(rows, gap: 16)
         }
         let placement = PrefRegion {

@@ -30,8 +30,12 @@ final class RamsSoundTests: XCTestCase {
         prefs.theme = .mechanical
         sound.preview(preferences: prefs)
         sound.tick(preferences: prefs, now: 10.13)
-        XCTAssertEqual(plays.map { Int(($0.duration * 1000).rounded()) }, [35, 35, 78, 78, 78, 52, 52, 35, 35])
-        guard plays.count == 9 else { return }
+        prefs.theme = .liquidGlass
+        sound.tick(preferences: prefs, now: 11)
+        sound.tick(preferences: prefs, now: 11.02)
+        sound.tick(preferences: prefs, now: 11.05)
+        XCTAssertEqual(plays.map { Int(($0.duration * 1000).rounded()) }, [35, 35, 78, 78, 78, 52, 52, 35, 35, 44, 44])
+        guard plays.count == 11 else { return }
         XCTAssertFalse(plays[2] === plays[3])
         XCTAssertTrue(plays[2] === plays[4])
         XCTAssertEqual(plays[2].numberOfChannels, 1)

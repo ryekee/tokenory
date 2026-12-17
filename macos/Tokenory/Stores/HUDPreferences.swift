@@ -1,5 +1,5 @@
 // [INPUT]: UserDefaults and HUD/Settings controls.
-// [OUTPUT]: Shared theme, paired instrument layout, size, independent anchors and persistent visibility, optional idle hiding, triple-click action, placement, metric and audio settings.
+// [OUTPUT]: Shared theme, paired instrument layout, size, independent anchors and persistent visibility, optional idle hiding, placement, metric and audio settings.
 // [POS]: Main-actor preferences boundary for both HUD instruments.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -14,20 +14,6 @@ enum HUDTheme: String, CaseIterable {
 enum HUDPairing: String, CaseIterable {
     case stacked, sideBySide, independent
     var label: String { L("hud.pair." + rawValue) }
-}
-
-enum HUDDismissal: String, CaseIterable {
-    case disable, seconds30, minute1, minutes5, ignore
-
-    var label: String { L("hud.dismiss." + rawValue) }
-    var duration: Duration? {
-        switch self {
-        case .disable, .ignore: nil
-        case .seconds30: .seconds(30)
-        case .minute1: .seconds(60)
-        case .minutes5: .seconds(300)
-        }
-    }
 }
 
 enum HUDPlacement: String, CaseIterable {
@@ -88,7 +74,6 @@ final class HUDPreferences {
     }
     var autoHideWhenIdle: Bool { didSet { defaults.set(autoHideWhenIdle, forKey: "hud.autoHideWhenIdle") } }
     var followPointer: Bool { didSet { defaults.set(followPointer, forKey: "hud.followPointer") } }
-    var dismissal: HUDDismissal { didSet { defaults.set(dismissal.rawValue, forKey: "hud.dismissal") } }
     var anchor: HUDDockAnchor {
         didSet {
             defaults.set(anchor.edge.rawValue, forKey: "hud.anchor.edge")
@@ -131,7 +116,6 @@ final class HUDPreferences {
         }
         autoHideWhenIdle = defaults.bool(forKey: "hud.autoHideWhenIdle")
         followPointer = defaults.object(forKey: "hud.followPointer") as? Bool ?? true
-        dismissal = HUDDismissal(rawValue: defaults.string(forKey: "hud.dismissal") ?? "") ?? .disable
         if let edgeRaw = defaults.string(forKey: "hud.anchor.edge"),
            let edge = HUDEdge(rawValue: edgeRaw),
            let along = defaults.object(forKey: "hud.anchor.along") as? Double {

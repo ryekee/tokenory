@@ -1,4 +1,4 @@
-// [INPUT]: HUD preferences, shared usage store, display metrics, Dock cache version and drag gestures.
+// [INPUT]: HUD preferences, shared usage store, display metrics, Dock cache version and drag gestures and native HUD menu tracking.
 // [OUTPUT]: Nonactivating instruments with one shared glass panel or independent cases with shared edge docking, Dock/menu-bar avoidance, and a pin captured when pointer following stops.
 // [POS]: Main-run-loop panel, paired interaction deadlines and motion owner; a HUD never changes the app's Dock activation policy.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -8,7 +8,7 @@ import Observation
 
 @MainActor
 final class HUDController {
-    private enum Visibility { case disabled, visible, idle, snoozed }
+    private enum Visibility { case disabled, visible, idle }
 
     private enum MotionMode {
         case idle
@@ -196,7 +196,7 @@ final class HUDController {
 
             if !preferences.enabled {
                 if visibility != .disabled { setVisibility(.disabled) }
-            } else if visibility != .snoozed && (visibility == .disabled || autoHideChanged || hasNewUsage) {
+            } else if visibility == .disabled || autoHideChanged || hasNewUsage {
                 showHUD()
             }
 
@@ -240,34 +240,25 @@ final class HUDController {
         return activity.records > 0 && (previous == nil || previous?.zone == activity.zone)
     }
 
-    func dismissFromHUD() {
-        let dismissal = preferences.dismissal
-        guard dismissal != .ignore else { return }
-        if preferences.grouped {
-            if let duration = dismissal.duration {
-                setVisibility(.snoozed, timeout: duration)
-                speedController?.snoozeSpeed(duration)
-            } else {
-                preferences.toggleGroup()
-                setVisibility(.disabled)
-            }
-            return
-        }
-        guard visibility == .visible, preferences.enabled else { return }
-        if let duration = dismissal.duration {
-            setVisibility(.snoozed, timeout: duration)
-        } else {
-            preferences.enabled = false
-            setVisibility(.disabled)
+    private var trackingHUDMenu = false
+
+    private func makeContextMenu() -> HUDContextMenu {
+        let root = owner ?? self
+        return HUDContextMenu(preferences: preferences) { [weak root] tracking in
+            guard let root else { return }
+            root.trackingHUDMenu = tracking
+            root.scheduleIdleTimeoutIfNeeded()
+            root.speedController?.scheduleCooldown()
         }
     }
 
     private func showHUD() {
-        setVisibility(.visible, timeout: preferences.autoHideWhenIdle ? idleTimeout : nil)
+        setVisibility(.visible)
+        scheduleIdleTimeoutIfNeeded()
     }
 
     private var interactingWithPair: Bool {
-        isHoveringHUD || (preferences.grouped && (speedController?.isHoveringHUD == true || speedController?.details != nil))
+        trackingHUDMenu || isHoveringHUD || (preferences.grouped && (speedController?.isHoveringHUD == true || speedController?.details != nil))
     }
 
     private func scheduleIdleTimeoutIfNeeded() {
@@ -286,7 +277,7 @@ final class HUDController {
         }
     }
 
-    private func setVisibility(_ next: Visibility, timeout: Duration? = nil) {
+    private func setVisibility(_ next: Visibility) {
         visibilityTask?.cancel()
         visibilityTask = nil
         visibility = next
@@ -296,20 +287,6 @@ final class HUDController {
             hide()
         }
         if !isSpeed { speedController?.repositionSpeed() }
-        guard let timeout else { return }
-        if next == .visible {
-            scheduleIdleTimeoutIfNeeded()
-            return
-        }
-        visibilityTask = Task { [weak self] in
-            do { try await Task.sleep(for: timeout) } catch { return }
-            guard !Task.isCancelled, let self, preferences.enabled else { return }
-            if next == .snoozed {
-                showHUD()
-            } else if preferences.autoHideWhenIdle {
-                setVisibility(.idle)
-            }
-        }
     }
 
     private func ensurePanel() -> NSPanel {
@@ -334,9 +311,9 @@ final class HUDController {
 
     private var glassWidth: CGFloat {
         let summary = store.today?.summary
-        return HUDMetric.allCases.reduce(GlassHUDView.minimumWidth) { width, metric in
+        return HUDMetric.allCases.reduce(GlassHUDView.minimumWidth(preferences.compact)) { width, metric in
             let reading = HUDReading(day: "", metric: metric, summary: summary)
-            return max(width, MechanicalHUDView.minimumGlassWidth(for: reading, compact: false))
+            return max(width, MechanicalHUDView.minimumGlassWidth(for: reading, compact: preferences.compact))
         }
     }
 
@@ -376,12 +353,12 @@ final class HUDController {
         let odo = isSpeed ? nil : MechanicalHUDView(
             store: store, preferences: preferences,
             canPlaySound: { [weak panel] in panel?.isOnActiveSpace == true },
-            dismiss: { [weak self] in self?.dismissFromHUD() },
             openStatistics: openStatistics,
             onDragChanged: { [weak self] in self?.handleDragChanged() },
             onDragEnded: { [weak self] in self?.handleDragEnded() },
             onHoverChanged: { [weak self] hovering in self?.handleHoverChanged(hovering) }
         )
+        odo?.menu = makeContextMenu()
         let speed = isSpeed ? makeSpeedFace() : nil
         if theme == .liquidGlass {
             let host = GlassHUDView(size: instrumentSize, compact: compact, odometer: odo, speed: speed)
@@ -711,6 +688,7 @@ final class HUDController {
     private func evaluateEnvironmentTick() -> Bool {
         guard let panel, panel.isVisible, !isHiding else { return false }
         if case .dragging = motionMode { return false }
+        if trackingHUDMenu || owner?.trackingHUDMenu == true { return false }
         if glassResize != nil || attached || details != nil || (speedController?.details != nil && preferences.grouped) { return false }
 
         let pointer = NSEvent.mouseLocation
@@ -1207,13 +1185,12 @@ private extension HUDController {
         } onChange: { [weak self] in
             Task { @MainActor in self?.observeSpeed() }
         }
-        store.conversations.setSpeedDemand(enabled && visibility != .snoozed, details: details != nil)
+        store.conversations.setSpeedDemand(enabled, details: details != nil)
         guard enabled else {
             if visibility != .disabled { setVisibility(.disabled) }
             speedReading = SpeedHUDReading([])
             return
         }
-        guard visibility != .snoozed else { return }
         refreshSpeed()
     }
 
@@ -1268,25 +1245,12 @@ private extension HUDController {
         guard cooling, visibility == .visible else { return }
         let now = ProcessInfo.processInfo.systemUptime
         cooldown.pause(at: now)
-        guard !isHoveringHUD, details == nil, dragOwner == nil else { return }
+        guard owner?.trackingHUDMenu != true, !isHoveringHUD, details == nil, dragOwner == nil else { return }
         let remaining = cooldown.resume(at: now)
         cooldownTask = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
-            guard let self, cooling else { return }
+            guard !Task.isCancelled, let self, cooling, owner?.trackingHUDMenu != true else { return }
             setVisibility(.idle)
-        }
-    }
-
-    func snoozeSpeed(_ duration: Duration) {
-        setVisibility(.snoozed)
-        store.conversations.setSpeedDemand(false)
-        visibilityTask = Task { [weak self] in
-            do { try await Task.sleep(for: duration) } catch { return }
-            guard let self, observing, preferences.speedEnabled else { return }
-            visibility = .idle
-            store.conversations.setSpeedDemand(true)
-            speedReading = SpeedHUDReading(store.conversations.live)
-            refreshSpeed()
         }
     }
 
@@ -1294,16 +1258,11 @@ private extension HUDController {
         let face = MechanicalSpeedView(preferences: preferences)
         face.onClick = { [weak self] in self?.toggleDetails() }
         face.onMultiClickBegan = { [weak self] in self?.details?.close() }
-        face.onDoubleClick = { [weak self] in
+        face.onAccessibilityOpenConversations = { [weak self] in
             self?.details?.close()
             (NSApp.delegate as? AppDelegate)?.showConversation(nil)
         }
-        face.onDismiss = { [weak self] in
-            guard let self, preferences.dismissal != .ignore else { return }
-            if preferences.grouped { owner?.dismissFromHUD() }
-            else if let duration = preferences.dismissal.duration { snoozeSpeed(duration) }
-            else { preferences.speedEnabled = false }
-        }
+        face.menu = makeContextMenu()
         face.onHoverChanged = { [weak self] inside in
             guard let self, visibility == .visible else { return }
             isHoveringHUD = inside
@@ -1333,7 +1292,7 @@ private extension HUDController {
             guard let self else { return }
             details = nil
             if attached { owner?.scheduleIdleTimeoutIfNeeded() }
-            store.conversations.setSpeedDemand(observing && preferences.speedEnabled && visibility != .snoozed)
+            store.conversations.setSpeedDemand(observing && preferences.speedEnabled)
             scheduleCooldown()
         }
         details = popup

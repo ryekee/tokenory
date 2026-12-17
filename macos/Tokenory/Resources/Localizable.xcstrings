@@ -7855,7 +7855,7 @@
         }
       }
     },
-    "hud.odoAutoHide": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Hide odometer after 30s of inactivity"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "闲置 30 秒后隐藏里程表"}}}},
+    "hud.odoAutoHide": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Auto-hide"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "自动隐藏"}}}},
     "hud.odometer": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Odometer"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "里程表"}}}},
     "hud.speedometer": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Live speed"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "时速表"}}}},
     "hud.theme": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Theme"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "主题"}}}},
@@ -7898,125 +7898,7 @@
         }
       }
     },
-    "hud.dismiss.title": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Triple-click HUD"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "三击 HUD"
-          }
-        }
-      }
-    },
-    "hud.dismiss.action": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hide HUD"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "隐藏 HUD"
-          }
-        }
-      }
-    },
-    "hud.dismiss.disable": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Turn Off"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "直接关闭"
-          }
-        }
-      }
-    },
-    "hud.dismiss.seconds30": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hide for 30 seconds"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "隐藏 30 秒"
-          }
-        }
-      }
-    },
-    "hud.dismiss.minute1": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hide for 1 minute"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "隐藏 1 分钟"
-          }
-        }
-      }
-    },
-    "hud.dismiss.minutes5": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Hide for 5 minutes"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "隐藏 5 分钟"
-          }
-        }
-      }
-    },
-    "hud.auto_hide": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Auto-hide (30s)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自动隐藏 (30s)"
-          }
-        }
-      }
-    },
+    "hud.menu.settings": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "HUD Settings…"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "HUD 设置…"}}}},
     "hud.follow_pointer": {
       "extractionState": "manual",
       "localizations": {
@@ -8030,23 +7912,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "跟随光标"
-          }
-        }
-      }
-    },
-    "hud.dismiss.ignore": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ignore"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "忽略"
           }
         }
       }

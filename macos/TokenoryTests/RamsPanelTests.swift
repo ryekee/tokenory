@@ -17,7 +17,7 @@ final class RamsPanelTests: XCTestCase {
         XCTAssertEqual(Localization.string("hud.theme.rams", language: "en"), "Dieter Rams")
         for compact in [false, true] {
             p.compact = compact
-            let odo = MechanicalHUDView(store: UsageStore(), preferences: p, canPlaySound: { false }, dismiss: {})
+            let odo = MechanicalHUDView(store: UsageStore(), preferences: p, canPlaySound: { false })
             let speed = MechanicalSpeedView(preferences: p)
             let windows = [odo as NSView, speed as NSView].map { view in
                 let panel = NSPanel(contentRect: view.bounds, styleMask: [.borderless, .nonactivatingPanel],

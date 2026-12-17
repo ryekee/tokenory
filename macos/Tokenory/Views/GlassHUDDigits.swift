@@ -1,4 +1,4 @@
-// [INPUT]: Formatted glass HUD value, SF Mono font and motion preference.
+// [INPUT]: Formatted glass HUD value, SF Pro Rounded font and motion preference.
 // [OUTPUT]: Independent, interruptible digit transitions with stable place values.
 // [POS]: Transparent foreground shared by the odometer and speed gauge.
 import AppKit
@@ -13,7 +13,7 @@ final class GlassHUDDigits: NSView {
     }
 
     private var places: [Place] = []
-    private var value = ""
+    private(set) var value = ""
     private var type: NSFont?
     var leading = false
     override var isFlipped: Bool { true }
@@ -28,11 +28,25 @@ final class GlassHUDDigits: NSView {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    static func width(_ text: String, font: NSFont) -> CGFloat {
-        ceil((text as NSString).size(withAttributes: [.font: font]).width) + 2
+    static func font(size: CGFloat) -> NSFont {
+        let base = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+        guard let rounded = base.fontDescriptor.withDesign(.rounded) else { return base }
+        return NSFont(descriptor: rounded, size: size) ?? base
     }
 
-    func update(_ text: String, font: NSFont, animated: Bool) {
+    // Measure exactly the advances used by the individual layers, including punctuation.
+    private static func advances(_ text: String, font: NSFont) -> [CGFloat] {
+        let digit = ("0" as NSString).size(withAttributes: [.font: font]).width
+        return text.reversed().map { ch in
+            ch.isNumber ? digit : (String(ch) as NSString).size(withAttributes: [.font: font]).width
+        }
+    }
+
+    static func width(_ text: String, font: NSFont) -> CGFloat {
+        ceil(advances(text, font: font).reduce(0, +)) + 2
+    }
+
+    func update(_ text: String, font: NSFont, animated: Bool, duration: TimeInterval = 0.22) {
         if !animated { settle() }
         guard text != value || font != type else { return }
         let motion = animated && !value.isEmpty && type == font && window != nil
@@ -67,8 +81,8 @@ final class GlassHUDDigits: NSView {
             place.outgoing.removeAllAnimations()
             if motion {
                 place.outgoing.string = place.current.string
-                if place.outgoing.string != nil { slide(place.outgoing, entering: false) }
-                slide(place.current, entering: true)
+                if place.outgoing.string != nil { slide(place.outgoing, entering: false, duration: duration) }
+                slide(place.current, entering: true, duration: duration)
             }
             var attributes: [NSAttributedString.Key: Any] = [
                 .font: font,
@@ -77,10 +91,10 @@ final class GlassHUDDigits: NSView {
             if let shadow = MenuGlassTokens.textShadow { attributes[.shadow] = shadow }
             place.current.string = NSAttributedString(string: String(ch), attributes: attributes)
         }
-        if old.count != places.count || styleChanged { positionDigits() }
+        positionDigits()
     }
 
-    private func slide(_ glyph: CATextLayer, entering: Bool) {
+    private func slide(_ glyph: CATextLayer, entering: Bool, duration: TimeInterval) {
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = entering ? 0 : 1
         fade.toValue = entering ? 1 : 0
@@ -89,7 +103,7 @@ final class GlassHUDDigits: NSView {
         shift.fromValue = entering ? travel : 0
         shift.toValue = entering ? 0 : -travel
         let group = CAAnimationGroup()
-        group.duration = 0.22
+        group.duration = duration
         group.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
         group.animations = [fade, shift]
         glyph.add(group, forKey: "digit")
@@ -102,15 +116,17 @@ final class GlassHUDDigits: NSView {
 
     private func positionDigits() {
         guard let type else { return }
-        let advance = ("0" as NSString).size(withAttributes: [.font: type]).width
+        let widths = Self.advances(value, font: type)
         let height = ceil(type.ascender - type.descender) + 2
-        let edge = leading ? 1 + CGFloat(places.count) * advance : bounds.width - 1
+        var edge = leading ? 1 + widths.reduce(0, +) : bounds.width - 1
         let scale = window?.backingScaleFactor ?? 2
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         for (i, place) in places.enumerated() {
-            let center = edge - (CGFloat(i) + 0.5) * advance
+            let advance = widths[i]
+            let center = edge - advance / 2
+            edge -= advance
             let width = ceil(advance) + 2
             let rect = CGRect(x: ((center - width/2) * scale).rounded()/scale,
                               y: ((bounds.midY - height/2) * scale).rounded()/scale,

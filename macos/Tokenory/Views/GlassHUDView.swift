@@ -5,19 +5,18 @@ import AppKit
 
 @MainActor
 final class GlassHUDView: NSView {
-    static let minimumWidth: CGFloat = 216
-    static let extraWidth: CGFloat = 176
+    static func minimumWidth(_ compact: Bool) -> CGFloat { compact ? 184 : 216 }
+    static func extraWidth(_ compact: Bool) -> CGFloat { compact ? 160 : 176 }
     static func soloHeight(_ compact: Bool) -> CGFloat { compact ? 42 : 54 }
     static func speedHeight(_ compact: Bool) -> CGFloat { compact ? 40 : 44 }
 
     static func size(width: CGFloat, compact: Bool, pair: HUDPairing?) -> CGSize {
-        CGSize(width: width + 10 + (pair == .sideBySide ? extraWidth : 0),
+        CGSize(width: width + 10 + (pair == .sideBySide ? extraWidth(compact) : 0),
                height: soloHeight(compact) + 10 + (pair == .stacked ? speedHeight(compact) : 0))
     }
 
-    // Distribute the menu shading over the shorter instrument to keep both rows legible.
-    private static let shading = MenuBarGlassFeather(startOpacity: 0.56, floorOpacity: 0.30,
-                                                      anchorFraction: 0.02, featherFraction: 0.85)
+    // A floating panel can cross light and dark windows without changing appearance.
+    private static let shading = MenuBarGlassFeather(startOpacity: 0.24, floorOpacity: 0.24)
     private let compact: Bool
     private(set) var surface: MenuBarSurface
     let odometer: MechanicalHUDView?
@@ -30,6 +29,7 @@ final class GlassHUDView: NSView {
 
     init(size: CGSize, compact: Bool, odometer: MechanicalHUDView? = nil, speed: MechanicalSpeedView? = nil) {
         self.compact = compact
+        soloWidth = Self.minimumWidth(compact)
         self.odometer = odometer
         self.speed = speed
         let rect = CGRect(origin: .zero, size: size)
@@ -104,12 +104,13 @@ final class GlassHUDView: NSView {
             divider.endPoint = CGPoint(x: 1, y: 0.5)
             divider.startPoint = CGPoint(x: 0, y: 0.5)
         case .sideBySide:
-            let offset = max(0, min(Self.extraWidth, shell.width - soloWidth))
+            let extraWidth = Self.extraWidth(compact)
+            let offset = max(0, min(extraWidth, shell.width - soloWidth))
             odo.origin.x = offset
             odo.size.width -= offset
-            live.size.width = Self.extraWidth + 10
-            live.origin.x = offset - Self.extraWidth
-            fraction = offset / Self.extraWidth
+            live.size.width = extraWidth + 10
+            live.origin.x = offset - extraWidth
+            fraction = offset / extraWidth
             speedRegion = CGRect(x: shell.minX, y: shell.minY, width: offset, height: shell.height)
             divider.frame = CGRect(x: speedRegion.maxX, y: shell.minY + 7, width: pixel, height: shell.height - 14)
             divider.startPoint = CGPoint(x: 0.5, y: 0)
@@ -126,7 +127,7 @@ final class GlassHUDView: NSView {
         speed?.alphaValue = fraction
     }
 
-    var soloWidth: CGFloat = minimumWidth
+    var soloWidth: CGFloat
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
         guard bounds.insetBy(dx: 5, dy: 5).contains(local) else { return nil }

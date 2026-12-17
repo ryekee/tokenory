@@ -357,7 +357,7 @@ private extension HUDKey {
     // Match the menu's secondary icon treatment without stacking a second glass material.
     func drawGlassControl() {
         let active = icon == .speaker && state == .on
-        let fill = isHighlighted ? 0.20 : hovered ? 0.14 : active ? 0.11 : 0.065
+        let fill = isHighlighted ? 0.20 : hovered ? 0.14 : active ? 0.08 : 0
         NSColor.white.withAlphaComponent(fill).setFill()
         NSBezierPath(ovalIn: bounds).fill()
         NSGraphicsContext.saveGraphicsState()
@@ -367,7 +367,7 @@ private extension HUDKey {
         transform.scaleX(by: 1, yBy: isFlipped ? 1 : -1)
         transform.concat()
         let path = NSBezierPath()
-        path.lineWidth = 1.45
+        path.lineWidth = 1.32
         path.lineCapStyle = .round
         path.lineJoinStyle = .round
         func line(_ points: [(CGFloat, CGFloat)]) {

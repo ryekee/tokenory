@@ -1,5 +1,5 @@
 // [INPUT]: Live local conversation totals, tool colors, confirmed Fast evidence and native pointer events.
-// [OUTPUT]: Immediate click feedback, a shared integer readout with F1 lamps, Rams dial, plasma meter or transparent glass gauge.
+// [OUTPUT]: Second press closes details without navigating, a shared integer readout with F1 lamps, Rams dial, plasma meter or transparent glass gauge.
 // [POS]: Nonactivating speed face. The panel owner handles positioning, details and the cooling deadline.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -67,7 +67,7 @@ final class MechanicalSpeedView: NSView {
         NSColor.hud(CGFloat(rgb >> 16) / 255, CGFloat((rgb >> 8) & 255) / 255, CGFloat(rgb & 255) / 255)
     }
 
-    var onClick, onMultiClickBegan, onDoubleClick, onDismiss, onDragBegan, onDragChanged, onDragEnded: (() -> Void)?
+    var onClick, onMultiClickBegan, onAccessibilityOpenConversations, onDragBegan, onDragChanged, onDragEnded: (() -> Void)?
     var onHoverChanged: ((Bool) -> Void)?
     private let preferences: HUDPreferences
     private var link: CADisplayLink?
@@ -85,7 +85,6 @@ final class MechanicalSpeedView: NSView {
     private var suspended = true
     private var downAt: NSPoint?
     private var dragging = false
-    private var pending: Task<Void, Never>?
     private var pressed = false { didSet { needsDisplay = true } }
     private var warming: Bool { !cooling && speed == nil && count > 0 }
     private var digits: String { String(format: "%.0f", (speed ?? 0).rounded()) }
@@ -99,7 +98,8 @@ final class MechanicalSpeedView: NSView {
         let size: CGSize = switch preferences.theme {
         case .rams: RamsHardware.windowSize(compact: preferences.compact, speed: true)
         case .nixie: NixieHardware.windowSize(compact: preferences.compact, speed: true)
-        case .liquidGlass: CGSize(width: 226, height: preferences.compact ? 52 : 64)
+        case .liquidGlass: GlassHUDView.size(width: GlassHUDView.minimumWidth(preferences.compact),
+                                              compact: preferences.compact, pair: nil)
         case .mechanical: Self.windowSize
         }
         super.init(frame: NSRect(origin: .zero, size: size))
@@ -208,16 +208,10 @@ final class MechanicalSpeedView: NSView {
     @objc private func updateLabel() {
         setAccessibilityLabel(L("conversation.throughput"))
         setAccessibilityValue(warming ? L("conversation.waiting") : digits + " tok/s")
-        var actions = [NSAccessibilityCustomAction(name: L("nav.conversations")) { [weak self] in
-            self?.onDoubleClick?()
+        let actions = [NSAccessibilityCustomAction(name: L("nav.conversations")) { [weak self] in
+            self?.onAccessibilityOpenConversations?()
             return true
         }]
-        if preferences.dismissal != .ignore {
-            actions.append(NSAccessibilityCustomAction(name: L("hud.dismiss.action")) { [weak self] in
-                self?.onDismiss?()
-                return true
-            })
-        }
         setAccessibilityCustomActions(actions)
     }
 
@@ -310,7 +304,7 @@ final class MechanicalSpeedView: NSView {
         glass?.stop()
         neon?.stop()
         lights = HUDShiftLights()
-        cancelClick()
+        pressed = false
         downAt = nil
         dragging = false
     }
@@ -318,14 +312,7 @@ final class MechanicalSpeedView: NSView {
     override func mouseEntered(with event: NSEvent) { onHoverChanged?(true) }
     override func mouseExited(with event: NSEvent) { onHoverChanged?(false) }
 
-    private func cancelClick() {
-        pending?.cancel()
-        pending = nil
-        pressed = false
-    }
-
     override func mouseDown(with event: NSEvent) {
-        cancelClick()
         guard shell.contains(convert(event.locationInWindow, from: nil)) else { return }
         if event.clickCount == 2 { onMultiClickBegan?() }
         dragging = false
@@ -355,24 +342,8 @@ final class MechanicalSpeedView: NSView {
             return
         }
         guard shell.contains(convert(event.locationInWindow, from: nil)) else { return }
-        let clicks = event.clickCount
-        if clicks == 3 {
-            if preferences.dismissal != .ignore { onDismiss?() }
-            return
-        }
-        if clicks == 1 { onClick?(); return }
-        guard clicks == 2 else { return }
-        if preferences.dismissal == .ignore { onDoubleClick?(); return }
-        pressed = true
-        let age = max(0, ProcessInfo.processInfo.systemUptime - event.timestamp)
-        let delay = max(0, NSEvent.doubleClickInterval - age)
-        pending = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-            guard let self, !Task.isCancelled else { return }
-            self.pending = nil
-            self.pressed = false
-            self.onDoubleClick?()
-        }
+        // The second press already closed the details. Its release must not navigate.
+        if event.clickCount == 1 { onClick?() }
     }
 
     override func draw(_ dirtyRect: NSRect) {
