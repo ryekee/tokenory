@@ -1,5 +1,5 @@
 // [INPUT]: Opaque device usage summaries, local authorization and the signed CloudKit private database.
-// [OUTPUT]: Versioned device snapshots, explicit registration, pause, revocation and actionable sync errors.
+// [OUTPUT]: Versioned device snapshots, per-year annual recap assets, explicit registration, pause, revocation and actionable sync errors.
 // [POS]: macOS cloud transport. The caller creates the privacy-filtered summary.
 import CloudKit
 import CryptoKit
@@ -16,6 +16,22 @@ struct DeviceCloudSnapshot: Sendable {
     let data: Data
 }
 
+struct AnnualRecapCloudRef: Codable, Sendable, Equatable {
+    var payload: UUID
+    var digest: String
+    var finalized: Bool
+    var updatedAt: Date
+}
+
+struct AnnualRecapCloudSnapshot: Sendable, Equatable {
+    let deviceID: String
+    let deviceName: String
+    let year: Int
+    let finalized: Bool
+    let updatedAt: Date
+    let data: Data
+}
+
 struct DeviceCloudEntry: Codable, Sendable {
     var grant: UUID
     var sequence: Int64?
@@ -25,6 +41,7 @@ struct DeviceCloudEntry: Codable, Sendable {
     var revision: Int64?
     var updatedAt: Date?
     var digest: String?
+    var annualRecaps: [String: AnnualRecapCloudRef]? = nil
 }
 
 struct DeviceCloudManifest: Codable, Sendable {
@@ -204,6 +221,9 @@ actor DeviceCloudSync {
     private var cacheAccount: String?
     private var cacheEpoch: UUID?
     private var cache: [UUID: (data: Data, digest: String)] = [:]
+    private var recapCacheAccount: String?
+    private var recapCacheEpoch: UUID?
+    private var recapCache: [UUID: (data: Data, digest: String)] = [:]
     nonisolated let deviceID: String
     nonisolated var deviceName: String {
         SCDynamicStoreCopyComputerName(nil, nil) as String? ?? ProcessInfo.processInfo.hostName
@@ -257,6 +277,7 @@ actor DeviceCloudSync {
                 stopPublishing()
                 preferences.revoked = false
                 cache.removeAll()
+                recapCache.removeAll()
             }
             throw DeviceCloudError.accountChanged
         }
@@ -268,6 +289,7 @@ actor DeviceCloudSync {
         let ticket = operation
         let account = try await backend.accountID()
         if cacheAccount != account { cache.removeAll() }
+        if recapCacheAccount != account { recapCache.removeAll() }
         let token = UUID()
         var startingEpoch: UUID?
         var attemptedInitialCreate = false
@@ -282,7 +304,8 @@ actor DeviceCloudSync {
             let previous = next.devices[deviceID]
             next.devices[deviceID] = DeviceCloudEntry(grant: token, deviceName: deviceName,
                 payload: previous?.payload, payloadGrant: previous?.payloadGrant, revision: previous?.revision,
-                updatedAt: previous?.updatedAt, digest: previous?.digest)
+                updatedAt: previous?.updatedAt, digest: previous?.digest,
+                annualRecaps: previous?.annualRecaps)
             do { try await backend.commit(account: account, previous: head, next: next, write: nil, removing: nil) }
             catch DeviceCloudError.conflict { continue }
             guard ticket == operation else { throw DeviceCloudError.stopped }
@@ -387,6 +410,103 @@ actor DeviceCloudSync {
         throw DeviceCloudError.conflict
     }
 
+    func publishAnnualRecap(year: Int, data: Data, finalized: Bool) async throws {
+        guard let grant = preferences.grant else { throw DeviceCloudError.stopped }
+        let ticket = operation
+        let account = try await currentAccount()
+        let digest = DeviceCloudPreferences.digest(data)
+        let yearKey = String(year)
+        for _ in 0..<4 {
+            guard ticket == operation else { throw DeviceCloudError.stopped }
+            let head = try await backend.head(account: account, createZone: false)
+            guard ticket == operation, preferences.grant?.token == grant.token else { throw DeviceCloudError.stopped }
+            guard account == grant.account, head.version != nil, grant.epoch == head.manifest.epoch,
+                  var entry = head.manifest.devices[deviceID], entry.grant == grant.token else {
+                revokePublication()
+                throw DeviceCloudError.revoked
+            }
+            let existing = entry.annualRecaps?[yearKey]
+            let unchangedBytes = existing != nil && existing?.digest == digest
+            if unchangedBytes && existing?.finalized == finalized && entry.deviceName == deviceName {
+                return
+            }
+            let old = unchangedBytes ? nil : existing?.payload
+            let write = unchangedBytes ? nil : DeviceCloudWrite(id: UUID(), bytes: data)
+            let payloadID = write?.id ?? existing!.payload
+            var recaps = entry.annualRecaps ?? [:]
+            recaps[yearKey] = AnnualRecapCloudRef(
+                payload: payloadID,
+                digest: digest,
+                finalized: finalized,
+                updatedAt: Date()
+            )
+            entry.deviceName = deviceName
+            entry.annualRecaps = recaps
+            var next = head.manifest
+            next.devices[deviceID] = entry
+            do { try await commitPublication(account: account, previous: head, next: next, write: write, removing: old) }
+            catch DeviceCloudError.conflict { continue }
+            return
+        }
+        throw DeviceCloudError.conflict
+    }
+
+    func fetchAnnualRecaps(year: Int, excludingLocal: Bool = false) async throws -> [AnnualRecapCloudSnapshot] {
+        let account = try await currentAccount()
+        let yearKey = String(year)
+        for _ in 0..<4 {
+            let ticket = operation
+            let head = try await backend.head(account: account, createZone: false)
+            guard ticket == operation else { continue }
+            if let grant = preferences.grant, grant.account == account,
+               (grant.epoch != head.manifest.epoch || head.manifest.devices[deviceID]?.grant != grant.token) { revokePublication() }
+            guard head.version != nil else { recapCache.removeAll(); return [] }
+            let readTicket = operation
+            let devices = excludingLocal ? head.manifest.devices.filter { $0.key != deviceID } : head.manifest.devices
+            let targets: [(deviceID: String, deviceName: String, ref: AnnualRecapCloudRef)] = devices
+                .sorted(by: { $0.key < $1.key })
+                .compactMap { id, entry in
+                    guard let ref = entry.annualRecaps?[yearKey] else { return nil }
+                    return (id, entry.deviceName, ref)
+                }
+            if targets.isEmpty { return [] }
+            let ids = Set(targets.map(\.ref.payload))
+            var verified = recapCacheAccount == account && recapCacheEpoch == head.manifest.epoch
+                ? recapCache.filter { ids.contains($0.key) } : [:]
+            let missing = Array(ids.subtracting(verified.keys))
+            if !missing.isEmpty {
+                let result: Result<[UUID: Data], Error>
+                do { result = .success(try await backend.payloads(account: account, ids: missing)) }
+                catch { result = .failure(error) }
+                let latest = try await backend.head(account: account, createZone: false)
+                guard readTicket == operation, latest.changeTag == head.changeTag else { continue }
+                for (id, bytes) in try result.get() { verified[id] = (bytes, DeviceCloudPreferences.digest(bytes)) }
+            }
+            let snapshots: [AnnualRecapCloudSnapshot] = try targets.map { target in
+                guard let saved = verified[target.ref.payload], saved.digest == target.ref.digest else {
+                    throw DeviceCloudError.invalidData
+                }
+                return AnnualRecapCloudSnapshot(
+                    deviceID: target.deviceID,
+                    deviceName: target.deviceName,
+                    year: year,
+                    finalized: target.ref.finalized,
+                    updatedAt: target.ref.updatedAt,
+                    data: saved.data
+                )
+            }
+            if recapCacheAccount != account || recapCacheEpoch != head.manifest.epoch {
+                recapCache = verified
+            } else {
+                for (id, item) in verified { recapCache[id] = item }
+            }
+            recapCacheAccount = account
+            recapCacheEpoch = head.manifest.epoch
+            return snapshots
+        }
+        throw DeviceCloudError.conflict
+    }
+
     func deleteDevice() async throws { try await remove(all: false) }
     func deleteAll() async throws { try await remove(all: true) }
 
@@ -406,6 +526,7 @@ actor DeviceCloudSync {
     private func remove(all: Bool) async throws {
         stopPublishing()
         cache.removeAll()
+        recapCache.removeAll()
         let ticket = operation
         let account = try await currentAccount()
         guard ticket == operation else { throw DeviceCloudError.stopped }

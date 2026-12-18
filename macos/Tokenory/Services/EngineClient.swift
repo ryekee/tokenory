@@ -1,5 +1,5 @@
 // [INPUT]: Native requests and the bundled worker's JSON lines.
-// [OUTPUT]: Ordered diagnostics, recoverable startup timeouts, writer contention, typed results, per-record rates, complete device snapshots, events and operation-specific timeout diagnostics.
+// [OUTPUT]: Ordered diagnostics, recoverable startup timeouts, writer contention, typed results, per-record rates, complete device snapshots, annual recap queries, events and operation-specific timeout diagnostics.
 // [POS]: Process and request lifecycle at the native IPC boundary.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -105,6 +105,16 @@ actor EngineClient {
     func recordPricing(for record: UsageDetail) async throws -> RecordPricing {
         try Task.checkCancellation()
         return try await request("recordPricing", payload: .encode(record), as: RecordPricing.self)
+    }
+
+    func availableRecapYears() async throws -> [Int] {
+        try Task.checkCancellation()
+        return try await request("availableRecapYears", as: AvailableRecapYearsResponse.self).years
+    }
+
+    func annualRecap(year: Int) async throws -> AnnualRecapDevicePayload {
+        try Task.checkCancellation()
+        return try await request("annualRecap", payload: .encode(AnnualRecapRequest(year: year)), as: AnnualRecapDevicePayload.self)
     }
 
     nonisolated func deviceUsageSnapshot() async throws -> DeviceUsageSnapshot {

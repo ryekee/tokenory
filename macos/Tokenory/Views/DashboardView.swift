@@ -284,6 +284,90 @@ private final class TabButton: ActionButton {
     }
 }
 
+/// Persistent sidebar entry for Annual Recap. Shows a subtle orange dot between Dec 15 and Jan 15 until opened.
+private final class AnnualRecapSidebarRow: TopView {
+    private let defaults: UserDefaults
+    private var hovering = false { didSet { needsDisplay = true } }
+    private let iconView = NSImageView()
+    private let caption: NSTextField
+    private let dot = NSView()
+    private let button = ActionButton("", action: {})
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        let label = RecapFormat.text("年度回顾", "Annual Recap")
+        self.caption = UI.label(label, 12, .medium, .secondaryLabelColor)
+        super.init(frame: .zero)
+
+        button.isBordered = false
+        button.hoverBackground = false
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
+        button.setAccessibilityIdentifier("sidebar-annual-recap")
+        addSubview(button)
+
+        iconView.image = UI.line(.calendar, size: 15)
+        iconView.contentTintColor = .secondaryLabelColor
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.setAccessibilityElement(false)
+        caption.setAccessibilityElement(false)
+        addSubview(iconView, positioned: .below, relativeTo: button)
+        addSubview(caption, positioned: .below, relativeTo: button)
+        button.separateIcon = iconView
+
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3
+        dot.layer?.backgroundColor = NSColor(recapHex: "#F05A28").cgColor
+        dot.setAccessibilityElement(false)
+        dot.isHidden = !AnnualRecapBadge.shouldShowDot(defaults: defaults)
+        addSubview(dot, positioned: .below, relativeTo: button)
+
+        addTrackingArea(NSTrackingArea(
+            rect: .zero,
+            options: [.inVisibleRect, .activeInActiveApp, .mouseEnteredAndExited],
+            owner: self
+        ))
+
+        button.invoke = { [weak self] in
+            guard let self else { return }
+            AnnualRecapBadge.markViewed(defaults: self.defaults)
+            self.dot.isHidden = true
+            openAnnualRecap()
+        }
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        caption.textColor = WorkspaceStyle.text
+        iconView.contentTintColor = WorkspaceStyle.text
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        caption.textColor = .secondaryLabelColor
+        iconView.contentTintColor = .secondaryLabelColor
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard hovering else { return }
+        NSColor.labelColor.withAlphaComponent(0.05).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+    }
+
+    override func layout() {
+        super.layout()
+        button.frame = bounds
+        iconView.frame = NSRect(x: 9, y: bounds.midY - 7.5, width: 15, height: 15)
+        let x = iconView.frame.maxX + 7
+        let dotSpace: CGFloat = dot.isHidden ? 6 : 18
+        let height = ceil(caption.intrinsicContentSize.height)
+        caption.frame = NSRect(x: x, y: floor(bounds.midY - height / 2), width: max(0, bounds.width - x - dotSpace), height: height)
+        dot.frame = NSRect(x: bounds.width - 14, y: floor(bounds.midY - 3), width: 6, height: 6)
+    }
+}
+
 final class DashboardView: TopView, NSToolbarDelegate {
     private let store: UsageStore
     private let defaults: UserDefaults
@@ -301,6 +385,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
     private var sidebarWidth: CGFloat = 204
     private var tabs = [DashboardSection: TabButton]()
     private let indicator = NativeCard()
+    private let annualRecapRow: AnnualRecapSidebarRow
     private let mobileDownload: MobileDownloadRow?
     private let statusTrigger = SidebarStatusTrigger()
     private let settings = ActionButton("", action: { openSettings() })
@@ -344,6 +429,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
     init(store: UsageStore, defaults: UserDefaults = .standard) {
         self.store = store
         self.defaults = defaults
+        annualRecapRow = AnnualRecapSidebarRow(defaults: defaults)
         mobileDownload = MobileDownloadRow(defaults: defaults)
         super.init(frame: .zero)
         let width = defaults.double(forKey: "dashboard.sidebarWidth")
@@ -403,6 +489,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
             }
             self.warning.present(WorkspaceWarningDetails(actions), edge: .maxY)
         }
+        sidebar.addSubview(annualRecapRow)
         if let mobileDownload { sidebar.addSubview(mobileDownload) }
         for v in [statusTrigger, settings, warning] as [NSView] { sidebar.addSubview(v) }
         spacerWidth = spacer.widthAnchor.constraint(equalToConstant: 130)
@@ -812,7 +899,10 @@ final class DashboardView: TopView, NSToolbarDelegate {
         indicator.frame = tabs[section]?.frame ?? .zero
 
         let footerY = shellHeight - 38
+        let mobileVisible = mobileDownload != nil && mobileDownload?.isHidden == false
         mobileDownload?.frame = NSRect(x: tabInset + 2, y: footerY - 36, width: shellWidth - 18, height: 32)
+        let recapY = mobileVisible ? footerY - 70 : footerY - 36
+        annualRecapRow.frame = NSRect(x: tabInset + 2, y: recapY, width: shellWidth - 18, height: 32)
         settings.frame = NSRect(x: shellWidth - 36, y: footerY + 1, width: 28, height: 28)
         statusTrigger.frame = NSRect(x: tabInset, y: footerY + 2, width: max(40, shellWidth - 48), height: 26)
         warning.frame = NSRect(x: tabInset + 2, y: footerY + 1, width: max(40, shellWidth - 48), height: 28)

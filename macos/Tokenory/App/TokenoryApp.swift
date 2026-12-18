@@ -38,6 +38,11 @@ func openConversation(_ id: UsageConversation.ID) {
 func openSettings() { (NSApp.delegate as? AppDelegate)?.showSettings() }
 
 @MainActor
+func openAnnualRecap(year: Int? = nil) {
+    (NSApp.delegate as? AppDelegate)?.showAnnualRecap(year: year)
+}
+
+@MainActor
 func bringDashboardForward(in windows: [NSWindow], includeClosed: Bool) -> Bool {
     guard
         let window = windows.first(where: { window in
@@ -221,6 +226,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         (preferences?.contentViewController as? SettingsView)?.show(.hud)
     }
 
+    func showAnnualRecap(year: Int? = nil) {
+        AnnualRecapWindowController.shared.present(year: year)
+    }
+
+    @objc private func showAnnualRecapMenu() {
+        showAnnualRecap(year: nil)
+    }
+
     @objc func showSettings() {
         if preferences == nil {
             let window = makeWindow(
@@ -305,6 +318,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.addItem(withTitle: L("appMenu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = menu(L("appMenu.file"))
         file.addItem(withTitle: L("action.open_stats"), action: #selector(showDashboard), keyEquivalent: "o").target = self
+        file.addItem(
+            withTitle: RecapFormat.text("年度回顾", "Annual Recap"),
+            action: #selector(showAnnualRecapMenu),
+            keyEquivalent: ""
+        ).target = self
         file.addItem(withTitle: L("appMenu.close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         let edit = menu(L("appMenu.edit"))
         for (name, key, action) in [

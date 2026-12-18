@@ -1,0 +1,84 @@
+{
+  "year": 2026,
+  "titleZh": "2026 行业编年史",
+  "titleEn": "The 2026 Chronicle",
+  "nodes": [
+    {
+      "date": "2026.01",
+      "vendor": "OPENAI",
+      "eraZh": "GPT-5.2 Codex 发布",
+      "eraEn": "GPT-5.2 Codex Launches",
+      "eventZh": "命令行编程 Agent 破圈，终端开始成为 AI 写代码的主战场。",
+      "eventEn": "CLI coding agents break out; the terminal becomes the primary AI workspace.",
+      "matchedModels": ["gpt-5.2-codex", "gpt-5.2"],
+      "matchedClients": ["codex"],
+      "colorHex": "#64748B"
+    },
+    {
+      "date": "2026.04",
+      "vendor": "ANTHROPIC",
+      "eraZh": "Claude Code & Opus 4.7 登场",
+      "eraEn": "Claude Code & Opus 4.7 Arrive",
+      "eventZh": "跨文件长程代码库重构首次稳定可用，Agent 工程化拐点到来。",
+      "eventEn": "Multi-file repo-scale refactoring turns reliable—an inflection point for coding agents.",
+      "matchedModels": ["claude-opus-4-7", "claude-opus-4.7"],
+      "matchedClients": ["claude"],
+      "colorHex": "#A855F7"
+    },
+    {
+      "date": "2026.05",
+      "vendor": "ANTHROPIC",
+      "eraZh": "Claude Opus 4.8 刷新编码 SOTA",
+      "eraEn": "Claude Opus 4.8 Sets New SOTA",
+      "eventZh": "旗舰级推理与自动代码审查普及，重度开发者进入全天候协作。",
+      "eventEn": "Flagship reasoning and automated code review enter everyday shipping pipelines.",
+      "matchedModels": ["claude-opus-4-8", "claude-opus-4.8"],
+      "matchedClients": ["claude"],
+      "colorHex": "#F05A28"
+    },
+    {
+      "date": "2026.07",
+      "vendor": "INDUSTRY",
+      "eraZh": "GPT-5.6 Sol & Subagents 浪潮",
+      "eraEn": "GPT-5.6 Sol & The Subagent Wave",
+      "eventZh": "多代理并行拆活从实验走向标配，开发方式从单兵转向编队。",
+      "eventEn": "Multi-agent delegation goes mainstream—engineering shifts from solo turns to parallel squads.",
+      "matchedModels": ["gpt-5.6-sol", "gpt-5.6"],
+      "matchedClients": [],
+      "colorHex": "#34D399"
+    },
+    {
+      "date": "2026.09",
+      "vendor": "OPENAI",
+      "eraZh": "GPT-6 Astra 开启深度思考代际",
+      "eraEn": "GPT-6 Astra & Deep Reasoning Era",
+      "eventZh": "新一代旗舰发布，xhigh / ultra 思考档位拉开复杂工程任务上限。",
+      "eventEn": "Next-gen flagship drops with xhigh & ultra reasoning tiers for hard systems work.",
+      "matchedModels": ["gpt-6-astra"],
+      "matchedClients": [],
+      "colorHex": "#EAB308"
+    },
+    {
+      "date": "2026.11",
+      "vendor": "ECOSYSTEM",
+      "eraZh": "GPT-6.2 + Fast 模式 + Antigravity 齐发",
+      "eraEn": "GPT-6.2, Fast Mode & Antigravity Land",
+      "eventZh": "高速推理与多端协同 Agent 同周落地，2026 年生产力天花板再次被顶开。",
+      "eventEn": "Warp-speed inference and multi-surface agents arrive the same week.",
+      "matchedModels": ["gpt-6.2-sol", "gpt-6.2"],
+      "matchedClients": ["antigravity", "antigravity-insiders", "antigravity-cli"],
+      "colorHex": "#EC4899"
+    },
+    {
+      "date": "2026.12",
+      "vendor": "OPENAI",
+      "eraZh": "GPT-6.3 Astra 年末压轴升级",
+      "eraEn": "GPT-6.3 Astra Year-End Finale",
+      "eventZh": "2026 年最后一次旗舰迭代，全年模型竞赛在 12 月画下高音句号。",
+      "eventEn": "The final frontier flagship upgrade of 2026 caps a relentless twelve months.",
+      "matchedModels": ["gpt-6.3-astra", "gpt-6.3"],
+      "matchedClients": [],
+      "colorHex": "#38BDF8"
+    }
+  ]
+}

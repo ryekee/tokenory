@@ -437,6 +437,35 @@ final class DeviceSyncStore {
         await manage { try await self.service.confirmPreviousDeletion(all: all) }
     }
 
+    func fetchRemoteAnnualRecaps(year: Int) async -> [AnnualRecapDevicePayload] {
+        guard availableForLedger, enabled || service.hasParticipated else { return [] }
+        do {
+            let snapshots = try await service.fetchAnnualRecaps(year: year, excludingLocal: true)
+            return await Task.detached(priority: .utility) {
+                let decoder = JSONDecoder()
+                return snapshots.compactMap { try? decoder.decode(AnnualRecapDevicePayload.self, from: $0.data) }
+            }.value
+        } catch {
+            return []
+        }
+    }
+
+    func publishLocalAnnualRecap(_ payload: AnnualRecapDevicePayload) async {
+        guard availableForLedger, enabled else { return }
+        let currentYear = Calendar(identifier: .gregorian).component(.year, from: Date())
+        let finalized = payload.year < currentYear
+        do {
+            let data = try await Task.detached(priority: .utility) {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                return try encoder.encode(payload)
+            }.value
+            try await service.publishAnnualRecap(year: payload.year, data: data, finalized: finalized)
+        } catch {
+            // Background publication is best-effort and must not disrupt the recap presentation.
+        }
+    }
+
     private func updatePendingDeletes() {
         hasUnconfirmedDeviceDeletion = service.hasDeletionToConfirm(all: false)
         hasUnconfirmedAllDeletion = service.hasDeletionToConfirm(all: true)

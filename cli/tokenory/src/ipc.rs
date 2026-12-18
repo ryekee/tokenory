@@ -1,5 +1,5 @@
 // [INPUT]: 接收原生应用的 JSON 请求，读取采集和价格数据。
-// [OUTPUT]: 输出协议响应、HUD 与菜单栏使用的实时合计及工具分组、设置费率目录及准确切档边界、明细有效单价、分页记录、系统时区设置、分块设备快照、有效来源、多工具对话详情与活动变化、回合及 Agent 工时查询、扫描状态和账本更新事件。
+// [OUTPUT]: 输出协议响应、HUD 与菜单栏使用的实时合计及工具分组、设置费率目录及准确切档边界、明细有效单价、分页记录、系统时区设置、分块设备快照、年度回顾、有效来源、多工具对话详情与活动变化、回合及 Agent 工时查询、扫描状态和账本更新事件。
 // [POS]: 单写者 worker 协调采集、查询与计价。更新设置时保留仍在采集范围内的文件跟踪。启动时先合并官方费率和上游目录，再为新模型补价。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -150,6 +150,11 @@ struct Breakdown {
     group_by: String,
     #[serde(flatten)]
     filter: Filter,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AnnualRecap {
+    year: i32,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -330,6 +335,15 @@ fn execute(db: &mut Database, config: &mut Config, claude_titles: &mut crate::cl
             db,
             &payload(v)?,
         )?)?),
+        "availableRecapYears" | "available_recap_years" => Ok(json!({
+            "years": crate::annual_recap::available_years(db)?
+        })),
+        "annualRecap" | "annual_recap" => {
+            let p: AnnualRecap = payload(v)?;
+            Ok(serde_json::to_value(crate::annual_recap::compute(
+                db, p.year,
+            )?)?)
+        }
         "activity" => Ok(serde_json::to_value(queries::activity(db, &payload(v)?)?)?),
         "dailySourceUsage" => Ok(serde_json::to_value(queries::daily_source_usage(db)?)?),
         "daily" => Ok(serde_json::to_value(
