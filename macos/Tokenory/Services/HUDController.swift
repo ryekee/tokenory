@@ -1,6 +1,6 @@
 // [INPUT]: HUD preferences, shared usage store, display metrics, Dock cache version and drag gestures and native HUD menu tracking.
 // [OUTPUT]: Nonactivating instruments with one shared glass panel or independent cases with shared edge docking, Dock/menu-bar avoidance, and a pin captured when pointer following stops.
-// [POS]: Main-run-loop panel, paired interaction deadlines and motion owner; a HUD never changes the app's Dock activation policy.
+// [POS]: Main-run-loop panel, stall alerts, paired interaction deadlines and motion owner; a HUD never changes the app's Dock activation policy.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import CoreText
@@ -73,6 +73,9 @@ final class HUDController {
     private var compact = false
     private var theme: HUDTheme = .mechanical
     private var speedReading = SpeedHUDReading([])
+    private var alerts = HUDStallAlerts()
+    private var warningTask: Task<Void, Never>?
+    private var warningDeadline: Int64?
     private var cooldown = HUDCooldown()
     private var cooling = false
     private var cooldownTask: Task<Void, Never>?
@@ -509,6 +512,7 @@ final class HUDController {
 
     func stop() {
         observing = false
+        scheduleWarning(nil)
         if !isSpeed {
             store.conversations.setSpeedDemand(false)
             speedController?.stop()
@@ -1179,7 +1183,7 @@ private extension HUDController {
                 _ = preferences.pairing
                 _ = preferences.followPointer
                 _ = dockAnchor
-                speedReading = SpeedHUDReading(store.conversations.live)
+                _ = store.conversations.live
             }
             return enabled
         } onChange: { [weak self] in
@@ -1189,12 +1193,20 @@ private extension HUDController {
         guard enabled else {
             if visibility != .disabled { setVisibility(.disabled) }
             speedReading = SpeedHUDReading([])
+            scheduleWarning(nil)
             return
         }
         refreshSpeed()
     }
 
     func refreshSpeed() {
+        guard observing, preferences.speedEnabled else { return }
+        speedReading = SpeedHUDReading(store.conversations.live)
+        scheduleWarning(speedReading.deadlineMs)
+        let notify = alerts.consume(speedReading, uptime: ProcessInfo.processInfo.systemUptime)
+        if notify && preferences.stallSoundEnabled {
+            HUDSound.shared.playStallAlert(theme: preferences.theme, volume: preferences.volume)
+        }
         if !speedReading.sessions.isEmpty {
             cooling = false
             cooldownTask?.cancel()
@@ -1230,12 +1242,31 @@ private extension HUDController {
         renderSpeed()
     }
 
+    // One pending transition across all sessions. Expiration is owned by
+    // ConversationStore. Timer wakes use cached rows, without new IPC or observers.
+    func scheduleWarning(_ deadline: Int64?) {
+        guard deadline != warningDeadline else { return }
+        warningTask?.cancel()
+        warningTask = nil
+        warningDeadline = deadline
+        guard let deadline else { return }
+        let delay = max(1, deadline - Int64(Date.now.timeIntervalSince1970 * 1000))
+        warningTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            warningDeadline = nil
+            warningTask = nil
+            refreshSpeed()
+        }
+    }
+
     func renderSpeed() {
         let rows = speedReading.sessions
         speedFace?.update(
             speed: speedReading.speed, count: rows.count,
             colors: rows.prefix(5).map { WorkspaceStyle.toolColor($0.client) },
             fast: speedReading.fast, cooling: cooling)
+        speedFace?.setWarning(speedReading.warning)
         details?.update(speedReading)
     }
 

@@ -1,5 +1,5 @@
 // [INPUT]: Shared HUD preferences, placement, audio service and system motion settings.
-// [OUTPUT]: Shared theme, instrument and layout switches, a sliding preset indicator and a stepped volume control with live preview and on-demand output guidance.
+// [OUTPUT]: Shared theme, instrument and layout switches, independent stall sound, a sliding preset indicator and a stepped volume control with live preview and on-demand output guidance.
 // [POS]: The HUD pane operates without any ledger requests.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -52,7 +52,14 @@ extension PrefSession {
                     prefs.soundEnabled = enabled
                     sound.preview(preferences: prefs)
                 }]
-                if prefs.soundEnabled {
+                if prefs.speedEnabled {
+                    let issue = prefs.stallSoundEnabled ? sound.stallError.map { $0 + " " + L("hud.sound.recover") } : nil
+                    controls.append(Pref.toggleRow("hud.stall.sound", value: prefs.stallSoundEnabled, issue: issue) { enabled in
+                        prefs.stallSoundEnabled = enabled
+                        if enabled { sound.playStallAlert(theme: prefs.theme, volume: prefs.volume) }
+                    })
+                }
+                if prefs.soundEnabled || (prefs.speedEnabled && prefs.stallSoundEnabled) {
                     let volume = PrefVolume(prefs)
                     controls.append(Pref.row([Pref.text(L("hud.volume")), Pref.space(), volume]))
                 }
@@ -143,7 +150,8 @@ private final class PrefVolume: NSView {
         slider.action = #selector(changeVolume)
         slider.minValue = 0
         slider.maxValue = 1
-        slider.isContinuous = true
+        // Preview a longer stall sound only once when a drag ends.
+        slider.isContinuous = prefs.soundEnabled
         slider.setAccessibilityLabel(L("hud.volume"))
         percentage.alignment = .right
         percentage.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
@@ -171,6 +179,10 @@ private final class PrefVolume: NSView {
         slider.doubleValue = value
         guard value != prefs.volume else { return }
         prefs.volume = value
-        HUDSound.shared.preview(preferences: prefs)
+        if prefs.soundEnabled {
+            HUDSound.shared.preview(preferences: prefs)
+        } else if prefs.speedEnabled && prefs.stallSoundEnabled {
+            HUDSound.shared.playStallAlert(theme: prefs.theme, volume: value)
+        }
     }
 }

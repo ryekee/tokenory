@@ -8,7 +8,7 @@ Fonts/: 统计界面从 App 内加载 Maple Mono NF CN SemiBold，HUD 启动时�
 Kubai-Icons-LICENSE.txt: Duo Tone 功能图标的 Kubai MIT 许可证。
 Kubai-Icons-Skill-LICENSE.txt: 本次 Kubai Line 移动下载、菜单与工具栏图标、下月预测的望远镜与三枚速度页 Kubai 双色图标使用的原始授权。
 LobeHub-Icons-LICENSE.txt: 图标生成器复制的 LobeHub 许可证。
-Assets.xcassets/: HUDGlassTick.dataset 提供液态玻璃轻触音效。生成的品牌素材、单色模板、双色功能图标、应用图标、同源的 MenuBarIcon 与 MenuBarIconTemplate，以及与 WorkspaceStyle.selection 同步的原生深浅蓝色强调色。HUDDrumClick.dataset、HUDRamsFlap.dataset 和 HUDNixieRelay.dataset 分别包含 44.1 kHz 单声道的滚轮声、翻页声和继电器声。
+Assets.xcassets/: 四组 HUD*Stall.dataset 保存各主题的停滞提醒采样。HUDGlassTick.dataset 提供液态玻璃轻触音效。生成的品牌素材、单色模板、双色功能图标、应用图标、同源的 MenuBarIcon 与 MenuBarIconTemplate，以及与 WorkspaceStyle.selection 同步的原生深浅蓝色强调色。HUDDrumClick.dataset、HUDRamsFlap.dataset 和 HUDNixieRelay.dataset 分别包含 44.1 kHz 单声道的滚轮声、翻页声和继电器声。
 AppIcon.icon/: Icon Composer 应用图标源。
 
 

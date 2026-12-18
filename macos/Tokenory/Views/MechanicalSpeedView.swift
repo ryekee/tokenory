@@ -1,4 +1,4 @@
-// [INPUT]: Live local conversation totals, tool colors, confirmed Fast evidence and native pointer events.
+// [INPUT]: Live local conversation totals, tool colors, confirmed Fast evidence, session warning level and native pointer events.
 // [OUTPUT]: Second press closes details without navigating, a shared integer readout with F1 lamps, Rams dial, plasma meter or transparent glass gauge.
 // [POS]: Nonactivating speed face. The panel owner handles positioning, details and the cooling deadline.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -76,6 +76,7 @@ final class MechanicalSpeedView: NSView {
     private var dial: RamsDialView?
     private var neon: NixieSpeedView?
     private var glass: GlassHUDSpeedView?
+    private let warning: SpeedWarningLamp
     private var lamps: [CALayer] = []
     private var speed: Double?
     private var count = 0
@@ -95,6 +96,7 @@ final class MechanicalSpeedView: NSView {
 
     init(preferences: HUDPreferences) {
         self.preferences = preferences
+        warning = SpeedWarningLamp(theme: preferences.theme)
         let size: CGSize = switch preferences.theme {
         case .rams: RamsHardware.windowSize(compact: preferences.compact, speed: true)
         case .nixie: NixieHardware.windowSize(compact: preferences.compact, speed: true)
@@ -128,6 +130,7 @@ final class MechanicalSpeedView: NSView {
             layer?.addSublayer(lamp)
             lamps.append(lamp)
         }
+        addSubview(warning)
         layoutLamps()
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
@@ -157,6 +160,17 @@ final class MechanicalSpeedView: NSView {
         glass?.frame = shell
         neon?.frame = shell
         dial?.layout(in: shell, compact: preferences.compact)
+        let center: CGPoint
+        if let glass {
+            center = CGPoint(x: shell.minX + glass.warningX, y: bounds.midY)
+        } else if neon != nil {
+            center = CGPoint(x: shell.maxX - 16, y: shell.midY + 19)
+        } else if dial != nil {
+            center = CGPoint(x: preferences.compact ? 26 : 29, y: 27)
+        } else {
+            center = CGPoint(x: 79, y: 38)
+        }
+        warning.setFrameOrigin(CGPoint(x: center.x - warning.bounds.midX, y: center.y - warning.bounds.midY))
         guard !lamps.isEmpty else { return }
         // Keep the readout fixed. Distribute all 18 segments inside the remaining recess.
         let step = (track.width - 7) / CGFloat(lamps.count)
@@ -205,9 +219,18 @@ final class MechanicalSpeedView: NSView {
         needsDisplay = true
     }
 
+    func setWarning(_ level: Int) {
+        guard level != warning.level else { return }
+        glass?.showsWarning = level != 0
+        warning.display(level, animated: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        updateLabel()
+    }
+
     @objc private func updateLabel() {
         setAccessibilityLabel(L("conversation.throughput"))
-        setAccessibilityValue(warming ? L("conversation.waiting") : digits + " tok/s")
+        var value = warming ? L("conversation.waiting") : digits + " tok/s"
+        if warning.level > 0 { value += ", " + L(warning.level == 1 ? "hud.stall.amber" : "hud.stall.red") }
+        setAccessibilityValue(value)
         let actions = [NSAccessibilityCustomAction(name: L("nav.conversations")) { [weak self] in
             self?.onAccessibilityOpenConversations?()
             return true
@@ -223,6 +246,7 @@ final class MechanicalSpeedView: NSView {
     @objc private func syncLights() {
         guard !suspended, window != nil else { return }
         let animated = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !animated { warning.stop() }
         lights.set(speed: speed ?? 0, animated: animated && !(lamps.isEmpty && warming),
                    cooling: cooling || warming || lamps.isEmpty)
         renderLights()
@@ -297,6 +321,7 @@ final class MechanicalSpeedView: NSView {
 
     func suspend() {
         suspended = true
+        setWarning(0)
         cooling = false
         stopFrames()
         lamps.first?.removeAllAnimations()
@@ -429,5 +454,161 @@ final class MechanicalSpeedView: NSView {
             (String(count) as NSString).draw(at: NSPoint(x: 26 + CGFloat(displayed) * 5, y: 42 - font.ascender),
                 withAttributes: [.font: font, .foregroundColor: NSColor.hud(0.72, 0.84, 1)])
         }
+    }
+}
+
+// The bezel remains visible on the two physical instruments when the lamp is off.
+@MainActor
+private final class SpeedWarningLamp: NSView {
+    private let light = CALayer()
+    private let ring = CAShapeLayer()
+    private let theme: HUDTheme
+    private let amber, red: CGColor
+    private(set) var level = 0
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    private static func ink(_ rgb: Int) -> CGColor {
+        NSColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                blue: CGFloat(rgb & 255) / 255, alpha: 1).cgColor
+    }
+
+    init(theme: HUDTheme) {
+        self.theme = theme
+        let diameter: CGFloat
+        switch theme {
+        case .mechanical: (diameter, amber, red) = (11, Self.ink(0xffbe38), Self.ink(0xff4733))
+        case .rams: (diameter, amber, red) = (7, Self.ink(0xffa615), Self.ink(0xff3818))
+        case .nixie: (diameter, amber, red) = (8, Self.ink(0xffb31f), Self.ink(0xff2713))
+        case .liquidGlass: (diameter, amber, red) = (8, Self.ink(0xffb527), Self.ink(0xff5349))
+        }
+        super.init(frame: NSRect(x: 0, y: 0, width: 32, height: 32))
+        wantsLayer = true
+        let inset = (bounds.width - diameter) / 2
+        let lens = bounds.insetBy(dx: inset, dy: inset)
+        if theme == .rams || theme == .nixie {
+            let bezel = CAGradientLayer()
+            bezel.frame = lens.insetBy(dx: -1.6, dy: -1.6)
+            bezel.cornerRadius = bezel.frame.width / 2
+            bezel.colors = [Self.ink(0x161613), Self.ink(0x353331), Self.ink(theme == .rams ? 0xb3afa6 : 0x777775)]
+            layer?.addSublayer(bezel)
+        }
+        light.frame = lens
+        light.opacity = 0
+        light.shadowOffset = .zero
+        light.shadowOpacity = 0.95
+        light.shadowRadius = theme == .rams ? 2 : 4
+        layer?.addSublayer(light)
+        if theme == .mechanical {
+            configureTriangle()
+        } else {
+            configureLens()
+        }
+        if theme == .liquidGlass {
+            ring.frame = bounds
+            ring.fillColor = nil
+            ring.lineWidth = 1
+            ring.path = CGPath(ellipseIn: lens.insetBy(dx: -1, dy: -1), transform: nil)
+            ring.opacity = 0
+            layer?.addSublayer(ring)
+        }
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    private func configureTriangle() {
+        light.setAffineTransform(CGAffineTransform(scaleX: 0.8, y: 0.8))
+        let face = CAShapeLayer()
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: 5.5, y: 0.8))
+        path.addLine(to: CGPoint(x: 10.5, y: 10))
+        path.addLine(to: CGPoint(x: 0.5, y: 10))
+        path.closeSubpath()
+        face.frame = light.bounds
+        face.path = path
+        face.lineJoin = .round
+        face.strokeColor = NSColor.white.cgColor
+        face.lineWidth = 1.2
+        light.mask = face
+        for (y, height) in [(3.5, 3.8), (8.2, 1.35)] {
+            let mark = CALayer()
+            mark.frame = CGRect(x: 4.8, y: y, width: 1.4, height: height)
+            mark.backgroundColor = Self.ink(0x31180e)
+            mark.cornerRadius = 0.55
+            light.addSublayer(mark)
+        }
+    }
+
+    private func configureLens() {
+        let glass = theme == .liquidGlass
+        light.cornerRadius = light.bounds.width / 2
+        let optic = CAGradientLayer()
+        optic.frame = light.bounds
+        optic.cornerRadius = light.cornerRadius
+        optic.type = .radial
+        optic.startPoint = CGPoint(x: 0.4, y: 0.36)
+        optic.endPoint = CGPoint(x: 0.98, y: 0.98)
+        optic.colors = [NSColor.white.withAlphaComponent(glass ? 0.22 : 0.72).cgColor, NSColor.clear.cgColor,
+                        NSColor.black.withAlphaComponent(glass ? 0 : 0.44).cgColor]
+        light.addSublayer(optic)
+        if theme == .nixie {
+            let filament = CALayer()
+            filament.frame = CGRect(x: 2, y: 3, width: 4, height: 2)
+            filament.cornerRadius = 1
+            filament.backgroundColor = Self.ink(0xffeed0)
+            light.addSublayer(filament)
+        } else if glass {
+            light.borderColor = NSColor.white.withAlphaComponent(0.87).cgColor
+            light.borderWidth = 0.75
+        }
+    }
+
+    func stop() {
+        light.removeAllAnimations()
+        ring.removeAllAnimations()
+    }
+
+    func display(_ level: Int, animated: Bool) {
+        self.level = level
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        stop()
+        let color = level == 1 ? amber : red
+        light.backgroundColor = color
+        light.shadowColor = color
+        ring.strokeColor = color
+        light.opacity = level == 0 ? 0 : 1
+        guard level > 0, animated else { return }
+        let signal = CAKeyframeAnimation(keyPath: "opacity")
+        if level == 1 {
+            signal.values = [0.42, 1, 0.42]
+            signal.duration = 2.5
+            signal.repeatCount = .infinity
+            signal.calculationMode = .cubic
+        } else if theme == .liquidGlass {
+            let size = CABasicAnimation(keyPath: "transform.scale")
+            size.fromValue = 1
+            size.toValue = 2.65
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0.95
+            fade.toValue = 0
+            let group = CAAnimationGroup()
+            group.animations = [size, fade]
+            group.duration = 0.7
+            group.repeatCount = 2
+            group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            ring.add(group, forKey: "wave")
+            return
+        } else if theme == .nixie {
+            signal.values = [0.15, 1, 0.4, 1, 0.12, 0.15, 1, 0.88, 1]
+            signal.keyTimes = [0, 0.06, 0.1, 0.14, 0.32, 0.49, 0.54, 0.77, 1]
+            signal.duration = 0.72
+        } else {
+            signal.values = [0.16, 1, 1, 0.12, 0.12, 1, 1]
+            signal.keyTimes = [0, 0.1, 0.28, 0.39, 0.56, 0.68, 1]
+            signal.duration = 0.62
+        }
+        light.add(signal, forKey: "signal")
     }
 }

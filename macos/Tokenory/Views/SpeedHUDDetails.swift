@@ -1,5 +1,5 @@
 // [INPUT]: Active root sessions, their confirmed children and the speed panel's screen location.
-// [OUTPUT]: Logo-only tool identification and live breakdown in the same native glass shell as the menu.
+// [OUTPUT]: Logo-only tool identification and color-coded waiting durations and live breakdown in the same native glass shell as the menu.
 // [POS]: The speed controller owns visibility, data demand and the paused cooldown.
 import AppKit
 
@@ -21,6 +21,7 @@ final class SpeedHUDDetails {
     private var expanded = Set<UsageConversation.ID>()
     private var reading = SpeedHUDReading([])
     private var closed = false
+    private var waitTick: Task<Void, Never>?
 
     init(anchor: NSPanel, dismissed: @escaping () -> Void) {
         self.anchor = anchor
@@ -63,6 +64,7 @@ final class SpeedHUDDetails {
     func close() {
         guard !closed else { return }
         closed = true
+        waitTick?.cancel()
         if let local { NSEvent.removeMonitor(local) }
         if let outside { NSEvent.removeMonitor(outside) }
         local = nil
@@ -75,15 +77,25 @@ final class SpeedHUDDetails {
     func update(_ next: SpeedHUDReading) {
         guard let anchor, let screen = anchor.screen, !closed else { close(); return }
         reading = next
+        waitTick?.cancel()
+        let now = Int64(Date.now.timeIntervalSince1970 * 1000)
+        if let delay = next.waitingSince.values.map({ 60_000 - max(0, now - $0) % 60_000 }).min() {
+            waitTick = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                update(SpeedHUDReading(reading.sessions))
+            }
+        }
         let viewport = screen.visibleFrame.insetBy(dx: 8, dy: 8)
         let oldY = scroll.contentView.bounds.minY
         let w = width - 16
         var y: CGFloat = 0
         document.subviews.forEach { $0.removeFromSuperview() }
         func text(_ value: String, _ rect: CGRect, size: CGFloat = 12, secondary: Bool = false,
-                  number: Bool = false) {
+                  number: Bool = false, tint: NSColor? = nil) {
             let field = UI.label(value, size, secondary ? .regular : .medium,
                                  .white.withAlphaComponent(secondary ? 0.68 : 0.96))
+            if let tint { field.textColor = tint }
             if number {
                 field.font = .monospacedDigitSystemFont(ofSize: size, weight: .semibold)
                 field.alignment = .right
@@ -120,8 +132,24 @@ final class SpeedHUDDetails {
             icon.frame.origin = CGPoint(x: 10, y: y+10)
             icon.setAccessibilityElement(false)
             document.addSubview(icon)
-            text(session.name, CGRect(x: 34, y: y+8, width: w-148, height: 18), size: 13)
-            let value = rate(session.speed, fast: session.fast == true, at: y+8)
+            let value: String
+            if let since = next.waitingSince[id] {
+                let duration = Duration.seconds(max(0, now - since) / 1000)
+                value = LF("hud.stall.waiting", duration.formatted(.units(allowed: [.minutes], width: .abbreviated,
+                    fractionalPart: .hide(rounded: .down)).locale(Localization.locale)))
+                let color: NSColor = next.stalled[id] == nil ? .systemOrange : .systemRed
+                let width = min(150, ceil((value as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)]).width) + 4)
+                text(session.name, CGRect(x: 34, y: y+8, width: w-width-64, height: 18), size: 13)
+                text(value, CGRect(x: w-width-11, y: y+8, width: width, height: 18), number: true, tint: color)
+                if session.fast == true {
+                    let bolt = FastMark("hud.live.fast")
+                    bolt.frame = CGRect(x: w-width-24, y: y+9, width: 12, height: 14)
+                    document.addSubview(bolt)
+                }
+            } else {
+                text(session.name, CGRect(x: 34, y: y+8, width: w-148, height: 18), size: 13)
+                value = rate(session.speed, fast: session.fast == true, at: y+8)
+            }
             let button = action([tool, session.name, value].joined(separator: ", "), height: 34) { [weak self] in
                 self?.close()
                 openConversation(id)

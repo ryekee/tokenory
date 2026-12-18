@@ -1,16 +1,91 @@
 // [INPUT]: Isolated preferences, a simulated worker, real nonactivating panels and synthetic displays.
-// [OUTPUT]: Stable metric switching, paired motion, speed-only demand, live detail disclosure, cooldown and preference regressions.
+// [OUTPUT]: Stable metric switching, paired motion, speed-only demand, live detail disclosure, stall deadlines, one-shot alerts, cooldown and preference regressions.
 import AppKit
 import XCTest
 @testable import Tokenory
 
 @MainActor
 final class PairedHUDTests: XCTestCase {
-    private func row(_ id: String, speed: Double?) -> ConversationSummary {
-        .init(client: "codex", id: id, title: "Conversation " + id, model: nil, lastMs: 0,
+    private func row(_ id: String, speed: Double?, last: Int64 = 0) -> ConversationSummary {
+        .init(client: "codex", id: id, title: "Conversation " + id, model: nil, lastMs: last,
               expiresMs: Int64(Date.now.timeIntervalSince1970 * 1000) + 60_000, turnCount: 0,
               durationMs: 0, speed: speed, averageSpeed: nil, tokens: 0, cost: nil, partial: false,
               requests: nil, records: 0, children: [.init(id: "child", name: "Worker", speed: 20, fast: false)])
+    }
+
+    func testStallDeadlinesAndOneShotRecovery() {
+        let start: Int64 = 1_700_000_000_000
+        let a = row("waiting", speed: nil, last: start)
+        let b = row("running", speed: 88, last: start)
+        func at(_ elapsed: Int64, _ rows: [ConversationSummary]) -> SpeedHUDReading {
+            SpeedHUDReading(rows, now: Date(timeIntervalSince1970: Double(start + elapsed)/1000))
+        }
+        XCTAssertEqual(at(59_999, [a]).warning, 0)
+        XCTAssertEqual(at(0, [a]).deadlineMs, start + 60_000)
+        XCTAssertEqual(at(60_000, [a]).warning, 1)
+        XCTAssertEqual(at(60_000, [a]).deadlineMs, start + 180_000)
+        XCTAssertEqual(at(179_999, [a]).warning, 1)
+        let red = at(180_000, [a,b])
+        XCTAssertEqual(red.warning, 2)
+        XCTAssertEqual(red.speed, 88)
+        XCTAssertNil(red.deadlineMs)
+        XCTAssertEqual(red.stalled, [a.conversationID: start])
+        XCTAssertEqual(at(180_000, [row("zero", speed: 0, last: start)]).warning, 0)
+        XCTAssertEqual(at(180_000, [row("waiting", speed: nil, last: start+179_000)]).warning, 0)
+        var alerts = HUDStallAlerts()
+        XCTAssertTrue(alerts.consume(red, uptime: 1))
+        let batch = at(182_000, [a,b,row("other", speed: nil, last: start+2_000)])
+        XCTAssertFalse(alerts.consume(batch, uptime: 3))
+        XCTAssertFalse(alerts.consume(batch, uptime: 30))
+        XCTAssertFalse(alerts.consume(at(200_000, [b]), uptime: 40))
+        XCTAssertTrue(alerts.consume(at(400_000, [row("waiting", speed: nil, last: start+220_000)]), uptime: 221))
+        XCTAssertEqual(SpeedHUDReading([a], now: .now.addingTimeInterval(100)).warning, 0)
+    }
+
+    func testStallWarningChangesWithoutPollingAndKeepsLiveSpeedVisible() async throws {
+        actor Feed {
+            var rows: [ConversationSummary] = []
+            var reads = 0
+            func set(_ next: [ConversationSummary]) { rows = next }
+            func load() -> ConversationReport {
+                reads += 1
+                return .init(revision: 1, total: rows.count, sessions: rows, turns: [], details: [], timings: [])
+            }
+        }
+        let feed = Feed()
+        let store = ConversationStore { _ in await feed.load() }
+        let name = "HUD-stall-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let p = HUDPreferences(defaults: defaults)
+        p.enabled = false
+        p.speedEnabled = true
+        p.stallSoundEnabled = false
+        let hud = HUDController(preferences: p, store: UsageStore(conversations: store), reduceMotion: { true })
+        let active = row("fast", speed: 123)
+        let waiting = row("idle", speed: nil, last: Int64(Date.now.timeIntervalSince1970 * 1000)-179_400)
+        await feed.set([active,waiting])
+        hud.start()
+        defer { hud.stop() }
+        func wait(_ predicate: () -> Bool) async throws {
+            for _ in 0..<120 {
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTFail("Speed HUD did not settle")
+        }
+        try await wait { store.live.count == 2 }
+        try await wait { hud.speedPanel?.isVisible == true }
+        let face = try XCTUnwrap(hud.speedPanel?.contentView as? MechanicalSpeedView)
+        try await wait { (face.accessibilityValue() as? String)?.contains(L("hud.stall.red")) == true }
+        XCTAssertTrue(hud.speedPanel?.isVisible == true)
+        let reads = await feed.reads
+        XCTAssertEqual(reads, 1)
+        await feed.set([active])
+        store.changed()
+        try await wait { face.accessibilityValue() as? String == "123 tok/s" }
+        XCTAssertTrue(hud.speedPanel?.isVisible == true)
+        XCTAssertTrue(hud.speedPanel?.contentView === face)
     }
 
     func testSumBeforeRoundingAndCooldownPause() {
@@ -127,7 +202,7 @@ final class PairedHUDTests: XCTestCase {
         conversations.setMenuVisible(false)
         let menu = try XCTUnwrap(face.menu as? HUDContextMenu)
         menu.menuNeedsUpdate(menu)
-        menu.performActionForItem(at: 4)
+        menu.performActionForItem(at: try XCTUnwrap(menu.items.firstIndex { $0.title == L("hud.compact") }))
         try await wait { base.frame.width == 200 && speed.frame.width == base.frame.width }
         XCTAssertEqual(speed.frame.minX, base.frame.minX, accuracy: 0.5)
         XCTAssertEqual(speed.frame.maxX, base.frame.maxX, accuracy: 0.5)

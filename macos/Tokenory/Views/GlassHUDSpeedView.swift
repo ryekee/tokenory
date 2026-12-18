@@ -1,4 +1,4 @@
-// [INPUT]: Rounded throughput, calibrated spring position, root colors and explicit Fast evidence.
+// [INPUT]: Warning lamp visibility, rounded throughput, calibrated spring position, root colors and explicit Fast evidence.
 // [OUTPUT]: Rounded readings and a system-font unit for the same glass surface as the odometer.
 // [POS]: MechanicalSpeedView owns input and frame scheduling. Only the arc and tip move each frame.
 import AppKit
@@ -20,6 +20,14 @@ final class GlassHUDSpeedView: NSView {
     private var cooling = false
     private var gauge = CGRect.zero
     private var unitX: CGFloat = 0
+    var showsWarning = false {
+        didSet { if showsWarning != oldValue { needsDisplay = true } }
+    }
+    // Side-by-side glass can be narrower than the standalone compact gauge.
+    var warningX: CGFloat {
+        tight ? min(127, bounds.width - 40) : 153
+    }
+
     private var tight: Bool { bounds.width < 200 }
     private var small: Bool { tight || bounds.height < 50 }
     private var inset: CGFloat { tight ? 10 : 14 }
@@ -160,7 +168,8 @@ final class GlassHUDSpeedView: NSView {
         label.draw(at: CGPoint(x: x, y: bounds.midY - labelSize.height/2),
                    withAttributes: [.font: font, .foregroundColor: MenuGlassTokens.primaryInk])
         let d: CGFloat = tight ? 8 : 10
-        let room = x - 5 - (unitX + unitSize.width + 4)
+        let leading = showsWarning ? warningX + 7 : unitX + unitSize.width + 4
+        let room = x - 5 - leading
         let n = min(5, count)
         guard room >= d else { return }
         let pitch = min(d * 0.64, (room - d) / CGFloat(max(1, n-1)))

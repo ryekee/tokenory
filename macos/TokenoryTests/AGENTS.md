@@ -15,6 +15,7 @@ DeviceCloudSyncTests.swift: 验证独立设备授权、暂停与撤回、请求�
 GlassHUDTests.swift: 核对紧凑模式中英文 Token 缩写、单位进位和双表等宽。验证可见读数与轻触声同步、静音和切换指标时停止。液态玻璃组合、分离、紧凑模式、明细、冷却和中断收回。
 NixieHUDTests.swift: 验证辉光主题选择、固定管位、暗管、零美元、并发灯与 Fast 灯的实际颜色、数字管点亮、长数字扩宽、拨杆、音效开关与冷却。
 RamsPanelTests、RamsFlapTests、RamsDialTests、RamsSoundTests: 验证拉姆斯费用与 Tokens 翻片配色、布局与按键、翻片中断、并发分档、计数窗和主题音效切换。
+RamsSoundTests.swift 与 PairedHUDTests.swift 覆盖主题停滞音、重试、阈值、去重、警示和恢复期间时速表保持可见。
 PairedHUDTests.swift: 验证紧凑版切换指标时双表与拨杆位置不变、主题切换、双表、冷却、数据订阅和明细展开。
 CompactMechanicalHUDTests.swift: 验证紧凑机械双键与长读数。
 HUDShiftLightsTests.swift: 验证灯带刻度、峰值保持和稳定停帧。

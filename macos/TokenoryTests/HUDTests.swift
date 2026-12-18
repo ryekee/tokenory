@@ -525,7 +525,23 @@ final class HUDTests: XCTestCase {
             panel.sendEvent(event)
             timer.invalidate()
             XCTAssertEqual(events, [true, false])
-            XCTAssertEqual(menu.items[4].state, prefs.compact ? .on : .off)
+            XCTAssertEqual(menu.item(withTitle: L("hud.compact"))?.state, prefs.compact ? .on : .off)
+        }
+    }
+
+    func testStallPreferencesInheritMuteOnceAndRemainIndependent() throws {
+        for existingSound in [false, true] {
+            let name = "HUD-stall-" + UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+            defer { defaults.removePersistentDomain(forName: name) }
+            defaults.set(existingSound, forKey: "hud.soundEnabled")
+            let prefs = HUDPreferences(defaults: defaults)
+            XCTAssertEqual(prefs.stallSoundEnabled, existingSound)
+            prefs.soundEnabled.toggle()
+            let restored = HUDPreferences(defaults: defaults)
+            XCTAssertEqual(restored.stallSoundEnabled, existingSound)
+            restored.stallSoundEnabled.toggle()
+            XCTAssertEqual(HUDPreferences(defaults: defaults).stallSoundEnabled, !existingSound)
         }
     }
 

@@ -1,11 +1,15 @@
 // [INPUT]: Live root sessions with worker-folded child rates and screen-relative case frames.
-// [OUTPUT]: Exact aggregate, independent warming/cooling state and inward speedometer placement.
+// [OUTPUT]: Exact aggregate, per-session waiting deadlines, independent warming/cooling state and inward speedometer placement.
 // [POS]: Pure presentation policy. No lifetime usage or timers.
 import Foundation
 
 struct SpeedHUDReading: Equatable {
     let sessions: [ConversationSummary]
     let speed: Double?
+    private(set) var waitingSince: [UsageConversation.ID: Int64] = [:]
+    private(set) var stalled: [UsageConversation.ID: Int64] = [:]
+    private(set) var deadlineMs: Int64?
+    var warning: Int { stalled.isEmpty ? (waitingSince.isEmpty ? 0 : 1) : 2 }
     var fast: Bool { sessions.contains { $0.fast == true } }
 
     init(_ rows: [ConversationSummary], now: Date = .now) {
@@ -13,6 +17,35 @@ struct SpeedHUDReading: Equatable {
         sessions = rows.filter { ($0.expiresMs ?? 0) > ms }
         let rates = sessions.compactMap(\.speed).filter { $0.isFinite && $0 >= 0 }
         speed = rates.isEmpty ? nil : rates.reduce(0, +)
+        // The worker folds child activity and measured rates into the root. A zero
+        // reading is distinct from "waiting". New activity restarts the quiet period.
+        for row in sessions where row.speed == nil && row.lastMs > 0 {
+            guard let expiry = row.expiresMs, row.lastMs < expiry else { continue }
+            let elapsed = ms - row.lastMs
+            if elapsed >= 60_000 { waitingSince[row.conversationID] = row.lastMs }
+            if elapsed >= 180_000 {
+                stalled[row.conversationID] = row.lastMs
+            } else {
+                let threshold: Int64 = elapsed < 60_000 ? 60_000 : 180_000
+                if expiry - row.lastMs > threshold {
+                    deadlineMs = min(deadlineMs ?? .max, row.lastMs + threshold)
+                }
+            }
+        }
+    }
+}
+
+// A batch of concurrent stalls makes one sound. Changes to the face, layout
+// or the detail subscription must never replay an already signalled wait.
+struct HUDStallAlerts {
+    private var active: [UsageConversation.ID: Int64] = [:]
+    private var lastAlert: TimeInterval?
+    mutating func consume(_ reading: SpeedHUDReading, uptime: TimeInterval) -> Bool {
+        defer { active = reading.stalled }
+        guard reading.stalled.contains(where: { active[$0.key] != $0.value }),
+              lastAlert.map({ uptime - $0 >= 5 }) ?? true else { return false }
+        lastAlert = uptime
+        return true
     }
 }
 

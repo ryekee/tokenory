@@ -1,5 +1,5 @@
 // [INPUT]: UserDefaults and HUD/Settings controls.
-// [OUTPUT]: Shared theme, paired instrument layout, size, independent anchors and persistent visibility, optional idle hiding, placement, metric and audio settings.
+// [OUTPUT]: Shared theme, paired instrument layout, size, independent anchors and persistent visibility, optional idle hiding, stall alert sound, placement, metric and audio settings.
 // [POS]: Main-actor preferences boundary for both HUD instruments.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -49,6 +49,7 @@ final class HUDPreferences {
     var theme: HUDTheme { didSet { defaults.set(theme.rawValue, forKey: "hud.theme") } }
     var compact: Bool { didSet { defaults.set(compact, forKey: "hud.compact") } }
     var speedEnabled: Bool { didSet { defaults.set(speedEnabled, forKey: "hud.speedometer.enabled") } }
+    var stallSoundEnabled: Bool { didSet { defaults.set(stallSoundEnabled, forKey: "hud.stall.sound") } }
     var pairing: HUDPairing { didSet { defaults.set(pairing.rawValue, forKey: "hud.pairingMode") } }
     var speedAnchor: HUDDockAnchor {
         didSet {
@@ -130,7 +131,13 @@ final class HUDPreferences {
             pinnedDisplayID = nil
         }
         metric = HUDMetric(rawValue: defaults.string(forKey: "hud.metric") ?? "") ?? .tokens
-        soundEnabled = defaults.bool(forKey: "hud.soundEnabled")
+        let sound = defaults.bool(forKey: "hud.soundEnabled")
+        soundEnabled = sound
+        // Respect the existing mute setting on upgrade, then keep both controls independent.
+        if defaults.object(forKey: "hud.stall.sound") == nil {
+            defaults.set(sound, forKey: "hud.stall.sound")
+        }
+        stallSoundEnabled = defaults.bool(forKey: "hud.stall.sound")
         let stored = defaults.object(forKey: "hud.volume") as? Double ?? 0.35
         volume = stored.isFinite ? min(1, max(0, stored)) : 0.35
     }
