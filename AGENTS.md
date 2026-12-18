@@ -15,6 +15,7 @@ Swift 6 + AppKit + Rust + SQLite + Sparkle 2.10.1
 - `assets/duotone/`：与移动端共用图形的 Kubai 双色功能图标，由 `script/generate_duotone_icons.mjs` 生成桌面主题的明暗素材。
 - `assets/brand/`：产品图标和原生品牌资源的生成源；providers 为生成的全量供应商品牌源。
 - `script/`：构建、资源生成、签名和发布入口。`sync_pricing.py` 由 `.github/workflows/pricing.yml` 定时执行，独立维护两份在线费率表。
+- `macos/Tokenory/Services/UpdateOutcome.swift` 记录 Sparkle 安装交接并识别跨启动结果。`Views/UpdateNotice.swift` 显示图文更新通告、停滞在旧版本时的恢复入口及设置内回看。内容来自 `Resources/UpdateNotice.json`。
 - `DESIGN.md`：UI/UX 设计规范与验收清单。
 - `site/`：双语官网、交互式 HUD 演示和正式发布记录。
 - `local-data/design-assets/`：本地设计原型、草图和审阅记录。
@@ -23,6 +24,7 @@ Swift 6 + AppKit + Rust + SQLite + Sparkle 2.10.1
 - 原生 HUD：机械表盘、拉姆斯、辉光与液态玻璃共用主题偏好、手势和停靠。GlassHUDView 复用菜单栏材质，组合双表时共用一个窗口。拉姆斯使用 RamsFlapView、RamsDialView 和 RamsHardware，翻片落下时播放独立音效。辉光双表共用 NixieTubeView 与 NixieHardware，NixieReadoutView 和 NixieSpeedView 分别展示当日读数与实时速度。`Views/MechanicalHUDView.swift` 提供标准和紧凑里程表，`Views/MechanicalSpeedView.swift` 显示整数总吞吐量和 18 段灯带，时速表按根对话最后活动计算黄灯和红灯，HUDSound 独立播放四款主题停滞提示音。`Views/SpeedHUDDetails.swift` 单击展开对话与子代理，`Services/SpeedHUDState.swift` 计算速度、冷却及相对位置。菜单栏与时速表复用 ConversationStore，单独显示时速表使用 speedOnly 轻量读取。`Services/HUDController.swift` 负责成组或独立停靠；处理闲置自动隐藏、用量唤醒和屏幕跟随或固定。`Views/HUDContextMenu.swift` 提供双表共用的原生右键菜单，展开期间暂停里程表自动隐藏与时速表冷却。滚轮或试听音效播放失败时，后续播放可重试。界面和交互约定见 `DESIGN.md`。
 
 ## 入口和约束
+- 每次桌面发版按 [RELEASE.md](RELEASE.md) 准备应用内双语图文通告、逐项 Kubai 悬停动效及对外短说明。运行 `script/check_update_notice.py`，核对升级、重试、取消和新安装行为。用户要亲自验证升级时，保留本机旧版及其偏好，不代为检查或升级。
 - `macos/project.yml`：XcodeGen 项目源。不要手改生成的 Xcode 项目。
 - `cli/Cargo.toml`：Rust workspace。
 - 用户说「把最新的 build 开起来」时，运行 `./script/build_and_run.sh`。默认构建 Release，在临时目录完成 Developer ID 签名、严格验签及 CloudKit Production 权限核对。验证通过后退出旧版和本项目的 QA 实例，打开 `.build/trials/latest/Tokenory.app`。确认新窗口可见后，再将本项目的临时 QA 应用移到废纸篓。

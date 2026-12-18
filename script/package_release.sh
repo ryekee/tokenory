@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Build a signed, notarized GitHub release with bilingual Sparkle notes.
+# Build a signed, notarized GitHub release with checked in-app and bilingual Sparkle notes.
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 NOTES="${1:?usage: package_release.sh RELEASE_NOTES.json}"
+python3 ./script/check_update_notice.py
 SIGNING_TEMP="$(mktemp -d)"
 NOTES_SNAPSHOT="$SIGNING_TEMP/release-notes.json"
 trap 'rm -f "$NOTES_SNAPSHOT" "$SIGNING_TEMP/embedded.provisionprofile" "$SIGNING_TEMP/CloudKit.entitlements"; rmdir "$SIGNING_TEMP"' EXIT
@@ -19,6 +20,7 @@ fi
 IDENTITY="$(python3 ./script/cloudkit_release_profile.py prepare "${PROFILE_OPTIONS[@]}")"
 TOKENORY_CONFIGURATION=Release ./script/build.sh
 BUILT_APP="$ROOT_DIR/.build/xcode/Build/Products/Release/Tokenory.app"
+python3 ./script/check_update_notice.py --app "$BUILT_APP"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$BUILT_APP/Contents/Info.plist")"
 SUFFIX=""
 if [[ "${TOKENORY_RELEASE_BUILD_SUFFIX:-0}" == 1 ]]; then
