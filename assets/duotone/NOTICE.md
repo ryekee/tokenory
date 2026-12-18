@@ -19,3 +19,8 @@ light AccentColor in light appearance and a muted blue in dark appearance.
 The main/supporting colors are #2E579E / #ABBCD8 in light appearance and
 #7899CE / #C9D6EB in dark appearance. The supporting colors are 40%
 of each main color over white.
+
+The update notice also uses Kubai Duotone menu, mouse-pointer-click and bell
+examples under the bundled Kubai Icons Skill License. Run
+`node script/generate_duo_motion.mjs` to regenerate the 20-frame strips used
+for hover and press feedback.
