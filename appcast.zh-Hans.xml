@@ -3,17 +3,18 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.4.2</title>
-            <pubDate>Fri, 18 Dec 2026 14:06:19 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.4.2</link>
-            <sparkle:version>44</sparkle:version>
-            <sparkle:shortVersionString>0.4.2</sparkle:shortVersionString>
+            <title>0.4.3</title>
+            <pubDate>Fri, 18 Dec 2026 17:20:35 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.4.3</link>
+            <sparkle:version>45</sparkle:version>
+            <sparkle:shortVersionString>0.4.3</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.4.2/Tokenory-0.4.2-macOS-arm64.zip" length="22236465" type="application/octet-stream" sparkle:edSignature="2owaM2w9+AV4ROf5YlWPQOGmDiA3oFogNKfensZKxDCya61g0DC/aekQbfYTyjI7yZ+UR4v4wRjaxiqVvVRvBA==" />
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.4.3/Tokenory-0.4.3-macOS-arm64.zip" length="22457108" type="application/octet-stream" sparkle:edSignature="xnuB02FIgMOCcio9H0X+iNVuYTevtxn3nzZve8XkFq2A/5LQnJ8uhijNdpuT7cyhR3LCJ4SWuTr3lEncTx4pBQ==" />
         <description xml:lang="zh-Hans" sparkle:format="markdown">## 新功能
 
-- 会话等待 1 分钟后，时速表亮黄灯。满 3 分钟亮红灯，可播放一次当前主题的提示音。点击时速表查看等待时长。
+- 升级后可查看图文更新通告。这次还汇总了 0.4.0 以来的新功能。
+- 如果更新未完成，可以重试或手动下载。
 </description></item>
     </channel>
 </rss>
