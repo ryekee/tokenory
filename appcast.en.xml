@@ -3,22 +3,17 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.4.1</title>
-            <pubDate>Thu, 17 Dec 2026 23:47:57 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.4.1</link>
-            <sparkle:version>43</sparkle:version>
-            <sparkle:shortVersionString>0.4.1</sparkle:shortVersionString>
+            <title>0.4.2</title>
+            <pubDate>Fri, 18 Dec 2026 14:06:19 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.4.2</link>
+            <sparkle:version>44</sparkle:version>
+            <sparkle:shortVersionString>0.4.2</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.4.1/Tokenory-0.4.1-macOS-arm64.zip" length="22109438" type="application/octet-stream" sparkle:edSignature="23qps+MP5nMVD1lDy3BlZrFz0kuDzRGYOrTxsLZy7gOLHXW1/GkS+vwyJiBueeXGu4xdtze67Xji2ckRTn0QBA==" />
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.4.2/Tokenory-0.4.2-macOS-arm64.zip" length="22236465" type="application/octet-stream" sparkle:edSignature="2owaM2w9+AV4ROf5YlWPQOGmDiA3oFogNKfensZKxDCya61g0DC/aekQbfYTyjI7yZ+UR4v4wRjaxiqVvVRvBA==" />
         <description xml:lang="en" sparkle:format="markdown">## New Features
 
-- Right-click either HUD to toggle instruments, switch themes or change Compact mode. This menu replaces triple-click actions.
-- Compact Liquid Glass HUDs are narrower, with abbreviated token counts and ticks that follow the digits.
-
-## Fixes
-
-- Double-click the odometer to open the main window immediately. Repeated clicks on the speedometer only toggle details.
+- The speedometer turns its warning light amber after a session waits for 1 minute, then red at 3 minutes with an optional one-time sound for your theme. Click the speedometer to see how long each session has been waiting.
 </description></item>
     </channel>
 </rss>
