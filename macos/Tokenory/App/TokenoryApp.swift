@@ -1,5 +1,5 @@
 // [INPUT]: AppKit window controllers and native window lifecycle events.
-// [OUTPUT]: Single-copy launch handoff, dashboard access, HUD navigation to Conversations or a single thread and direct access to HUD settings.
+// [OUTPUT]: Single-copy launch handoff, upgrade feedback, dashboard access, HUD navigation to Conversations or a single thread and direct access to HUD settings.
 import AppKit
 import Combine
 
@@ -138,11 +138,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         clockObserver = SystemClockObserver { UsageStore.shared.systemClockChanged() }
         UsageStore.shared.start()
         HUDController.shared.start()
-        UpdateChecker.shared.start()
-        if ProcessInfo.processInfo.arguments.contains("--show-dashboard")
+        let outcome = UpdateChecker.shared.startForApplication { UpdateNoticeController.shared.present($0) }
+        if outcome != nil || ProcessInfo.processInfo.arguments.contains("--show-dashboard")
             || (MenuBarIconStyle.current() == .hidden && !loginLaunch) {
             showDashboard()
         }
+        if let outcome { UpdateNoticeController.shared.present(outcome) }
     }
     @objc private func reopenDashboard(_ notification: Notification) { showDashboard() }
 

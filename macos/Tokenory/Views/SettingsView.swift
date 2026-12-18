@@ -1,4 +1,4 @@
-// [INPUT]: 接收用量存储、更新服务、菜单栏图标偏好及系统登录项状态。
+// [INPUT]: 接收用量存储、本版更新通告、更新服务、菜单栏图标偏好及系统登录项状态。
 // [OUTPUT]: 移动端分页直接展示下载面板，独立于总览入口的隐藏状态。保存采集设置时自动去重。设置侧栏显示待处理错误，切换分区时从首张卡片的顶边距开始显示。价格目录按分区加载，区分费率刷新失败和重估预览失败，已过期的重估预览自动重读，写入仍由用户确认。
 // [POS]: 设置窗口按就绪的滚动区域宽度布局卡片，价格目录交给 PriceCatalogView 展示。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -703,6 +703,7 @@ extension PrefSession {
         version.setContentCompressionResistancePriority(.required, for: .horizontal)
         let about = Pref.row([
             icon, Pref.column([Pref.text("Tokenory", size: 17, weight: .semibold), version], gap: 4),
+            Pref.button(L("notice.review")) { UpdateNoticeController.shared.review() },
             Pref.button(L("update.check"), enabled: updates.canCheckForUpdates, updates.check)
         ], gap: 14)
         var settings = [Pref.toggleRow("update.automatic", value: updates.automaticallyChecksForUpdates, issue: updates.startupError, change: updates.setAutomaticChecks)]

@@ -4,6 +4,12 @@ Native macOS utility for checking AI usage and USD cost estimates. Preserve the 
 
 Use a single Kubai motion on activation of an icon control. Keep its frame, label, and surrounding controls stationary. Respect Reduce Motion. Repeated presses supersede the previous motion, and a state change takes precedence over animated artwork.
 
+## Update feedback
+
+- Show one illustrated notice after an upgrade. Keep fresh installs, dismissals, skips and canceled authorization quiet. Read the signed bilingual content locally. Show nonempty New, Improved and Fixed sections in that order. Keep the header and close control visible while scrolling the feature illustration and items.
+- Hovering anywhere on an item plays its Kubai motion once without moving text. Pause dismissal over the card and while inactive. For automatic introductions allow at least 12 seconds, otherwise six plus three per item. Keep VoiceOver and manual reviews open. Use Settings → General → What’s New for review.
+- Incomplete installations show the current and requested versions, Retry and a manual download link until dismissed. Never assume the cause. Follow [the release checklist](RELEASE.md).
+
 ## Paired HUD
 
 - Both instruments share the selected theme. All odometer themes display costs with only the dollar prefix. Keep partial pricing in hover help and accessibility. Rams reserves orange flaps for both cents digits. Every Rams token flap is charcoal. Preserve the existing mechanical Standard artwork, dragging and continuous retargeting. Compact uses the same engine, full grouped integers, pricing status in hover help and 19 × 22 pt keycaps in a tray aligned to the top and bottom of the digit panel, centered in 24 × 24 pt hit areas. Reserve the larger of the current token and cost widths for both instruments across themes. Switching metrics must leave the cases and controls in place. Fit long values by expanding inward when necessary. Match speedometer width to the odometer, including Compact width extensions. Keep all 18 LEDs and the fixed readout. The speedometer defaults off. The menu toggles the group and remembers the last enabled combination.

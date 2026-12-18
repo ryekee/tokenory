@@ -1,0 +1,72 @@
+{
+  "version": "0.4.3",
+  "build": 45,
+  "items": [
+    {
+      "category": "new",
+      "icon": "sparkles",
+      "zh-Hans": {"title": "升级后，看看有哪些新功能", "body": "这次汇总了 0.4.0 以来的变化。把光标移到任一条目上，通告就会停留，图标也会动起来。"},
+      "en": {"title": "See what’s new after an update", "body": "Catch up on changes since 0.4.0. Hover over an item to pause the countdown and animate its icon."}
+    },
+    {
+      "category": "new",
+      "icon": "app-window",
+      "zh-Hans": {"title": "更新未完成时可以重试", "body": "如果仍在使用旧版，可在提示中点「重试」，或前往 GitHub 手动下载。"},
+      "en": {"title": "Retry an unfinished update", "body": "Still on the old version? Retry from the prompt or download the update from GitHub."}
+    },
+    {
+      "category": "new",
+      "icon": "hourglass",
+      "zh-Hans": {"title": "会话等待过久，时速表会亮灯", "body": "等待 1 分钟亮黄灯，满 3 分钟亮红灯。点击时速表查看每条对话的等待时长。"},
+      "en": {"title": "Spot long waits", "body": "The light turns amber after 1 minute and red after 3. Click the speedometer to see wait times by session."}
+    },
+    {
+      "category": "new",
+      "icon": "bell",
+      "zh-Hans": {"title": "每套主题都有专属提示音", "body": "亮红灯时响一次。在「设置 → HUD」里可以单独开关停滞提示音。"},
+      "en": {"title": "A distinct alert for each theme", "body": "Hear a single alert when the light turns red. Toggle stall alerts separately in Settings → HUD."}
+    },
+    {
+      "category": "new",
+      "icon": "menu",
+      "zh-Hans": {"title": "右键调整仪表", "body": "右键点击任一仪表，即可开关双表、切换主题或紧凑模式，不用再三击。"},
+      "en": {"title": "Right-click either instrument", "body": "Toggle the HUDs, switch themes or change Compact mode. This menu replaces triple-click actions."}
+    },
+    {
+      "category": "new",
+      "icon": "gauge",
+      "zh-Hans": {"title": "实时速度和用量一起看", "body": "时速表可与里程表组合显示。两块表都支持紧凑模式和机械表盘、拉姆斯、辉光、液态玻璃四套主题。"},
+      "en": {"title": "Track speed and usage together", "body": "Pair the speedometer with the odometer. Try Compact mode in Mechanical, Dieter Rams, Nixie or Liquid Glass."}
+    },
+    {
+      "category": "new",
+      "icon": "workflow",
+      "zh-Hans": {"title": "并行子代理计入实时速度", "body": "Codex、Claude Code 和 Antigravity 的实时读数包含主对话和并行子代理的总吞吐量。"},
+      "en": {"title": "Parallel subagents count too", "body": "Live speed in Codex, Claude Code and Antigravity includes the main session and its parallel subagents."}
+    },
+    {
+      "category": "new",
+      "icon": "smartphone",
+      "zh-Hans": {"title": "在手机上查看用量", "body": "打开「设置 → 在手机上查看」，通过隔空投送、扫码或复制链接获取手机版。"},
+      "en": {"title": "Check usage on your phone", "body": "Get the mobile app from Settings via AirDrop, a QR code or a link you can copy."}
+    },
+    {
+      "category": "improved",
+      "icon": "layers",
+      "zh-Hans": {"title": "液态玻璃双表更紧凑", "body": "紧凑模式下，双表一起收窄，Token 数简写为「1.65 亿」等形式。轻触声跟随数字变化。"},
+      "en": {"title": "Slimmer Liquid Glass HUDs", "body": "Compact mode narrows both HUDs and shortens token counts to values like 165M. Ticks follow the digits."}
+    },
+    {
+      "category": "fixed",
+      "icon": "mouse-pointer-click",
+      "zh-Hans": {"title": "连点时速表不再误开主窗口", "body": "点击时速表只展开或收起明细。要立即打开主窗口，双击里程表即可。"},
+      "en": {"title": "No accidental window opens", "body": "Repeated clicks on the speedometer only toggle details. Double-click the odometer to open the main window."}
+    },
+    {
+      "category": "fixed",
+      "icon": "sync",
+      "zh-Hans": {"title": "重启与同步恢复", "body": "应用重启或同步失败后，恢复使用更顺畅。"},
+      "en": {"title": "Smoother recovery", "body": "Tokenory recovers more reliably after an app restart or a failed sync."}
+    }
+  ]
+}

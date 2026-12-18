@@ -5568,6 +5568,15 @@
         }
       }
     },
+    "notice.new": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "New"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "新增"}}}},
+    "notice.improved": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Improved"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "优化"}}}},
+    "notice.fixed": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Fixed"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "修复"}}}},
+    "notice.updated": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Updated"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "已更新"}}}},
+    "notice.review": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "What’s New"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "本版更新"}}}},
+    "notice.close": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Close"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "关闭"}}}},
+    "notice.incomplete": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Update incomplete"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "更新未完成"}}}},
+    "notice.download": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Download manually"}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "手动下载"}}}},
+    "notice.failure": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "You’re still using %@. Try updating to %@ again or download it from GitHub."}}, "zh-Hans": {"stringUnit": {"state": "translated", "value": "你仍在使用 %@。可以重试更新到 %@，或从 GitHub 手动下载。"}}}},
     "update.check": {
       "localizations": {
         "en": {

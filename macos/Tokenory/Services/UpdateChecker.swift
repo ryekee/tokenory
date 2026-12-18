@@ -1,5 +1,5 @@
 // [INPUT]: Sparkle 会话、更新清单、用户选择和应用语言。
-// [OUTPUT]: 本地化失败指引、原生更新操作和菜单栏内联检查状态。
+// [OUTPUT]: 安装结果、可重试的失败指引、原生更新操作和菜单栏内联检查状态。
 // [POS]: 在主线程协调菜单栏、设置和计划更新。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -28,6 +28,8 @@ final class UpdateChecker: NSObject, ObservableObject, SPUStandardUserDriverDele
     let currentVersion: String
     private let baseFeedURL: URL?
     private(set) var updater: SPUUpdater!
+    private var outcomes: UpdateOutcomeTracker?
+    private var reportFailure: ((UpdateOutcome) -> Void)?
     private var inlineResetTask: Task<Void, Never>?
 
     init(bundle: Bundle = .main, userDriver: (any SPUUserDriver)? = nil) {
@@ -50,6 +52,16 @@ final class UpdateChecker: NSObject, ObservableObject, SPUStandardUserDriverDele
             .assign(to: &$canCheckInline)
         updater.publisher(for: \.automaticallyChecksForUpdates).assign(to: &$automaticallyChecksForUpdates)
         updater.publisher(for: \.updateCheckInterval).map { Int($0 / 3600) }.assign(to: &$checkIntervalHours)
+    }
+
+    func startForApplication(reportFailure: @escaping (UpdateOutcome) -> Void) -> UpdateOutcome? {
+        self.reportFailure = reportFailure
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        let tracker = UpdateOutcomeTracker(defaults: .standard, build: Int(build ?? "") ?? 0)
+        outcomes = tracker
+        let result = tracker.launch()
+        start()
+        return result
     }
 
     func start() {
@@ -94,14 +106,26 @@ final class UpdateChecker: NSObject, ObservableObject, SPUStandardUserDriverDele
 
     func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate item: SUAppcastItem,
                  state: SPUUserUpdateState) {
+        outcomes?.requested(choice == .install ? item.displayVersionString : nil)
         if choice == .skip {
             inlineStatus = .idle
         }
     }
 
+    func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
+        outcomes?.willInstall(build: item.versionString, version: item.displayVersionString)
+    }
+
+    func userDidCancelDownload(_ updater: SPUUpdater) {
+        outcomes?.requested(nil)
+    }
+
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
         // Sparkle reports an empty appcast result as an error, then completes the same cycle.
         let failure = error as NSError?
+        if let outcome = outcomes?.finish(error: failure) {
+            reportFailure?(outcome)
+        }
         let noUpdate = failure?.domain == SUSparkleErrorDomain && failure?.code == Int(SUError.noUpdateError.rawValue)
         guard updateCheck == .updateInformation, inlineStatus == .checking else {
             if noUpdate, case .available = inlineStatus { inlineStatus = .idle }

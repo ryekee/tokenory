@@ -1,5 +1,5 @@
 // [INPUT]: Kubai image identifiers and locally bundled, appearance-aware 20-frame strips.
-// [OUTPUT]: One click plays one motion on the icon, leaving the hit area and title fixed.
+// [OUTPUT]: One click or notice-row hover plays one motion on the icon, leaving the hit area and title fixed.
 // [POS]: ActionButton, preference buttons and overview controls share this playback path.
 import AppKit
 
@@ -23,6 +23,12 @@ enum IconMotion {
         animate(button, image: \.image)
         if let separateIcon { playChild(separateIcon) }
         for view in button.subviews { playChild(view) }
+    }
+
+    static func play(_ icon: NSImageView) {
+        guard icon.window?.isVisible == true, !icon.isHiddenOrHasHiddenAncestor,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        animate(icon, image: \.image)
     }
 
     private static func playChild(_ view: NSView) {
