@@ -1,5 +1,5 @@
 // [INPUT]: Isolated HUD preferences and injected playback without audio output.
-// [OUTPUT]: Verifies live, preview and stall sample selection, retry, cache invalidation and gating.
+// [OUTPUT]: Verifies bounded PCM bursts, speed mapping, live, preview and stall sample selection, retry, cache invalidation and gating.
 import AVFoundation
 import XCTest
 @testable import Tokenory
@@ -68,10 +68,75 @@ final class RamsSoundTests: XCTestCase {
         sound.tick(preferences: prefs, now: 11)
         sound.tick(preferences: prefs, now: 11.02)
         sound.tick(preferences: prefs, now: 11.05)
-        XCTAssertEqual(plays.map { Int(($0.duration * 1000).rounded()) }, [35, 35, 78, 78, 78, 52, 52, 35, 35, 44, 44])
+        let durations = plays.map { Int(($0.duration * 1000).rounded()) }
+        XCTAssertEqual(durations.enumerated().filter { ![3, 5].contains($0.offset) }.map(\.element),
+                       [35, 35, 78, 78, 52, 35, 35, 44, 44])
         guard plays.count == 11 else { return }
+        XCTAssertGreaterThan(durations[3], 135)
+        XCTAssertGreaterThan(durations[5], 100)
         XCTAssertFalse(plays[2] === plays[3])
         XCTAssertTrue(plays[2] === plays[4])
         XCTAssertEqual(plays[2].numberOfChannels, 1)
+    }
+
+    func testUsageCadenceIsBoundedAndRespondsToSpeedSeparatelyFromVolume() throws {
+        let counts = [10, 100, 1_000, 10_000, 100_000, Int64.max].map {
+            HUDUsageSound(tokens: $0, speed: 30, elapsed: nil).count
+        }
+        XCTAssertEqual(counts, [1, 2, 5, 8, 13, 15])
+        let slow = HUDUsageSound(tokens: 10_000, speed: 30, elapsed: 1.5)
+        let fast = HUDUsageSound(tokens: 10_000, speed: 180, elapsed: 8)
+        XCTAssertEqual(slow.count, fast.count)
+        XCTAssertLessThan(fast.spacing, slow.spacing)
+        XCTAssertLessThan(HUDUsageSound(tokens: 10_000, speed: nil, elapsed: 1.5).spacing,
+                          HUDUsageSound(tokens: 10_000, speed: .nan, elapsed: 8).spacing)
+        for (name, flap) in [("HUDRamsFlap", true), ("HUDNixieRelay", false)] {
+            let source = try XCTUnwrap(NSDataAsset(name: name)?.data)
+            let voice = try XCTUnwrap(HUDUsageSound.Voice(wav: source, flap: flap))
+            for plan in [slow, fast, HUDUsageSound(tokens: .max, speed: 1, elapsed: nil)] {
+                let data = voice.render(plan)
+                let player = try AVAudioPlayer(data: data)
+                XCTAssertLessThan(player.duration, 0.6)
+                XCTAssertEqual(player.numberOfChannels, 1)
+                let peak = data.dropFirst(44).withUnsafeBytes { bytes in
+                    bytes.bindMemory(to: Int16.self).map { abs(Int($0)) }.max() ?? 0
+                }
+                XCTAssertGreaterThan(peak, 1000)
+                XCTAssertLessThan(peak, 12000)
+            }
+            XCTAssertLessThan(voice.render(fast).count, voice.render(slow).count)
+        }
+    }
+
+    func testDriveRetriesAndDoesNotInterruptStallOrLanding() throws {
+        let name = "HUD-drive-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let prefs = HUDPreferences(defaults: defaults)
+        prefs.theme = .rams
+        prefs.soundEnabled = true
+        prefs.volume = 0.38
+        var plays: [AVAudioPlayer] = []
+        let sound = HUDSound { player in plays.append(player); return plays.count > 1 }
+        let plan = HUDUsageSound(tokens: 20000, speed: 60, elapsed: nil)
+        sound.drive(plan, preferences: prefs, now: 1)
+        XCTAssertNotNil(sound.error)
+        sound.drive(plan, preferences: prefs, now: 1.8)
+        XCTAssertEqual(plays.count, 1)
+        sound.drive(plan, preferences: prefs, now: 2)
+        XCTAssertNil(sound.error)
+        sound.tick(preferences: prefs, now: 2)
+        sound.playStallAlert(theme: .rams, volume: prefs.volume)
+        sound.stopTick()
+        XCTAssertEqual(Set(plays.map(ObjectIdentifier.init)).count, 4)
+        prefs.volume = 0
+        sound.update(preferences: prefs)
+        sound.drive(plan, preferences: prefs, now: 4)
+        XCTAssertEqual(plays.count, 4)
+        XCTAssertEqual(plays.last?.volume, 0)
+        prefs.volume = 0.4
+        prefs.soundEnabled = false
+        sound.drive(plan, preferences: prefs, now: 5)
+        XCTAssertEqual(plays.count, 4)
     }
 }

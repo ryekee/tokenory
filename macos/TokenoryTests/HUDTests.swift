@@ -905,6 +905,30 @@ final class HUDTests: XCTestCase {
         XCTAssertNotEqual(animator.positions.map { Int($0) % 10 }, [0, 0, 0, 2, 5, 0])
     }
 
+    func testUsageDriveFinishesAfterImpactPlayerIsReleased() async throws {
+        let name = "HUD-usage-output-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let prefs = HUDPreferences(defaults: defaults)
+        prefs.soundEnabled = true
+        prefs.volume = 0.4
+        for theme in [HUDTheme.rams, .nixie] {
+            prefs.theme = theme
+            let completion = HUDClickCompletion()
+            let sound = HUDSound { player in
+                player.volume = 0
+                if player.duration > 0.1 { player.delegate = completion }
+                return player.play()
+            }
+            sound.drive(HUDUsageSound(tokens: 100_000, speed: 30, elapsed: nil), preferences: prefs)
+            sound.tick(preferences: prefs)
+            try await Task.sleep(for: .milliseconds(95))
+            sound.stopTick()
+            await fulfillment(of: [completion.finished], timeout: 3)
+            XCTAssertNil(sound.error)
+        }
+    }
+
     func testPreviewPlaysToCompletionAndMuteStopsTheNextClick() async throws {
         let name = "Tokenory-HUD-click-\(UUID())"
         let defaults = UserDefaults(suiteName: name)!

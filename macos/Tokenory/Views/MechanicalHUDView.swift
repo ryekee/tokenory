@@ -1,4 +1,4 @@
-// [INPUT]: Today's ledger, persisted HUD preferences, panel visibility and native pointer events.
+// [INPUT]: Today's ledger and collection origin, cached live speeds, persisted HUD preferences, panel visibility and native pointer events.
 // [OUTPUT]: Standard and Compact nonactivating counters with a compact button tray aligned to the readout with partial pricing in help and VoiceOver, rebounding metric and sound keys and immediate double-click navigation and a shared context menu. Compact glass abbreviates Tokens while keeping exact values for speech and synchronizing ticks to visible steps.
 // [POS]: Owns the AppKit HUD surface. The controller positions the panel, Shared controls host rolling drums, split flaps, glowing cathodes or glass digits.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -88,6 +88,9 @@ final class MechanicalHUDView: NSView {
     private var drums: HUDDrumView? { readout as? HUDDrumView }
     private var flaps: RamsFlapView? { readout as? RamsFlapView }
     private var nixie: NixieReadoutView? { readout as? NixieReadoutView }
+    private var soundBaseline: (reading: HUDReading, tokens: Int64)?
+    private var lastCollection: TimeInterval?
+    private var audibleLanding = false
     private var glassTarget: HUDReading?
     private var glassValue: Int64?
     private var glassLocale: Locale?
@@ -154,7 +157,7 @@ final class MechanicalHUDView: NSView {
         wantsLayer = true
         if let flaps {
             flaps.onFlip = { [weak self] in
-                guard let self, canPlaySound(), preferences.soundEnabled else { return }
+                guard let self, audibleLanding, canPlaySound(), preferences.soundEnabled else { return }
                 self.audio.tick(preferences: preferences)
                 releaseAudio(after: 95)
             }
@@ -229,12 +232,15 @@ final class MechanicalHUDView: NSView {
             }
         }
         let animated = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if nixie != nil || flaps != nil {
+            updateUsageSound(reading, enabled: animated && audible && connected && canPlaySound())
+        }
         if let glass {
             updateGlass(glass, reading: reading, animated: animated)
             if !audible { audio.stop() }
         } else if let nixie {
             let slots = NixieReadoutView.capacity(for: store.today?.summary)
-            if nixie.update(reading, slots: slots, animated: animated), sound, canPlaySound() {
+            if nixie.update(reading, slots: slots, animated: animated), audibleLanding {
                 self.audio.tick(preferences: preferences)
                 releaseAudio(after: 65)
             }
@@ -272,6 +278,46 @@ final class MechanicalHUDView: NSView {
             return true
         }]
         readout.setAccessibilityCustomActions(actions)
+    }
+
+    private func updateUsageSound(_ reading: HUDReading, enabled: Bool) {
+        guard let report = store.today else {
+            resetUsageSound()
+            return
+        }
+        let tokens = report.summary.tokens
+        let previous = soundBaseline
+        soundBaseline = (reading, tokens)
+        guard enabled, let previous, previous.reading.day == reading.day, tokens >= previous.tokens,
+              previous.tokens >= 0 else {
+            audibleLanding = false
+            lastCollection = nil
+            audio.stop()
+            return
+        }
+        guard tokens > previous.tokens else {
+            if previous.reading != reading { audibleLanding = false }
+            return
+        }
+        audibleLanding = report.revision == store.collectedRevision
+        guard audibleLanding else {
+            lastCollection = nil
+            audio.stop()
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let plan = HUDUsageSound(tokens: tokens - previous.tokens,
+                                 speed: SpeedHUDReading(store.conversations.live).speed,
+                                 elapsed: lastCollection.map { now - $0 })
+        lastCollection = now
+        audio.drive(plan, preferences: preferences, now: now)
+    }
+
+    private func resetUsageSound() {
+        soundBaseline = nil
+        lastCollection = nil
+        audibleLanding = false
+        audio.stop()
     }
 
     private func updateGlass(_ glass: GlassHUDDigits, reading: HUDReading, animated: Bool) {
@@ -345,7 +391,7 @@ final class MechanicalHUDView: NSView {
         stopSoundTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(milliseconds)) } catch { return }
             guard let self, !animator.isRolling else { return }
-            audio.stop()
+            audio.stopTick()
         }
     }
 
@@ -368,6 +414,7 @@ final class MechanicalHUDView: NSView {
             glassValue = target.value
             glass.update(target.glassText(compact: compact), font: Self.glassFont(compact: compact), animated: false)
         }
+        if nixie != nil || flaps != nil { resetUsageSound() }
         nixie?.settle()
         flaps?.settle()
         animator.settle()

@@ -1,5 +1,5 @@
 // [INPUT]: 接收引擎报告、目录和设置协议。
-// [OUTPUT]: 日期支持按原跨度回到今天，账本占用时等待释放并自动恢复，启动超时则结束尚未就绪的 worker。菜单与时速表按需共享对话活动流。当日实时刷新只读取用量和工具分组。复用后台设备快照投影，按设备读取洞察、活动日历与历史趋势，区分所选维度的全年读取、空态与重试；后台整理回合与价格目录，按设置分区取数。
+// [OUTPUT]: 标记自动采集新增量供仪表发声。日期支持按原跨度回到今天，账本占用时等待释放并自动恢复，启动超时则结束尚未就绪的 worker。菜单与时速表按需共享对话活动流。当日实时刷新只读取用量和工具分组。复用后台设备快照投影，按设备读取洞察、活动日历与历史趋势，区分所选维度的全年读取、空态与重试；后台整理回合与价格目录，按设置分区取数。
 // [POS]: 原生界面与 worker 的状态边界。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -52,6 +52,8 @@ final class UsageStore {
     func deviceName(_ id: String) -> String { cloud.name(id) }
     let dataDirectory: URL
     var today: LiveUsage?
+    @ObservationIgnored private(set) var collectedRevision: Int64?
+    @ObservationIgnored private var awaitingInitialScan = true
     private(set) var todayUsageError: String?
     var todayTurns: TurnPresentation?
     var todaySpeedError: String?
@@ -651,13 +653,13 @@ final class UsageStore {
         UsageFilter(from: from, to: to, client: selection.client, provider: selection.provider, model: selection.model,
                     source: selection.source, timestampFromMs: selection.timestampFromMs, timestampToMs: selection.timestampToMs)
     }
-    func refreshToday(now: Date = Date()) async {
+    func refreshToday(now: Date = Date(), collectionRevision: Int64? = nil) async {
         let prior = filter
         updateDateRange(now: now)
         if prior != filter { await refresh(now: now); return }
         let window = LocalUsageDay(now: now)
         let generation = beginTodayRefresh(window: window)
-        await loadToday(window: window, generation: generation)
+        await loadToday(window: window, generation: generation, collectionRevision: collectionRevision)
     }
     private func beginTodayRefresh(window: LocalUsageDay) -> Int {
         todayGeneration += 1
@@ -667,13 +669,15 @@ final class UsageStore {
         }
         return todayGeneration
     }
-    private func loadToday(window: LocalUsageDay, generation: Int) async {
+    private func loadToday(window: LocalUsageDay, generation: Int, collectionRevision: Int64? = nil) async {
         let previous = failure
         async let usage = engine.request("liveUsage", payload: .encode(UsageFilter(from: window.day, to: window.day, timestampFromMs: window.startMs, timestampToMs: window.endMs)), as: LiveUsage.self)
         async let turns = engine.request("turnAnalytics", payload: .encode(TurnQuery(from: window.day, to: window.day, timestampFromMs: window.startMs, timestampToMs: window.endMs)), as: TurnReport.self)
         do {
             let data = try await usage
             if generation == todayGeneration {
+                // A later import or correction may have overtaken this collection event.
+                collectedRevision = todayUsageError == nil && collectionRevision == data.revision ? data.revision : nil
                 today = data; todayUsageError = nil
                 resolveFailure(previous, for: .todayUsage)
             }
@@ -893,6 +897,7 @@ final class UsageStore {
     func consume(_ event: EngineEnvelope) async {
         switch event.event {
         case "ready":
+            awaitingInitialScan = true
             let needsRefresh = !connected
             cancelStartup()
             clearWriterConflict()
@@ -906,6 +911,8 @@ final class UsageStore {
         case "scanStarted": scanning = true
         case "conversationChanged": conversations.changed(revision: event.revision)
         case "scanFinished":
+            let automaticRevision = awaitingInitialScan ? nil : event.payload?["revision"].int
+            awaitingInitialScan = false
             conversations.changed(revision: event.payload?["revision"].int)
             let userRequested = scanRequested
             scanning = false
@@ -924,7 +931,7 @@ final class UsageStore {
                 reportFailure?.selection == reportSelection {
                 await refresh()
             } else {
-                await refreshToday()
+                await refreshToday(collectionRevision: automaticRevision)
             }
             if case .management(let section) = previous?.recovery {
                 await loadManagement(section, notifyOnFailure: previous?.action != nil)
@@ -932,7 +939,7 @@ final class UsageStore {
                 await loadSources()
             }
             await refreshVisibleAgentTurns()
-        case "todayUsageChanged": cloud.markDirty(); await refreshToday()
+        case "todayUsageChanged": cloud.markDirty(); await refreshToday(collectionRevision: event.revision)
         case "usageChanged":
             conversations.ledgerChanged(revision: event.revision)
             cloud.refresh(localChanged: true)
@@ -940,6 +947,7 @@ final class UsageStore {
         case "pricesUpdated":
             if priceCatalog != nil || readingPrices { await loadManagement(.prices, notifyOnFailure: false) }
         case "scanFailed":
+            awaitingInitialScan = false
             let action: ErrorAction? = scanRequested ? .refresh : nil
             scanRequested = false
             scanning = false

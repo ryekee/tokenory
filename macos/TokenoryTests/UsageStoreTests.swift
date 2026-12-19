@@ -1,5 +1,5 @@
 // [INPUT]: 使用真实 helper、临时源日志和 UsageStore。
-// [OUTPUT]: 验证日期跨度回到今天、账本状态更新、筛选请求、客户端目录、费率刷新与预览的独立结果、扫描失败重试、超时恢复及还原后重连失败。
+// [OUTPUT]: 验证采集增量发声、日期跨度回到今天、账本状态更新、筛选请求、客户端目录、费率刷新与预览的独立结果、扫描失败重试、超时恢复及还原后重连失败。
 // [POS]: 跨 Rust 和 Swift 的集成测试边界。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -292,6 +292,22 @@ final class UsageStoreTests: XCTestCase {
                 XCTFail("Live total did not reach \(value); actual \(String(describing: store.today?.summary.tokens))")
             }
             try await waitForTokens(100)
+            let suite = "LiveHUD-" + UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let prefs = HUDPreferences(defaults: defaults)
+            prefs.theme = .nixie
+            prefs.metric = .cost
+            prefs.soundEnabled = true
+            prefs.volume = 0.5
+            var sounds = 0
+            let audio = HUDSound { _ in sounds += 1; return true }
+            let view = MechanicalHUDView(store: store, preferences: prefs, canPlaySound: { true }, audio: audio)
+            let panel = NSPanel(contentRect: view.bounds, styleMask: [.borderless, .nonactivatingPanel],
+                                backing: .buffered, defer: false)
+            panel.contentView = view
+            defer { panel.contentView = nil }
+            XCTAssertEqual(sounds, 0)
             let animator = HUDAnimator()
             func receive() {
                 animator.receive(HUDReading(day: store.todayDay ?? "", metric: .tokens, summary: store.today?.summary), animated: true)
@@ -302,11 +318,25 @@ final class UsageStoreTests: XCTestCase {
             try handle.seekToEnd()
             try handle.write(contentsOf: Data(usage(150).utf8))
             try await waitForTokens(150)
+            view.refresh()
+            XCTAssertEqual(store.today?.revision, store.collectedRevision)
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                XCTAssertEqual(sounds, 1, "Sub-cent usage should still drive the counter")
+            }
+            let priorSounds = sounds
+            prefs.metric = .tokens
+            view.refresh()
+            prefs.soundEnabled = false
+            view.refresh()
             receive(); animator.advance(elapsed: 1)
             XCTAssertTrue(animator.isRolling)
             let positions = animator.positions, generation = animator.generation
             try handle.write(contentsOf: Data(usage(200).utf8))
             try await waitForTokens(200)
+            view.refresh()
+            prefs.soundEnabled = true
+            view.refresh()
+            XCTAssertEqual(sounds, priorSounds, "No replay after switching metrics or unmuting")
             receive()
             XCTAssertEqual(animator.generation, generation)
             XCTAssertEqual(animator.positions, positions)
