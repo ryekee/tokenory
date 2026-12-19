@@ -1,4 +1,4 @@
-// [INPUT]: Collected usage bursts, drum crossings, visible glass steps, flap landings, tube ignition, stalled sessions, theme and sound preferences.
+// [INPUT]: Calibrated usage bursts and representative previews, drum crossings, visible glass steps, flap landings, tube ignition, stalled sessions, theme and sound preferences.
 // [OUTPUT]: Localized playback failures, independent one-shot effects and previews, with retry after playback fails.
 // [POS]: Separate players for usage pulses, rolling, preview and stall alerts. No persistent audio engine.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -102,7 +102,7 @@ final class HUDSound {
         update(preferences: preferences)
         guard preferences.soundEnabled, preferences.volume > 0 else { return }
         if previewPlayer == nil {
-            previewPlayer = burstPlayer(HUDUsageSound(tokens: 1_000, speed: 70, elapsed: nil), preview: true)
+            previewPlayer = burstPlayer(HUDUsageSound(tokens: 190_000, speed: 32, elapsed: nil), preview: true)
         }
         previewPlayer = play(previewPlayer, volume: preferences.volume, asset: sample.rawValue)
         error = previewPlayer == nil ? L("hud.sound.unavailable") : nil

@@ -1,5 +1,5 @@
 // [INPUT]: Isolated HUD preferences and injected playback without audio output.
-// [OUTPUT]: Verifies bounded PCM bursts, speed mapping, live, preview and stall sample selection, retry, cache invalidation and gating.
+// [OUTPUT]: Verifies nine calibrated PCM levels, speed mapping, live, preview and stall sample selection, retry, cache invalidation and gating.
 import AVFoundation
 import XCTest
 @testable import Tokenory
@@ -80,10 +80,18 @@ final class RamsSoundTests: XCTestCase {
     }
 
     func testUsageCadenceIsBoundedAndRespondsToSpeedSeparatelyFromVolume() throws {
-        let counts = [10, 100, 1_000, 10_000, 100_000, Int64.max].map {
+        let amounts: [Int64] = [1, 5_000, 60_000, 110_000, 155_000, 225_000, 300_000, 400_000, 550_000]
+        let counts = amounts.map {
             HUDUsageSound(tokens: $0, speed: 30, elapsed: nil).count
         }
-        XCTAssertEqual(counts, [1, 2, 5, 8, 13, 15])
+        XCTAssertEqual(counts, [1, 3, 5, 7, 10, 13, 16, 19, 23])
+        for (index, threshold) in amounts.enumerated() where index > 0 {
+            XCTAssertEqual(HUDUsageSound(tokens: threshold - 1, speed: nil, elapsed: nil).count, counts[index - 1])
+        }
+        let speeds = [14.0, 23, 32, 44, 67, 80].map {
+            HUDUsageSound(tokens: 190_267, speed: $0, elapsed: nil).spacing
+        }
+        XCTAssertTrue(zip(speeds, speeds.dropFirst()).allSatisfy { $0 > $1 })
         let slow = HUDUsageSound(tokens: 10_000, speed: 30, elapsed: 1.5)
         let fast = HUDUsageSound(tokens: 10_000, speed: 180, elapsed: 8)
         XCTAssertEqual(slow.count, fast.count)
@@ -93,7 +101,10 @@ final class RamsSoundTests: XCTestCase {
         for (name, flap) in [("HUDRamsFlap", true), ("HUDNixieRelay", false)] {
             let source = try XCTUnwrap(NSDataAsset(name: name)?.data)
             let voice = try XCTUnwrap(HUDUsageSound.Voice(wav: source, flap: flap))
-            for plan in [slow, fast, HUDUsageSound(tokens: .max, speed: 1, elapsed: nil)] {
+            let extremes = (amounts + [.max]).flatMap { tokens in
+                [1.0, 32, 150].map { HUDUsageSound(tokens: tokens, speed: $0, elapsed: nil) }
+            }
+            for plan in extremes {
                 let data = voice.render(plan)
                 let player = try AVAudioPlayer(data: data)
                 XCTAssertLessThan(player.duration, 0.6)
