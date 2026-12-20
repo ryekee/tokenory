@@ -194,13 +194,13 @@ def home(copy, release, models, badge):
     <div class="download-row" id="downloads">
       <div class="download-option">
         <a class="download" href="{download(release)}">{ICONS['download']}{escape(copy['download'])}</a>
-        <p class="requirements">{release['tag']} · {escape(copy['requirements'])}</p>
+        <p class="requirements">macOS 15 or higher</p>
       </div>
       <div class="download-option">
         <a class="mobile-download" href="{APP_STORE}">
           <img src="/assets/{badge}" alt="{escape(copy['mobile_download'])}" height="56">
         </a>
-        <p class="requirements">{escape(copy['mobile_requirements'])}</p>
+        <p class="requirements">iOS / iPadOS 18 or higher</p>
       </div>
     </div>
   </div>
@@ -313,6 +313,7 @@ def build():
                 footer_label=escape(copy["footer_nav"]),
                 footer_faq=nav_link(base + "faqs/", copy["faq"], "faq", footer=True),
                 footer_changelog=nav_link(base + "changelog/", copy["changelog"], "changelog", footer=True),
+                footer_support=nav_link(base + "support/", copy["support"], "support", footer=True),
                 footer_github=nav_link(REPO, "GitHub", "github", footer=True),
                 footer_privacy=nav_link("/privacy/", copy["privacy_policy"], "privacy", footer=True),
                 alternate_link=LOCALES[alternate] + ("" if page == "privacy/" else page), alternate_language=alternate,
@@ -332,7 +333,7 @@ def build():
         badge = f"app-store-{language}.svg"
         if (f'href="{APP_STORE}"' not in html or f'src="/assets/{badge}"' not in html
                 or (assets / badge).read_bytes() != (SITE / "icons" / badge).read_bytes()
-                or f'href="{base}support/"' not in html
+                or html.count(f'href="{base}support/"') < 2
                 or f'action="{REPO}/issues/new"' not in (root / "support/index.html").read_text(encoding="utf-8")):
             raise ValueError(f"Missing App Store or support entry for {language}")
 

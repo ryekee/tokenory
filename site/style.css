@@ -356,8 +356,9 @@ details a { display: inline-block; margin-top: .65rem; }
 .release-notes ul, .release-notes ol { margin-bottom: 0; padding-left: 1.3rem; }
 .release-notes li + li { margin-top: .25rem; }
 .site-footer { padding: 42px 20px 0; overflow: hidden; text-align: center; color: var(--muted); }
-.footer-dock { display: flex; justify-content: center; gap: 12px; }
+.footer-dock { display: flex; justify-content: center; gap: min(2.5vw, 12px); }
 .footer-dock a {
+  flex-shrink: 0;
   position: relative;
   display: grid;
   width: 48px;
