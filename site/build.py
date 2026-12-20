@@ -18,6 +18,7 @@ from site_copy import COPY
 SITE = Path(__file__).resolve().parent
 ROOT = SITE.parent
 REPO = "https://github.com/ryekee/tokenory"
+APP_STORE = "https://apps.apple.com/app/id6838636706"
 METADATA = SITE / "releases.json"
 LOCALES = {"en": "/", "zh-Hans": "/zh-hans/"}
 CATEGORIES = {
@@ -29,7 +30,7 @@ ICONS = {
     .replace("<svg ", '<svg class="ui-icon" aria-hidden="true" focusable="false" ', 1)
     .replace('stroke-width="24"', 'stroke-width="20"')
     for name, asset in {
-        "faq": "chat-text", "changelog": "notebook", "language": "globe",
+        "support": "lifebuoy", "faq": "chat-text", "changelog": "notebook", "language": "globe",
         "download": "download-simple", "github": "github-logo", "privacy": "shield-check",
     }.items()
 }
@@ -175,7 +176,7 @@ def feature_showcases(copy, models):
 """
 
 
-def home(copy, release, models):
+def home(copy, release, models, badge):
     first, second = copy["headline"]
     emphasis = copy["headline_emphasis"]
     before, after = second.split(emphasis, 1)
@@ -190,9 +191,17 @@ def home(copy, release, models):
   <div class="intro">
     <h1>{headline}</h1>
     <p>{escape(copy['intro'])}</p>
-    <div class="download-row">
-      <a class="download" href="{download(release)}">{ICONS['download']}{escape(copy['download'])}</a>
-      <p class="requirements">{release['tag']} · {escape(copy['requirements'])}</p>
+    <div class="download-row" id="downloads">
+      <div class="download-option">
+        <a class="download" href="{download(release)}">{ICONS['download']}{escape(copy['download'])}</a>
+        <p class="requirements">{release['tag']} · {escape(copy['requirements'])}</p>
+      </div>
+      <div class="download-option">
+        <a class="mobile-download" href="{APP_STORE}">
+          <img src="/assets/{badge}" alt="{escape(copy['mobile_download'])}" height="56">
+        </a>
+        <p class="requirements">{escape(copy['mobile_requirements'])}</p>
+      </div>
     </div>
   </div>
   <figure class="stage" aria-label="{escape(copy['demo'])}">
@@ -275,12 +284,18 @@ def build():
     analytics = (SITE / "analytics.html").read_text(encoding="utf-8")
     template = Template((SITE / "page.html").read_text(encoding="utf-8"))
 
+    support = Template((SITE / "support.html").read_text(encoding="utf-8"))
     for language, base in LOCALES.items():
         copy = COPY[language]
+        badge = f"app-store-{language}.svg"
+        shutil.copyfile(SITE / "icons" / badge, assets / badge)
         alternate = next(lang for lang in LOCALES if lang != language)
         pages = {
-            "": ("Tokenory", home(copy, latest, models)),
+            "": ("Tokenory", home(copy, latest, models, badge)),
             "faqs/": (copy["faq"], faqs(copy)),
+            "support/": (copy["support"], support.substitute(
+                support=escape(copy["support"]), issues=REPO + "/issues", github=ICONS["github"],
+                **{key: escape(value) for key, value in copy["issue"].items()})),
             "changelog/": (copy["changelog"], changelog(copy, language, releases)),
         }
         if language == "en":
@@ -294,6 +309,7 @@ def build():
                 description=escape(copy["intro"]), base=base, nav_label=escape(copy["nav"]),
                 faq=nav_link(base + "faqs/", copy["faq"], "faq", current=route),
                 changelog=nav_link(base + "changelog/", copy["changelog"], "changelog", current=route),
+                support=nav_link(base + "support/", copy["support"], "support", current=route),
                 footer_label=escape(copy["footer_nav"]),
                 footer_faq=nav_link(base + "faqs/", copy["faq"], "faq", footer=True),
                 footer_changelog=nav_link(base + "changelog/", copy["changelog"], "changelog", footer=True),
@@ -303,10 +319,22 @@ def build():
                 alternate_label=escape(copy["switch"]), content=content,
                 language_icon=ICONS["language"], download_icon=ICONS["download"],
                 download_url=download(latest), download_label=escape(copy["nav_download"]),
-                analytics=analytics if page != "privacy/" else "",
+                mac_download_label=escape(copy["download"]),
+                analytics=analytics if page not in ("privacy/", "support/") else "",
                 stylesheet=asset_urls["style.css"],
                 script=f'<script type="module" src="{asset_urls["demo.js"]}"></script>' if not page else "",
             ), encoding="utf-8")
+
+    # A release regenerates both storefronts. Fail the deployment if either entry is lost.
+    for language, base in LOCALES.items():
+        root = dist / base.lstrip("/")
+        html = (root / "index.html").read_text(encoding="utf-8")
+        badge = f"app-store-{language}.svg"
+        if (f'href="{APP_STORE}"' not in html or f'src="/assets/{badge}"' not in html
+                or (assets / badge).read_bytes() != (SITE / "icons" / badge).read_bytes()
+                or f'href="{base}support/"' not in html
+                or f'action="{REPO}/issues/new"' not in (root / "support/index.html").read_text(encoding="utf-8")):
+            raise ValueError(f"Missing App Store or support entry for {language}")
 
 
 def main():

@@ -18,12 +18,14 @@ ${analytics}  $script
     <nav class="main-nav" aria-label="$nav_label">
       $faq
       $changelog
+      $support
     </nav>
     <div class="nav-actions">
       <a class="language-switch" lang="$alternate_language" hreflang="$alternate_language" href="$alternate_link" aria-label="$alternate_label">
         $language_icon<span>$alternate_label</span>
       </a>
-      <a class="download nav-download" href="$download_url" aria-label="$download_label">$download_icon<span>$download_label</span></a>
+      <a class="download nav-download nav-mac" href="$download_url" aria-label="$mac_download_label">$download_icon<span>$download_label</span></a>
+      <a class="download nav-download nav-platforms" href="${base}#downloads" aria-label="$download_label">$download_icon<span>$download_label</span></a>
     </div>
   </div>
 </header>

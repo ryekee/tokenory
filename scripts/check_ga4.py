@@ -52,7 +52,8 @@ def check(root):
         tags.feed(page.read_text(encoding="utf-8"))
         tags.close()
         legal = page.relative_to(root).parts[0] in ("privacy", "terms")
-        expected = [] if legal else [MEASUREMENT_ID]
+        support = page.relative_to(root).as_posix() in ("support/index.html", "zh-hans/support/index.html")
+        expected = [] if legal or support else [MEASUREMENT_ID]
         if tags.loaders != [[tag] for tag in expected] or tags.configs != expected:
             errors.append(f"{page}: expected GA4 {expected}, found loaders={tags.loaders}, configs={tags.configs}")
     if errors:

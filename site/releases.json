@@ -1,5 +1,546 @@
 [
   {
+    "tag": "v0.5.0",
+    "date": "2026-12-20",
+    "notes": {
+      "en": {
+        "features": [
+          "Explore your year across Macs in Annual Recap, compare your milestones with AI launches and share your AI persona poster.",
+          "New Rams and Nixie HUD sounds respond to token usage and generation speed."
+        ],
+        "fixes": []
+      },
+      "zh-Hans": {
+        "features": [
+          "在「年度回顾」里合并多台 Mac 的记录，对照行业大事记，分享你的 AI 人格海报。",
+          "拉姆斯和辉光 HUD 新增用量音效，节奏随生成速度变化。"
+        ],
+        "fixes": []
+      }
+    }
+  },
+  {
+    "tag": "v0.4.3",
+    "date": "2026-12-18",
+    "notes": {
+      "en": {
+        "features": [
+          "See illustrated highlights after an update. This edition includes changes since 0.4.0.",
+          "If an update doesn’t finish, you can retry or download it manually."
+        ],
+        "fixes": []
+      },
+      "zh-Hans": {
+        "features": [
+          "升级后可查看图文更新通告。这次还汇总了 0.4.0 以来的新功能。",
+          "如果更新未完成，可以重试或手动下载。"
+        ],
+        "fixes": []
+      }
+    }
+  },
+  {
+    "tag": "v0.4.2",
+    "date": "2026-12-18",
+    "notes": {
+      "en": {
+        "features": [
+          "The speedometer turns its warning light amber after a session waits for 1 minute, then red at 3 minutes with an optional one-time sound for your theme. Click the speedometer to see how long each session has been waiting."
+        ],
+        "fixes": []
+      },
+      "zh-Hans": {
+        "features": [
+          "会话等待 1 分钟后，时速表亮黄灯。满 3 分钟亮红灯，可播放一次当前主题的提示音。点击时速表查看等待时长。"
+        ],
+        "fixes": []
+      }
+    }
+  },
+  {
+    "tag": "v0.4.1",
+    "date": "2026-12-17",
+    "notes": {
+      "en": {
+        "features": [
+          "Right-click either HUD to toggle instruments, switch themes or change Compact mode. This menu replaces triple-click actions.",
+          "Compact Liquid Glass HUDs are narrower, with abbreviated token counts and ticks that follow the digits."
+        ],
+        "fixes": [
+          "Double-click the odometer to open the main window immediately. Repeated clicks on the speedometer only toggle details."
+        ]
+      },
+      "zh-Hans": {
+        "features": [
+          "右键点击任一仪表，即可开关双表、切换主题和紧凑模式。右键菜单取代了三击操作。",
+          "液态玻璃双表在紧凑模式下更窄，Tokens 支持缩写，轻触声跟随数字变化。"
+        ],
+        "fixes": [
+          "双击里程表立即打开主窗口。连续点击时速表只展开或收起明细。"
+        ]
+      }
+    }
+  },
+  {
+    "tag": "v0.4.0",
+    "date": "2026-12-17",
+    "notes": {
+      "en": {
+        "features": [
+          "Pair the new live speedometer with the odometer. Both support Compact mode and four themes — Mechanical, Dieter Rams, Nixie and Liquid Glass.",
+          "Live speed now includes parallel subagents in Codex, Claude Code and Antigravity.",
+          "Get the mobile app from Settings via AirDrop, a QR code or a shared link."
+        ],
+        "fixes": [
+          "Improved recovery after app restarts and sync failures."
+        ]
+      },
+      "zh-Hans": {
+        "features": [
+          "新增时速表，可与里程表组合显示。两块表都支持机械表盘、拉姆斯、辉光和液态玻璃四种主题及紧凑模式。",
+          "实时速度计入 Codex、Claude Code 和 Antigravity 的并行子代理。",
+          "在设置中可通过隔空投送、二维码或复制链接获取手机版。"
+        ],
+        "fixes": [
+          "改善了应用重启和同步失败后的恢复体验。"
+        ]
+      }
+    }
+  },
+  {
+    "tag": "v0.3.1",
+    "date": "2026-12-14",
+    "notes": {
+      "en": {
+        "features": [],
+        "fixes": [
+          "Fixed a delay in usage updates when resuming a session after 10 minutes or more of inactivity.",
+          "Fixed visual issues in the menu bar."
+        ]
+      },
+      "zh-Hans": {
+        "features": [],
+        "fixes": [
+          "修复了会话闲置 10 分钟以上后继续使用时，统计更新延迟的问题。",
+          "修复了菜单栏中的样式问题。"
+        ]
+      }
+    }
+  },
+  {
+    "tag": "v0.3.0",
+    "date": "2026-12-13",
+    "notes": {
+      "en": {
+        "features": [
+          "Check “In progress” in the menu bar or in Conversations to see which chats are active on this Mac. Each row shows total tokens and estimated API cost for the conversation, plus the speed of the current turn when available. Click a row for details.",
+          "“In progress” supports 14 tools, including Codex, Claude Code, Antigravity, Antigravity CLI, Cline, Devin CLI, Gemini CLI, Kilo CLI, Kimi CLI, MiMo Code, OpenCode, OpenClaw, Pi and Qwen CLI. Tokenory needs local logs that show an active turn. Conversations logged only after a turn ends go straight to history.",
+          "Open Conversations in the sidebar and search by title or session ID. See total usage and estimated cost across days. For Codex, open a turn to inspect individual requests. For other tools, click Average speed to see the duration and speed of each measured turn.",
+          "Today’s tools share one row in the menu bar. Hover over a tool to see its share of the total. Click to expand its name and exact token count, then click again to collapse it or select another tool.",
+          "In Settings → General, choose Color, Monochrome or Hidden for the menu bar icon. The icon also takes up less space."
+        ],
+        "fixes": []
+      },
+      "zh-Hans": {
+        "features": [
+          "打开菜单栏或「对话」页，就能看到这台 Mac 上「进行中」的对话。每行显示整段对话的累计 Tokens 和估算费用，有测速数据时还会显示本轮速度。点击即可查看详情。",
+          "「进行中」支持 14 种工具，包括 Codex、Claude Code、Antigravity、Antigravity CLI、Cline、Devin CLI、Gemini CLI、Kilo CLI、Kimi CLI、MiMo Code、OpenCode、OpenClaw、Pi 和 Qwen CLI。Tokenory 通过本地日志识别进行中的回合。如果工具只在回合结束后写入记录，对话会直接出现在历史记录里。",
+          "在侧栏打开「对话」，按标题或会话 ID 搜索。即使聊了好几天，也能看到整段对话的用量和费用。Codex 可以按回合查看每笔请求。其他工具有测速记录时，点击「平均速度」可查看各回合的耗时和速度。",
+          "菜单栏把今天用过的工具排在一行。悬停查看用量占比，点击展开工具名和精确的 Token 数。再点一次收起，也可以直接点另一项。",
+          "在「设置 → 通用」中，可以把菜单栏图标设为「色彩」「单色」或「不显示」。图标占用的空间也更小了。"
+        ],
+        "fixes": []
+      }
+    }
+  },
+  {
+    "tag": "v0.2.11",
+    "date": "2026-12-12",
+    "notes": {
+      "en": {
+        "features": [
+          "The Next month card forecasts API costs and token usage and compares costs with last month. You’ll need seven full days of history and some usage in the past week.",
+          "Verified rates for new models update automatically. Long-context pricing now follows each model’s threshold.",
+          "The main window and Settings now have floating sidebars. Menu bar controls stay put as you scroll."
+        ],
+        "fixes": [
+          "When you select one day, Week rhythm now covers the seven days ending on that date. We also fixed a blank chart in Avg per request."
+        ]
+      },
+      "zh-Hans": {
+        "features": [
+          "「下月预测」估算费用和 Tokens 用量，还能对比上月费用。至少有 7 天完整记录，且近一周有用量时即可查看。",
+          "新模型费率核验后自动更新，长上下文按各模型的起算点计价。",
+          "主窗口和「设置」换上悬浮侧栏。滚动菜单栏弹窗时，底部按钮保持原位。"
+        ],
+        "fixes": [
+          "只选一天时，「周节律」也会统计截至当天的 7 天。修复了「单次请求体量」图表偶尔空白的问题。"
+        ]
+      }
+    }
+  },
+  {
+    "tag": "v0.2.10",
+    "date": "2026-12-11",
+    "notes": {
+      "en": {
+        "features": [],
+        "fixes": [
+          "Fixed some issues."
+        ]
+      },
+      "zh-Hans": {
+        "features": [],
+        "fixes": [
+          "修复了一些问题。"
+        ]
+      }
+    }
+  },
+  {
+    "tag": "v0.2.9",
+    "date": "2026-12-11",
+    "notes": {
+      "en": {
+        "features": [
+          "**Moved the Mac interface from SwiftUI to AppKit.** The first time you double-click the floating counter to open Stats directly, the wait drops by 57%, from 300 ms to 129 ms. Scrolling 200 records uses up to 46% less CPU time. Before Stats first opens, the app uses about 29% less memory.",
+          "**Usage tracking uses less CPU in the background.** When a Claude Code log changed in testing, the background usage check used 63% less CPU time.",
+          "**A new look for the menu bar popover.** On macOS 26 and later, it uses the system’s glass appearance and switches to a solid background with Reduce Transparency. All three main readings use the same number size. Speed shows the number and its unit."
+        ],
+        "fixes": [
+          "**Key information stays visible when space is tight.** Totals keep all their digits. Long model names keep their version suffixes and Fast badges. Hover over a shortened name to see it in full, or copy it from the details.",
+          "**Open records update after you recalculate costs.** The amount and pricing details refresh, and expanded sections stay open.",
+          "**Chart tips keep their size as you move the pointer.** The speed chart stays in place when a date has no turns. You can read and select individual points with a screen reader.",
+          "**Fixed an occasional crash while the floating counter was updating.** The crash could produce a macOS crash report."
+        ]
+      },
+      "zh-Hans": {
+        "features": [
+          "**从 SwiftUI 迁移至 AppKit。** 双击悬浮计数器直接打开统计窗口，首次等待从 0.30 秒缩短到 0.13 秒，少等 57%。滚动 200 条明细时，CPU 用时最多减少 46%。首次打开统计窗口前，应用内存占用减少约 29%。",
+          "**后台记录用量更省 CPU。** 在 Claude Code 日志有更新的测试中，后台检查用量的 CPU 用时减少 63%。",
+          "**菜单栏弹窗换了新外观。** macOS 26 及以上使用系统玻璃效果，开启「降低透明度」时显示实心背景。三项读数同字号，速度直接显示数字和单位。"
+        ],
+        "fixes": [
+          "**展示空间不足时，关键信息保持完整。** 合计显示完整数字，长模型名保留版本后缀和 Fast 标识。名称截断时可悬停看全名，也能在详情里复制。",
+          "**重算费用后，已打开的详情会更新。** 金额和计价说明会刷新，已展开的区块继续保持打开。",
+          "**鼠标在同一处悬停时，图表提示框保持大小。** 没有回合时，速度图仍保留位置。使用读屏可以逐点查看和选择。",
+          "**修复悬浮计数器更新时偶尔导致应用退出并生成崩溃报告的问题。**"
+        ]
+      }
+    }
+  },
+  {
+    "tag": "v0.2.8",
+    "date": "2026-12-03",
+    "notes": {
+      "en": {
+        "features": [
+          "Overview now shows your active streak, monthly cost estimate, cache savings and other insights in separate cards. Hover over a chart to read a day, hour or share.",
+          "The Work time card adds up completed AI turns on this Mac for the dates you choose. Hover over the bar to see how much time each tool contributed. Sessions that run in parallel count separately.",
+          "Choose a Mac by name in the Overview filter, or select All to see combined usage. Mac snapshots now share daily work time and estimated cache savings with the mobile app.",
+          "The subagent card now includes Claude Code. You can see its subagent usage alongside Codex and Antigravity.",
+          "You can drag the sidebar edge to make more room for charts. Settings now groups related controls into five pages, with collection and sources together and backups under Data & Sync."
+        ],
+        "fixes": [
+          "Insight cards keep their positions when you change dates. Once work time has loaded, switching dates reuses the daily totals for the current filters.",
+          "On the Speed page, date labels and outlier dots line up with each day’s distribution. The turn list and the selected turn’s details show the saved conversation title when available.",
+          "Returning to Overview reuses its charts, and hidden dashboard pages pause their data requests. Reopening the window from the HUD restores the page you left."
+        ]
+      },
+      "zh-Hans": {
+        "features": [
+          "总览把当前连续、月度费用估算、缓存节省等洞察各放进一张小卡。鼠标停在图表上，就能查看某一天、某个小时的读数或某一项的占比。",
+          "新增「工时」卡片，按所选日期汇总本机已完成 AI 回合的时长。悬停色条可查看各工具分别用了多久，同时运行的会话分别计时。",
+          "在总览的筛选器中按名称选择一台 Mac，或选择「全部」查看合计。Mac 现在也会把每日工时和估算的缓存节省同步到移动端。",
+          "子代理卡片新增 Claude Code，可以和 Codex、Antigravity 的子代理用量一起查看。",
+          "拖动侧栏边缘就能给图表腾出空间。设置整合为五页，采集选项和来源放在一起，备份归入「数据与同步」。"
+        ],
+        "fixes": [
+          "切换日期时，洞察小卡会留在原位。工时首次加载后，在同一组筛选条件下更改日期会直接复用每日合计。",
+          "速度趋势的日期标签和离群点与当天的分布对齐。回合列表和明细在有已保存的对话标题时都会显示该标题。",
+          "返回总览会复用已有图表，隐藏的统计页会暂停查询。从 HUD 重新打开窗口时，会回到离开前的页面。"
+        ]
+      }
+    }
+  },
+  {
+    "tag": "v0.2.7",
+    "date": "2026-11-27",
+    "archive": "Tokenory-0.2.7-build33-macOS-arm64.zip",
+    "notes": {
+      "en": {
+        "features": [
+          "Overview card titles use matching symbols so you can find tools, insights, and charts at a glance.",
+          "The activity calendar fits the window and expands the hovered date, while chart highlights respond immediately and floating details wait for the pointer to settle.",
+          "The subagent card includes Antigravity usage from synced Macs, and the tool ranking shows separate figures for Antigravity App and CLI."
+        ],
+        "fixes": [
+          "Subagent rows with local activity keep their hover highlight and stay expandable while synced totals and details refresh.",
+          "Weekday and hourly bars in Coding patterns highlight immediately, with the readout appearing after a short pause.",
+          "Antigravity launches sync across Macs even when a subagent stops before using any tokens.",
+          "In the combined Overview, expanded Antigravity conversations use the same dates as the totals.",
+          "Clicking the expanded edge of a date in the activity calendar opens the same day shown by the pointer.",
+          "Overview, Records, and Speed reload their data after you restore a backup.",
+          "Records and This Mac only offer Retry when the full local report fails to load.",
+          "The refresh button keeps showing progress while a manual scan waits for an incremental scan to finish.",
+          "Turning off Follow pointer keeps the HUD on the display where it is currently visible."
+        ]
+      },
+      "zh-Hans": {
+        "features": [
+          "总览卡片统一使用标题图标，一眼就能找到工具排行、洞察和图表。",
+          "活动日历随窗口宽度调整，鼠标移到日期上会立即放大当前格，各图表的读数浮层在鼠标停留片刻后出现。",
+          "子代理卡片汇总已同步 Mac 的 Antigravity 用量，工具排行分别显示 Antigravity App 和 CLI 的子代理数据。"
+        ],
+        "fixes": [
+          "有本机活动的子代理工具行在同步刷新期间仍可悬停高亮并展开。",
+          "使用习惯里的每周和每小时柱形在悬停时立即提亮，读数浮层稍后出现。",
+          "Antigravity 子代理启动后即使在产生用量前停止，启动次数也会同步到其他 Mac。",
+          "合并总览中，展开的 Antigravity 会话和汇总使用相同的日期范围。",
+          "点击活动日历放大格的边缘，会打开鼠标所指日期的详情。",
+          "恢复备份后，总览、明细和速度页会重新载入数据。",
+          "完整本机报告加载失败时，明细页和「只看本机」会提供重试。",
+          "手动扫描等待本次增量采集完成时，刷新按钮会持续显示进度。",
+          "关闭「跟随光标」时，HUD 会固定在当前所在的显示器。"
+        ]
+      }
+    }
+  },
+  {
+    "tag": "v0.2.6",
+    "date": "2026-11-26",
+    "notes": {
+      "en": {
+        "features": [
+          "Expand the Model history chart to full card width with dynamic 2–3 interval round ticks and bold translucent labels above each gridline (omitting the zero label)."
+        ],
+        "fixes": []
+      },
+      "zh-Hans": {
+        "features": [
+          "优化「模型历史」图表布局：移除右侧独立轴栏让图表左右撑满卡片，动态选择 2–3 段整数/半数刻度，并将加粗半透明刻度移至各刻度线上方（隐藏 0 刻度）。"
+        ],
+        "fixes": []
+      }
+    }
+  },
+  {
+    "tag": "v0.2.5",
+    "date": "2026-11-26",
+    "notes": {
+      "en": {
+        "features": [
+          "Support free dragging of the Mechanical HUD across displays with magnetic four-edge snapping and distance-scaled spring bounce.",
+          "Add a Follow pointer toggle in HUD Settings so you can keep the HUD pinned to a specific display.",
+          "Detect real Dock width and auto-hidden Dock / menu bar states so bottom corners sit flush at the screen edge when clear and glide smoothly out of the way when overlapping.",
+          "Add fast, interruptible edge retract and pop-out animations shared by display switching, idle auto-hide, and HUD toggle, with full Reduce Motion support."
+        ],
+        "fixes": [
+          "Remove excessive aspect-ratio side margins on HUD corners so the panel sits neatly against screen edges."
+        ]
+      },
+      "zh-Hans": {
+        "features": [
+          "桌面机械 HUD 支持跨屏自由拖拽，松手后自动磁性吸附到最近屏幕边缘，并带有随距离增强的微弹手感。",
+          "HUD 设置新增「跟随光标」开关，关闭后可将 HUD 固定在指定屏幕上。",
+          "智能感知 Dock 实际宽度及 Dock / 菜单栏自动隐藏状态：底角未被 Dock 遮挡时直接贴底，重叠或 Dock / 菜单栏滑出时平滑上浮/下移避让。",
+          "跨屏切换、闲置自动隐藏与显隐开关统一采用干脆可打断的边缘收进与微弹弹出动效，并完整适配系统「减少动态效果」。"
+        ],
+        "fixes": [
+          "取消四角按屏幕宽高比放大的横向留白，HUD 贴边更紧凑利落。"
+        ]
+      }
+    }
+  },
+  {
+    "tag": "v0.2.4",
+    "date": "2026-11-26",
+    "notes": {
+      "en": {
+        "features": [
+          "Format Codex subagent display names as Role: Nickname - path label (with trailing ellipsis truncation) and automatically backfill existing records."
+        ],
+        "fixes": [
+          "Keep empty-state overview, trend, and speed cards at a stable layout with zeroed values instead of collapsing their size.",
+          "Align the Speed tab chart and breakdown colors with the updated overview palette.",
+          "Fix zero-usage and failed subagent row alignment, remove legacy leading disclosure chevrons in favor of clean indentation, and fix nested hover highlight clipping.",
+          "Prevent background scans from locking the toolbar refresh icon in a spinning state."
+        ]
+      },
+      "zh-Hans": {
+        "features": [
+          "Codex 子代理名称升级为「角色: 昵称 - 路径标签」格式，支持过长尾部省略号截断，并在扫描时自动更新历史记录。"
+        ],
+        "fixes": [
+          "修复空数据日期下总览、趋势与速度卡片尺寸塌陷的问题，保持原有版式并展示为 0 或空图表。",
+          "统一速度页图表与耗时拆分的配色方案，与新版总览色盘保持一致。",
+          "修复启动失败或 0 用量子代理的对齐与样式，移除折叠行首的旧式箭头图标改用纯缩进层次，并修复嵌套悬停高亮右侧被裁切的问题。",
+          "修复后台自动扫描导致右上角刷新按钮长时间停留在加载旋转状态的问题。"
+        ]
+      }
+    }
+  },
+  {
+    "tag": "v0.2.3",
+    "date": "2026-11-26",
+    "notes": {
+      "en": {
+        "features": [
+          "Unified macOS workspace motion with smooth per-digit rolling counters, morphing cost curves, animated ranking bars, and instant in-memory date-range switching.",
+          "Added Antigravity subagent tracking and merged Codex and Antigravity into a single Subagents overview card with inline tool and model badges.",
+          "Added per-segment hover readouts on Tool and Model bars to inspect local, remote, and Fast shares individually.",
+          "Recognize historical import formats automatically and keep range previews and conflict choices inside the Data card."
+        ],
+        "fixes": [
+          "Fixed Mechanical HUD drum rolling alignment, interruptible fade transitions, and VSync-synced frame pacing.",
+          "Fixed Records pagination indicator drift, conversation search popover flicker, overview vertical jumps when switching dates, and redundant system tooltips.",
+          "Improved scan recovery and avoided repeated live scans when database WAL files close."
+        ]
+      },
+      "zh-Hans": {
+        "features": [
+          "统一 macOS 统计窗口动效语言：升级逐位独立滚动数字、费用曲线平滑形态变形、无跳动进度条，并接入内存快照实现任意日期范围瞬时切换。",
+          "新增 Antigravity 子代理统计，将 Codex 与 Antigravity 合并为统一的「子代理」总览卡片，并在工具与模型排行中展示子代理占比角标。",
+          "工具与模型排行条新增按分段悬停读数，可分别查看本机、其他设备与 Fast 模式的数值和占比。",
+          "历史导入自动识别文件格式，并在数据卡片内就地展示预览与重叠日期处理选项。"
+        ],
+        "fixes": [
+          "修复桌面机械 HUD 滚轮显示对齐、可打断的淡入淡出过渡与跟随屏幕刷新率的帧率同步。",
+          "修复记录分页高亮滑块错位、会话搜索弹窗高度闪烁、切换日期时总览上下跳动，并清理重复的系统原生悬停提示。",
+          "改进后台扫描恢复逻辑，避免数据库 WAL 关闭时重复触发实时扫描。"
+        ]
+      }
+    }
+  },
+  {
+    "tag": "v0.2.2",
+    "date": "2026-11-25",
+    "notes": {
+      "en": {
+        "features": [
+          "Count usage from TRAE CLI, Antigravity Insiders and Copilot SDK logs, including VS Code Agent mode.",
+          "Recover Codex usage from compressed session archives. A session with both a text copy and a compressed copy is counted once."
+        ],
+        "fixes": [
+          "Count distinct Pi requests that share a response ID, and distribute Hermes session totals across days using assistant message times.",
+          "Estimate Antigravity’s Claude Opus 5.5 and Sonnet 5.5 requests at the model’s API rate across all four effort levels. Previously unpriced requests are filled in when a matching rate is available.",
+          "The activity calendar now matches the other Overview cards and outlines the day under the pointer. The usage history chart uses stable, rounded axis labels.",
+          "Speed chart outliers line up with their distribution boxes. Key usage figures use Maple Mono, including Chinese units."
+        ]
+      },
+      "zh-Hans": {
+        "features": [
+          "新增 TRAE CLI、Antigravity Insiders 和 Copilot SDK 日志的用量采集，覆盖 VS Code 的 Agent 模式。",
+          "支持从 Codex 压缩会话归档中补计历史用量。同一会话同时有文本和压缩副本时只计一次。"
+        ],
+        "fixes": [
+          "Pi 中共用同一响应 ID 的独立请求会分别计入。Hermes 跨日会话的用量按助手消息时间分配到各天。",
+          "Antigravity 中的 Claude Opus 5.5 和 Sonnet 5.5 在四种推理档位下均按对应模型的 API 费率估算。此前待估价的请求在匹配到费率后自动补齐。",
+          "活动日历的底色与其他总览卡片一致，指针悬停时会勾勒对应日期格。用量走势的数轴改用稳定的整数或半格刻度。",
+          "速度图的离群点与对应的箱线图对齐。主要用量数字和中文单位改用 Maple Mono 等宽字体。"
+        ]
+      }
+    }
+  },
+  {
+    "tag": "v0.2.1",
+    "date": "2026-11-25",
+    "notes": {
+      "en": {
+        "features": [],
+        "fixes": [
+          "Fixed a crash that could cause Tokenory to quit at midnight while refreshing today’s usage."
+        ]
+      },
+      "zh-Hans": {
+        "features": [],
+        "fixes": [
+          "修复 Tokenory 在午夜刷新今日用量时可能闪退的问题。"
+        ]
+      }
+    }
+  },
+  {
+    "tag": "v0.2.0",
+    "date": "2026-11-24",
+    "notes": {
+      "en": {
+        "features": [
+          "Turn on iCloud Sync in Settings on each Mac signed in to the same Apple Account. Overview combines their usage and estimated costs, with a This Mac only switch. iCloud stores summaries, and raw logs stay on each Mac.",
+          "New usage is archived in your Mac’s system time zone. Previously archived and imported records keep their dates.",
+          "The HUD can hide after 30 seconds without new usage and return when usage arrives. Choose what a triple-click does, and hear a preview when you adjust the volume with sound enabled.",
+          "On the Speed tab, search by project, turn name, or turn ID. The list shows six turns per page.",
+          "Find Sources, Import, and Manage Backups in Settings. Refresh rates to preview changes to saved estimates before applying them."
+        ],
+        "fixes": [
+          "Fill in pending OpenClaw cost estimates when a matching rate is available.",
+          "Show the applied long-context rate in MiMo v2 Pro cost details."
+        ]
+      },
+      "zh-Hans": {
+        "features": [
+          "在使用同一 Apple 账号的各台 Mac 上开启「iCloud 同步」，即可在「总览」查看合计用量和估算费用。iCloud 只保存汇总，原始日志留在各台 Mac。随时可切换「只看本机」。",
+          "新采集的用量按 Mac 的系统时区归档，已有记录和导入记录保留原日期。",
+          "HUD 可在 30 秒没有新用量时隐藏，有新用量时再出现。三击动作可自选，开启音效后调节音量可以即时试听。",
+          "速度页支持按项目名、回合名或回合 ID 搜索，每页显示 6 个回合。",
+          "在设置里查看来源、导入历史和管理备份。刷新费率时，可以先预览已有估算的变化，再决定是否重算。"
+        ],
+        "fixes": [
+          "有匹配费率时，补齐 OpenClaw 待计价记录的费用估算。",
+          "MiMo v2 Pro 的费用明细会显示实际用于估算的长上下文费率。"
+        ]
+      }
+    }
+  },
+  {
+    "tag": "v0.1.13",
+    "date": "2026-11-22",
+    "notes": {
+      "en": {
+        "features": [
+          "When Codex subagent activity is available, Overview shows launches, Tokens, estimated cost, and usage and cost shares. Expand a conversation to see usage by subagent and model, plus recorded main-agent turns."
+        ],
+        "fixes": []
+      },
+      "zh-Hans": {
+        "features": [
+          "有 Codex 子代理活动时，总览会显示启动次数、Tokens 和估算费用，并标出用量和费用占比。按对话展开可查看各子代理的模型用量，以及有记录的主代理回合数。"
+        ],
+        "fixes": []
+      }
+    }
+  },
+  {
+    "tag": "v0.1.12",
+    "date": "2026-11-22",
+    "notes": {
+      "en": {
+        "features": [
+          "See the Fast portion of tool and model usage bars in both Tokens and Cost.",
+          "Read Antigravity desktop usage live from local conversations, including titles, and see completed turns from Antigravity desktop and CLI in Speed."
+        ],
+        "fixes": [
+          "Prevent duplicate or missing Antigravity usage when upgrading from the old cache to the local conversation database.",
+          "Correct overcounted input tokens in Antigravity CLI conversations.",
+          "Keep existing estimates when only hourly placement changes, and leave Antigravity usage without a request timestamp out of the hourly bars.",
+          "Fixed Gemini and other brand icons that appeared clipped."
+        ]
+      },
+      "zh-Hans": {
+        "features": [
+          "总览的工具和模型横条用琥珀色标出 Fast 部分，切换 Tokens 或费用时都会显示。",
+          "实时读取 Antigravity 桌面版的本地用量和对话标题，速度页支持桌面版和 CLI 的已完成回合。"
+        ],
+        "fixes": [
+          "修复 Antigravity 从旧缓存迁移到本地对话数据库时可能出现的重复计入或漏计。",
+          "修复 Antigravity CLI 对话的输入 Tokens 统计偏高的问题。",
+          "仅变更小时归属时保留原有估算费用，缺少请求时间的 Antigravity 用量归入未分配项。",
+          "修复 Gemini 等品牌图标显示不完整的问题。"
+        ]
+      }
+    }
+  },
+  {
     "tag": "v0.1.11",
     "date": "2026-11-21",
     "notes": {

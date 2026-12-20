@@ -1,0 +1,10 @@
+<section class="reading support">
+  <h1>$support</h1>
+  <p>$intro <a href="$issues">$browse</a></p>
+  <form action="$issues/new" method="get" accept-charset="UTF-8">
+    <label>$title<input name="title" required maxlength="100" placeholder="$example" pattern=".*\S.*"></label>
+    <label>$details<textarea name="body" required rows="7" maxlength="500" placeholder="$hint" aria-describedby="public-note"></textarea></label>
+    <p id="public-note">$notice</p>
+    <button class="download" type="submit">$button $github</button>
+  </form>
+</section>
