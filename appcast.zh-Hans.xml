@@ -3,18 +3,18 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.4.3</title>
-            <pubDate>Fri, 18 Dec 2026 17:20:35 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.4.3</link>
-            <sparkle:version>45</sparkle:version>
-            <sparkle:shortVersionString>0.4.3</sparkle:shortVersionString>
+            <title>0.5.0</title>
+            <pubDate>Sun, 20 Dec 2026 17:53:10 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.5.0</link>
+            <sparkle:version>46</sparkle:version>
+            <sparkle:shortVersionString>0.5.0</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.4.3/Tokenory-0.4.3-macOS-arm64.zip" length="22457108" type="application/octet-stream" sparkle:edSignature="xnuB02FIgMOCcio9H0X+iNVuYTevtxn3nzZve8XkFq2A/5LQnJ8uhijNdpuT7cyhR3LCJ4SWuTr3lEncTx4pBQ==" />
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.5.0/Tokenory-0.5.0-macOS-arm64.zip" length="28480152" type="application/octet-stream" sparkle:edSignature="T8M8LyNVUUEOCl2n3AqqHNv4A2c+isiJYP++y2JdzhZRGhnhPKAjnQ94CDv9KEUwBo4jwMVN1bj2kjYV19wFAQ==" />
         <description xml:lang="zh-Hans" sparkle:format="markdown">## 新功能
 
-- 升级后可查看图文更新通告。这次还汇总了 0.4.0 以来的新功能。
-- 如果更新未完成，可以重试或手动下载。
+- 在「年度回顾」里合并多台 Mac 的记录，对照行业大事记，分享你的 AI 人格海报。
+- 拉姆斯和辉光 HUD 新增用量音效，节奏随生成速度变化。
 </description></item>
     </channel>
 </rss>
