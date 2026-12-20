@@ -1,6 +1,8 @@
 # macos/Tokenory/Resources/
 > L2 | Parent: ../../../AGENTS.md
 
+RecapPortraits.xcassets: 八张按年度类型 ID 命名的物理学家插画。爱因斯坦参考 Shake Head 的 EinsteinCard，统一为 Tokenory 终章的炭黑与暖橙色。
+RecapChronicles: 中英双语年度精选，按 YYYY.MM.DD 排序。每条保留官方来源和 model 或 agent 类型，工具使用不等于使用某项新功能。
 Assets.xcassets/MobilePreview.imageset: 侧栏弹窗与设置下载页共用 iOS 项目 docs/previews/iphone-dark.png 的缩小版。
 Assets.xcassets/Motion-*: Kubai 功能控件按下后播放的本地帧条，由 script/generate_line_motion.mjs 和 script/generate_duo_motion.mjs 生成。
 Localizable.xcstrings: 包括「回到今天」。 包含窄侧栏移动端短标题、移动端用量、小组件介绍、隔空投送、扫码、复制和按版本隐藏的中英文文案。含旧版退出、数据占用、导入导出、价格、iCloud 和安装异常的中英文操作指引。手工维护中英文 UI 文案，包括对话搜索与复制会话 ID、费率刷新与重估预览的独立错误提示、部分采集状态、明细有效单价、子代理支持范围、计数依据和桌面洞察文案。洞察说明区分选区日均决定的月度总额和按历史分布绘制的预测柱，下月预测说明数据截止日、两个时间段的权重、完整自然月的对比费用及计数不完整时的计算依据，并说明单日小时均值和截至所选末日的七天节律。

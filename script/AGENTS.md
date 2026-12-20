@@ -2,7 +2,7 @@
 > L2 | Parent: ../AGENTS.md
 
 build.sh: 构建 Rust helper 与 Xcode 应用并验证签名。
-build_and_run.sh: 「打开最新 build」的统一入口。默认准备 Developer ID 和 Production 描述文件，构建 Release，签名并验证后替换试用包。支持显式配置、LLDB、日志及启动验证。
+build_and_run.sh: 「打开最新 build」的统一入口。默认准备 Developer ID 和 Production 描述文件，构建 Release，签名并验证后替换试用包。通过 --preview-update 在后台启动并仅模拟升级成功通告。支持显式配置、LLDB、日志及启动验证。
 launch_latest.swift: 正常退出 Tokenory 和本项目的 QA 应用，安装已验签的 Release 试用包。核对新构建的运行路径和可见窗口后，将本项目的临时 QA 副本移到废纸篓。换包后启动失败时保留上一版签名包。
 generate_brand_icons.py: 从 `assets/brand/glyphs.json`、vendor 品牌素材和供应商图标生成原生资源，展开 CoreSVG 无法区分的紧凑弧线标志。
 generate_line_motion.mjs: 用本地 Kubai Line 的 motion.mjs 和无头 Chrome 离线生成单色点击动效，KUBAI_LINE_DIR 可指定技能目录。

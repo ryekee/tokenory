@@ -12,7 +12,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 use serde::Serialize;
 
-const REPORTING_TIMEZONE: &str = "Asia/Shanghai";
+pub(crate) const REPORTING_TIMEZONE: &str = "Asia/Shanghai";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,7 +132,7 @@ pub(crate) fn reporting_date_sql(timezone: &str) -> String {
     THEN coalesce(strftime('%Y-%m-%d', json_extract(r.body, '$.timestampMs') / 1000.0, 'unixepoch', '+8 hours'), r.date)
     ELSE r.date END")
 }
-const AGENT_START_DATE: &str =
+pub(crate) const AGENT_START_DATE: &str =
     "coalesce(strftime('%Y-%m-%d', t.started_ms / 1000.0, 'unixepoch', '+8 hours'), t.date)";
 
 fn buckets(db: &Connection, timezone: &str) -> Result<Vec<Bucket>> {

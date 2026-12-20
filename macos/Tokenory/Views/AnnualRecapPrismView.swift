@@ -1,5 +1,5 @@
 // [INPUT]: Chapter index, localized title copy, year, and NSApp.applicationIconImage.
-// [OUTPUT]: Pure AppKit / CoreGraphics diagonal metallic prism backdrop, center chapter poster tile, AppIcon spotlight, vector trait art, and shared recap styling/formatters.
+// [OUTPUT]: Pure AppKit / CoreGraphics diagonal metallic prism backdrop, bounds-clipped center chapter poster tile, AppIcon spotlight, vector trait art, and shared recap styling/formatters.
 // [POS]: Visual foundation for the 7-chapter Tokenory Annual Recap window and offscreen poster exporter.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -422,7 +422,11 @@ final class AnnualRecapCenterPosterView: TopView {
             grainAlpha: reduceMotion ? 0.12 : 0.24,
             vignette: false
         )
-        // Vertical scrim for legibility
+        // A linear gradient extends sideways across the drawing context, including
+        // sibling views when AppKit renders the window into a shared bitmap.
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.clip(to: bounds)
         let scrimColors: [CGColor] = [
             NSColor.black.withAlphaComponent(0.20).cgColor,
             NSColor.black.withAlphaComponent(0.64).cgColor,

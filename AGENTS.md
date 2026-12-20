@@ -1,6 +1,11 @@
 # Tokenory - 本地 AI 用量和等价费用账本
 Swift 6 + AppKit + Rust + SQLite + Sparkle 2.10.1
 
+## 年度回顾
+
+- cli/tokenory/src/annual_recap.rs 与设备快照共用北京时间。年度查询通过独立只读连接串行计算，按账本修订和归档时区复用最近的结果。分享与保存复用当前预览，确认保存后在后台编码 PNG。DeviceSyncStore 在普通同步后按版本更新年度汇总，DeviceCloudSync 原子替换或撤回年度文件。历史内容未变时复用文件，仅更新清单版本。
+- AnnualRecapWindowController 按年份提供本机和有效远端 Mac 多选，基于当年已加载数据重新汇总。远端优先使用匹配的年度文件，缺失时从普通同步快照汇总并标注基础统计。AnnualRecapPoster.swift 和 iOS 同名视图使用一致的八款物理学家插图、个人数据和双语文案。第六幕并列展示个人里程碑与可筛选的模型和工具新闻分支图，并提供官方来源。两端 AnnualRecapTests 用相同的 Rust 样本核对跨年口径和多设备合并。
+
 ## 模块地图
 - 启动交接：`macos/Tokenory/App/LaunchCoordinator.swift` 按签名、账本与构建号选择保留的应用，旧版只请求正常退出。Rust 的 `writer.lock` 负责最终互斥，worker 和 restore 占用冲突返回 75，`UsageStore` 等待账本释放后重新连接。
 - `macos/Tokenory/`：原生菜单栏和统计窗口。通过 IPC 调用 Rust worker。超时记录在 macOS 统一日志的 `ee.ryek.tokenory / EngineIPC`。后台读取保留可用读数和内部诊断，整页不可用时居中显示恢复操作，局部错误用小型警告图标、简短指引和对应操作，保留已有读数。UserFacingError 和 CloudFailure 将技术诊断转换为中英文提示。全年活动日历和回合统计在后台整理，记录按账本版本分页并显示归档时区的时分，明细默认展示本条记录的有效单价，复制 JSON 时才读取完整价格快照。设置按通用、HUD、采集与来源、价格、数据与同步、在手机上查看六个分区取数，内容区直接展示设置卡片。「在手机上查看」常驻设置，内嵌下载面板和同步设置入口，不受侧栏入口隐藏状态影响。统计窗口侧栏常驻，边界可拖动调宽，主窗口与设置使用原生统一工具栏和延伸至顶边的分栏材质，页面筛选悬浮在左上角，总览可按名称查看单台 Mac 或所有设备的合计，明细另设圆形气泡对话筛选，右上角「回到今天」保留跨度和筛选，左下角采集状态负责手动扫描，扫描时旋转圆形箭头。侧栏底部点「在手机上查看」打开 MobileDownload.swift 的双栏预览，用 Kubai Line 按钮隔空投送、扫码和复制下载链接，投送时保留弹窗。悬停时显示关闭按钮，关闭入口后按桌面版本号隐藏。主窗口关闭后隐藏，双击里程表立即唤回窗口。总览按所选设备和日期显示十项用量洞察，另在同一网格的「工时」小卡中展示本机累计工时和各工具时长。月度费用按选区日均折算 30 天，最近 12 周的费用分布只影响虚线柱的高度，「下月预测」用虚线面积图显示每日预计 Tokens，紧随其后，用最近 7 至 28 个已结束的日期估算下个自然月的等价费用和 Tokens，金额为主读数，Tokens 下方对比最近一个完整自然月的费用。周节律取截止日及前 6 天，单日请求体量优先按小时展示。各小卡等高，切换日期时保留洞察在视口中的位置。首次慢加载沿用总览指标和图表布局。明细翻页的左右箭头及筛选右侧的对话按钮保持原位，速度空图与成图等高。搜索与排序按钮按界面语言定宽，Fast 回合的闪电紧跟标题。菜单栏顶部只标「速度」，进行中每行保留 tok/s。弹窗随会话增减调节高度，超出屏幕时滚动读数区域。工具用量按占比横向排列，普通数值刷新时底部操作位置固定，扫描和检查更新时用实心蓝底白色图标，内联检查发现新版后再点一次进入 Sparkle 更新流程。菜单栏和侧栏优先提示部分采集。菜单栏有读数时点击警告，在底部操作区查看指引。无读数时直接显示恢复操作。保存时按工具去重采集位置。导入与重估检测到预览已变时自动重读，写入前再次确认。已有报告的刷新错误和设置错误在侧栏打开。工时按工具、模型、供应商和报告时区预载每日累计量，日期切换复用本地日汇总。支持原位日期检查、固定图表读数及工具下的模型聚合。历史导入由 worker 识别格式，保存与重估在原有卡片内反馈。
@@ -21,13 +26,13 @@ Swift 6 + AppKit + Rust + SQLite + Sparkle 2.10.1
 - `local-data/design-assets/`：本地设计原型、草图和审阅记录。
 - `local-data/dev-assets/`：本地开发笔记、决策、验收记录和工具配置副本。编译结果存放在忽略的 `.build/` 和 Cargo `target/`。
 - `codex/upstream-sync`：本地分支，跟踪 `upstream/main`。审阅 `cli/tokens-core/` 的增量，测试通过后合入。
-- 原生 HUD：机械表盘、拉姆斯、辉光与液态玻璃共用主题偏好、手势和停靠。GlassHUDView 复用菜单栏材质，组合双表时共用一个窗口。拉姆斯使用 RamsFlapView、RamsDialView 和 RamsHardware，翻片落下时播放独立音效。HUDUsageSound 按九档新增 Tokens 和连续变化的速度生成拉姆斯棘轮声与辉光电脉冲，复用现有采集，无额外轮询。辉光双表共用 NixieTubeView 与 NixieHardware，NixieReadoutView 和 NixieSpeedView 分别展示当日读数与实时速度。`Views/MechanicalHUDView.swift` 提供标准和紧凑里程表，`Views/MechanicalSpeedView.swift` 显示整数总吞吐量和 18 段灯带，时速表按根对话最后活动计算黄灯和红灯，HUDSound 独立播放四款主题停滞提示音。`Views/SpeedHUDDetails.swift` 单击展开对话与子代理，`Services/SpeedHUDState.swift` 计算速度、冷却及相对位置。菜单栏与时速表复用 ConversationStore，单独显示时速表使用 speedOnly 轻量读取。`Services/HUDController.swift` 负责成组或独立停靠；处理闲置自动隐藏、用量唤醒和屏幕跟随或固定。`Views/HUDContextMenu.swift` 提供双表共用的原生右键菜单，展开期间暂停里程表自动隐藏与时速表冷却。滚轮或试听音效播放失败时，后续播放可重试。界面和交互约定见 `DESIGN.md`。
+- 原生 HUD：机械表盘、拉姆斯、辉光与液态玻璃共用主题偏好、手势和停靠。GlassHUDView 复用菜单栏材质，组合双表时共用一个窗口。拉姆斯使用 RamsFlapView、RamsDialView 和 RamsHardware，翻片落下时播放独立音效。HUDUsageSound 按九档新增 Tokens 和连续变化的速度生成拉姆斯棘轮声与辉光电脉冲，复用现有采集，无额外轮询。辉光双表共用 NixieTubeView 与 NixieHardware，NixieReadoutView 和 NixieSpeedView 分别展示当日读数与实时速度。`Views/MechanicalHUDView.swift` 提供标准和紧凑里程表，`Views/MechanicalSpeedView.swift` 显示整数总吞吐量和 18 段灯带，时速表按根对话最后活动计算黄灯和红灯，HUDSound 在专用串行队列管理播放器和用量音效，独立播放四款主题停滞提示音。`Views/SpeedHUDDetails.swift` 单击展开对话与子代理，`Services/SpeedHUDState.swift` 计算速度、冷却及相对位置。菜单栏与时速表复用 ConversationStore，单独显示时速表使用 speedOnly 轻量读取。`Services/HUDController.swift` 负责成组或独立停靠；处理闲置自动隐藏、用量唤醒和屏幕跟随或固定。`Views/HUDContextMenu.swift` 提供双表共用的原生右键菜单，展开期间暂停里程表自动隐藏与时速表冷却。滚轮或试听音效播放失败时，后续播放可重试。界面和交互约定见 `DESIGN.md`。
 
 ## 入口和约束
 - 每次桌面发版按 [RELEASE.md](RELEASE.md) 准备应用内双语图文通告、逐项 Kubai 悬停动效及对外短说明。运行 `script/check_update_notice.py`，核对升级、重试、取消和新安装行为。用户要亲自验证升级时，保留本机旧版及其偏好，不代为检查或升级。
 - `macos/project.yml`：XcodeGen 项目源。不要手改生成的 Xcode 项目。
 - `cli/Cargo.toml`：Rust workspace。
-- 用户说「把最新的 build 开起来」时，运行 `./script/build_and_run.sh`。默认构建 Release，在临时目录完成 Developer ID 签名、严格验签及 CloudKit Production 权限核对。验证通过后退出旧版和本项目的 QA 实例，打开 `.build/trials/latest/Tokenory.app`。确认新窗口可见后，再将本项目的临时 QA 应用移到废纸篓。
+- 用户说「把最新的 build 开起来」时，运行 `./script/build_and_run.sh`。用户要求模拟升级成功时使用 `./script/build_and_run.sh --preview-update`，只展示独立通告，不主动开主窗口。默认构建 Release，在临时目录完成 Developer ID 签名、严格验签及 CloudKit Production 权限核对。验证通过后退出旧版和本项目的 QA 实例，打开 `.build/trials/latest/Tokenory.app`。确认新窗口可见后，再将本项目的临时 QA 应用移到废纸篓。
 - 新建可丢弃的 QA 应用副本放在 `.build/qa-instances/`，使用 `ee.ryek.tokenory.qa.<name>` 标识。签名试用包放在 `.build/trials/`，账本和测试报告单独存放。
 - `script/generate_icons.py`：从同一份计数器 SVG 生成色彩和单色菜单栏图标。通用设置可切换或隐藏图标。
 - `script/generate_brand_icons.py`：由 `assets/brand/` 下的字形和供应商品牌素材生成原生资源。
@@ -46,23 +51,7 @@ Swift 6 + AppKit + Rust + SQLite + Sparkle 2.10.1
 - **工作量跟随实际需求。** 滚动一屏、移动指针或切换一个选中项，只更新受影响的内容。同一张卡片滚出再滚回，复用当前设备、筛选和账本版本的结果。HUD 和菜单栏的高频读取只取实际显示的字段。
 - **空闲时让出资源。** 离页、隐藏或最小化后暂停页面专用查询，继续独立提供菜单栏和 HUD 读数。复用窗口和缓存时，同时核对交互耗时、稳定内存和空闲 CPU。
 
-下表列出当前功能的验收样例。未来功能按同样目标选择有代表性的操作和数据量。
-
-| 交互 | 验收时观察的行为 |
-| --- | --- |
-| 总览滚动、悬停 | 全年日历按周用 Core Graphics 绘制，365 个日期仍能逐日点击、键盘导航和用读屏访问。图表悬停复用已有数据点和路径，只更新命中区域。停留达到展示延迟才构建提示内容。静止读数用普通文本，数值变化时才启动动效，并遵循「减少动态效果」。 |
-| 明细翻页、展开 | 筛选和账本修订相同时，翻页只取 `detailPage`，复用合计与设备汇总。修订变化时重取完整报告。行使用稳定身份和固定列布局，日期、时分按当前页、语言和时区复用。点击一行只更新所选详情。通过 `recordPricing` 读取该记录的有效单价，复用最近一次解析的快照。仅在用户复制时请求 `priceSnapshot` 并在后台排版 JSON。 |
-| 速度页与新增统计卡 | 全范围聚合、搜索和排序移出主线程。回到主线程发布前，核对当前设备、筛选和数据版本，丢弃过期结果。选中回合和翻页复用已有排序。离页、隐藏或最小化后暂停该页专用查询。离开期间有更新，回来只补查一次。菜单栏和 HUD 的当日读数独立刷新。 |
-| 设置 | 按当前分区取数。打开通用（含关于）或 HUD 时，账本管理请求应为 **0**。进入价格页才请求展示所需的费率字段，后台解析和分组。输入搜索词时复用排好的模型选项。 |
-| HUD 唤回主窗口 | 红色关闭按钮和 `⌘W` 隐藏并保留同一窗口、滚动位置和选中详情。双击里程表立即打开主窗口，连续点击时速表只展开和收起明细。分别验证首次开窗、隐藏后恢复和最小化恢复。 |
-
-**如何验收改动。** 选择新功能自身及受它影响的既有操作。在同一台 Mac 用 Release 构建、同一份隔离账本、相同窗口尺寸和操作顺序，交替运行改动前后版本。保留各轮数据和中位数。功能测试核对交互语义，真实窗口测量从输入到结果可见的耗时与滚动停顿。页面变长时，先对比相同滚动距离，再滚过整页检查新增内容的成本。
-
-- **滚动和点击**：可沿用 365 天、8 个工具、24 个模型的总览，或单页 200 行明细。检查中文深色宽窗和英文浅色窄窗。原对照按 60 Hz 上下往返两次，记录 240 个显示回调间隔的 P95、最长值和超过 25 ms 的次数，同时记录 CPU 用时和峰值内存。点击从输入计到详情可见，单独记录单价显示和复制快照的耗时。
-- **查询和窗口**：用 2 万条记录翻 50 行一页，或用 1.2 万个回合切换选中项。分别记录 IPC 次数、查询耗时和窗口更新时间。里程表从第二次松开鼠标计到窗口可见。右键菜单展开时验证里程表自动隐藏和时速表冷却都暂停，关闭后恢复。内存比较各进程首次开窗前与关闭稳定后的 `phys_footprint` 差值，同时记录空闲 CPU。
-- **历史参照**：`e0404c0` 在 M2 Max 上，中文宽窗总览滚动的最长回调间隔从 161 ms 降到 50 ms，明细翻页查询从 593 ms 降到 46 ms，旧版三击设为「忽略」时 HUD 热开从 778 ms 降到 59 ms。这些数值对应上述测试负载。评估新改动时，以同机前后对照为准。若稳定出现更长停顿、额外查询或更高资源占用，定位并修正后再验收。
-
-按改动选择专项用例。分页与离页扫描见 [UsageStoreTests.swift](macos/TokenoryTests/UsageStoreTests.swift)，速度排序见 [TurnAnalyticsTests.swift](macos/TokenoryTests/TurnAnalyticsTests.swift)，窗口复用与手势见 [HUDTests.swift](macos/TokenoryTests/HUDTests.swift)。总览卡片的按需加载和版本切换见 [InsightMarkRenderingTests.swift](macos/TokenoryTests/InsightMarkRenderingTests.swift)，隐藏窗口期间的远端日期切换见 [DeviceCloudSyncTests.swift](macos/TokenoryTests/DeviceCloudSyncTests.swift)。
+设计或修改桌面交互、调度、查询、绘制或性能测试时，按[桌面交互性能验收](DESKTOP-PERFORMANCE.md)选择受影响的操作与专项用例。实测沿用同机、相同数据与 Release 构建，报告可复核的前后结果。
 
 ## 实机同步测试
 

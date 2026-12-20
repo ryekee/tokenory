@@ -1,5 +1,5 @@
 // [INPUT]: 临时账本、配置和真正的 worker 进程。
-// [OUTPUT]: 校验普通请求、明细有效费率与原始目录、错误、退出、进程锁和完整多帧快照。
+// [OUTPUT]: 校验普通请求、明细有效费率与原始目录、错误、退出、进程锁、异步年度请求和完整多帧快照。
 // [POS]: Rust worker 的进程级 IPC 回归。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use serde_json::{json, Value};
@@ -362,4 +362,46 @@ fn worker_queries_errors_writer_lock_and_eof_are_real_process_behaviors() {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn worker_drains_annual_queries_by_id_after_stdin_closes() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    tokenory::config::Config {
+        home_dir: home.path().into(),
+        ..Default::default()
+    }
+    .save(data.path())
+    .unwrap();
+    let mut input = Vec::new();
+    for (id, operation, payload) in [
+        ("first", "annualRecap", json!({"year":2026})),
+        ("status", "status", json!({})),
+        ("years", "available_recap_years", json!({})),
+        ("bad", "annualRecap", json!({"year":"invalid"})),
+        ("repeat", "annual_recap", json!({"year":2026})),
+    ] {
+        writeln!(input, "{}", json!({"version":1,"id":id,"operation":operation,"payload":payload})).unwrap();
+    }
+    let response = assert_cmd::Command::new(assert_cmd::cargo::cargo_bin!("tokenory"))
+        .arg("--data-dir")
+        .arg(data.path())
+        .args(["worker", "--stdio"])
+        .write_stdin(input)
+        .timeout(Duration::from_secs(15))
+        .assert()
+        .success();
+    let mut replies = std::collections::HashMap::new();
+    for line in BufReader::new(response.get_output().stdout.as_slice()).lines() {
+        let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        if let Some(id) = message["id"].as_str() {
+            assert!(replies.insert(id.to_owned(), message).is_none());
+        }
+    }
+    assert_eq!(replies["first"]["result"]["year"], 2026);
+    assert_eq!(replies["first"]["result"], replies["repeat"]["result"]);
+    assert_eq!(replies["years"]["result"]["years"], json!([]));
+    assert!(replies["status"]["result"]["revision"].is_number());
+    assert_eq!(replies["bad"]["error"]["code"], "invalidRequest");
 }

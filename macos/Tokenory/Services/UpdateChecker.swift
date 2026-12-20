@@ -54,12 +54,13 @@ final class UpdateChecker: NSObject, ObservableObject, SPUStandardUserDriverDele
         updater.publisher(for: \.updateCheckInterval).map { Int($0 / 3600) }.assign(to: &$checkIntervalHours)
     }
 
-    func startForApplication(reportFailure: @escaping (UpdateOutcome) -> Void) -> UpdateOutcome? {
+    func startForApplication(preview: Bool = false, reportFailure: @escaping (UpdateOutcome) -> Void) -> UpdateOutcome? {
         self.reportFailure = reportFailure
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
         let tracker = UpdateOutcomeTracker(defaults: .standard, build: Int(build ?? "") ?? 0)
         outcomes = tracker
-        let result = tracker.launch()
+        // A local preview must not consume or fabricate a real installation marker.
+        let result: UpdateOutcome? = preview ? .success : tracker.launch()
         start()
         return result
     }

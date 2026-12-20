@@ -1,11 +1,44 @@
 // [INPUT]: Isolated HUD preferences and injected playback without audio output.
-// [OUTPUT]: Verifies nine calibrated PCM levels, speed mapping, live, preview and stall sample selection, retry, cache invalidation and gating.
+// [OUTPUT]: Verifies nine calibrated PCM levels, speed mapping, live, preview and stall sample selection, retry, cache invalidation, off-main playback and cancellation.
 import AVFoundation
 import XCTest
 @testable import Tokenory
 
 @MainActor
 final class RamsSoundTests: XCTestCase {
+    func testQueuedPlaybackDropsObsoleteSoundsWithoutMutingStall() async throws {
+        let name = "Tokenory-queued-audio-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let prefs = HUDPreferences(defaults: defaults)
+        prefs.theme = .rams
+        prefs.soundEnabled = true
+        prefs.volume = 0.4
+        let queue = DispatchQueue(label: "test.hud.playback")
+        let delivered = expectation(description: "Only the independent alert and latest theme tick survive")
+        delivered.expectedFulfillmentCount = 2
+        delivered.assertForOverFulfill = true
+        let sound = HUDSound(queue: queue) { player in
+            XCTAssertFalse(Thread.isMainThread)
+            XCTAssertTrue([442, 52].contains(Int((player.duration * 1000).rounded())))
+            delivered.fulfill()
+            return true
+        }
+        queue.suspend()
+        sound.drive(HUDUsageSound(tokens: 500_000, speed: nil, elapsed: 3), preferences: prefs)
+        sound.tick(preferences: prefs)
+        sound.preview(preferences: prefs)
+        sound.playStallAlert(theme: .rams, volume: 0.4)
+        prefs.soundEnabled = false
+        sound.update(preferences: prefs)
+        prefs.soundEnabled = true
+        prefs.theme = .nixie
+        sound.tick(preferences: prefs, now: 10)
+        sound.tick(preferences: prefs, now: 11)
+        queue.resume()
+        await fulfillment(of: [delivered], timeout: 5)
+    }
+
     func testStallAlertsUseThemedSamplesAndRecoverIndependentlyOfTicks() throws {
         let name = "Tokenory-stall-audio-\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))

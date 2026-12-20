@@ -1,5 +1,5 @@
 // [INPUT]: UsageStore (EngineClient + DeviceSyncStore), AnnualRecapReport, AnnualRecapPrismView, AnnualRecapCharts, and AnnualRecapPosterExporter.
-// [OUTPUT]: Independent pure-AppKit dark cinema NSWindowController presenting 7 chapters across any available year, keyboard navigation, multi-Mac merge, and dual-ratio PNG export.
+// [OUTPUT]: Selectable yearly sources with basic snapshot coverage marked in the menu. Independent pure-AppKit dark cinema NSWindowController presenting 7 chapters across local and authorized remote years, keyboard navigation, selectable multi-Mac merge, and single-render poster preview, sharing and export.
 // [POS]: Top-level controller for the persistent Annual Recap feature.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -11,7 +11,8 @@ enum AnnualRecapBadge {
     private static let viewedYearKey = "annualRecap.lastViewedBadgeYear"
 
     static func featuredYear(now: Date = Date()) -> Int? {
-        let cal = Calendar(identifier: .gregorian)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: DeviceUsageSnapshot.reportingTimezone)!
         let comps = cal.dateComponents([.year, .month, .day], from: now)
         guard let y = comps.year, let m = comps.month, let d = comps.day else { return nil }
         if m == 12 && d >= 15 { return y }
@@ -100,76 +101,47 @@ private final class RecapCellView: TopView {
     }
 }
 
+// Keep the panel and its labels in a single layout pass. Manually assigning
+// frames in layout() used to give constrained cells a zero-size first pass.
 @MainActor
-private final class RecapMonolithGridView: TopView {
-    private let columns: [NSView]
-    private let weights: [CGFloat]
+private final class RecapGrid: TopView {
+    convenience init(columns: [NSView], weights: [CGFloat] = [1.05, 1.08, 1.05]) {
+        self.init(Array(zip(columns, weights)), horizontal: true)
+    }
 
-    init(columns: [NSView], weights: [CGFloat] = [1.05, 1.08, 1.05]) {
-        self.columns = columns
-        self.weights = weights
+    init(_ items: [(NSView, CGFloat)], horizontal: Bool = false) {
         super.init(frame: .zero)
         wantsLayer = true
-        for col in columns { addSubview(col) }
+        layer?.backgroundColor = RecapTheme.hairline.cgColor
+        guard let (first, weight) = items.first else { return }
+        var previous: NSView?
+        for (item, fraction) in items {
+            item.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(item)
+            if horizontal {
+                item.topAnchor.constraint(equalTo: topAnchor).isActive = true
+                item.bottomAnchor.constraint(equalTo: bottomAnchor).isActive = true
+                item.leadingAnchor.constraint(equalTo: previous?.trailingAnchor ?? leadingAnchor,
+                                              constant: previous == nil ? 0 : 1).isActive = true
+                if previous != nil {
+                    item.widthAnchor.constraint(equalTo: first.widthAnchor, multiplier: fraction / weight).isActive = true
+                }
+            } else {
+                item.leadingAnchor.constraint(equalTo: leadingAnchor).isActive = true
+                item.trailingAnchor.constraint(equalTo: trailingAnchor).isActive = true
+                item.topAnchor.constraint(equalTo: previous?.bottomAnchor ?? topAnchor,
+                                          constant: previous == nil ? 0 : 1).isActive = true
+                if previous != nil {
+                    item.heightAnchor.constraint(equalTo: first.heightAnchor, multiplier: fraction / weight).isActive = true
+                }
+            }
+            previous = item
+        }
+        if horizontal { previous?.trailingAnchor.constraint(equalTo: trailingAnchor).isActive = true }
+        else { previous?.bottomAnchor.constraint(equalTo: bottomAnchor).isActive = true }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-
-    override func draw(_ dirtyRect: NSRect) {
-        RecapTheme.hairline.setFill()
-        bounds.fill()
-    }
-
-    override func layout() {
-        super.layout()
-        guard !columns.isEmpty else { return }
-        let gap: CGFloat = 1
-        let totalWeight = weights.reduce(0, +)
-        let usableW = max(0, bounds.width - gap * CGFloat(columns.count - 1))
-        var x: CGFloat = 0
-        for (i, col) in columns.enumerated() {
-            let w = i == columns.count - 1
-                ? max(0, bounds.width - x)
-                : floor(usableW * (weights[i] / max(0.01, totalWeight)))
-            col.frame = NSRect(x: x, y: 0, width: w, height: bounds.height)
-            x += w + gap
-        }
-    }
-}
-
-@MainActor
-private final class RecapColumnStackView: TopView {
-    private let items: [(view: NSView, weight: CGFloat)]
-
-    init(_ items: [(NSView, CGFloat)]) {
-        self.items = items
-        super.init(frame: .zero)
-        wantsLayer = true
-        for item in items { addSubview(item.0) }
-    }
-
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-
-    override func draw(_ dirtyRect: NSRect) {
-        RecapTheme.hairline.setFill()
-        bounds.fill()
-    }
-
-    override func layout() {
-        super.layout()
-        guard !items.isEmpty else { return }
-        let gap: CGFloat = 1
-        let totalWeight = items.reduce(CGFloat(0)) { $0 + $1.weight }
-        let usableH = max(0, bounds.height - gap * CGFloat(items.count - 1))
-        var y: CGFloat = 0
-        for (i, item) in items.enumerated() {
-            let h = i == items.count - 1
-                ? max(0, bounds.height - y)
-                : floor(usableH * (item.weight / max(0.01, totalWeight)))
-            item.view.frame = NSRect(x: 0, y: y, width: bounds.width, height: h)
-            y += h + gap
-        }
-    }
 }
 
 @MainActor
@@ -303,13 +275,15 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
     private var availableYears: [Int] = []
     private var selectedYear: Int = Calendar(identifier: .gregorian).component(.year, from: Date())
     private var currentChapter: Int = 0
-    private var report: AnnualRecapReport?
+    private var scope = AnnualRecapScope()
+    private var report: AnnualRecapReport? {
+        didSet { cachedPoster = nil } // Two device selections can have the same token total.
+    }
     private var loadError: String?
     private var isLoading: Bool = false
     private var nightMode: RecapDotMatrix24hView.Mode = .tokens
     private var posterRatio: RecapPosterRatio = .landscape16x9
-    private var cachedPosterImage: NSImage?
-    private var cachedPosterKey: String?
+    private var cachedPoster: AnnualRecapPosterExporter.Poster?
     private var loadTask: Task<Void, Never>?
 
     // Root UI
@@ -326,9 +300,11 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
     func present(year: Int? = nil) {
         AnnualRecapBadge.markViewed()
         if window == nil {
+            currentChapter = 0
             buildWindow()
         }
-        if let year {
+        if let year, selectedYear != year {
+            scope = AnnualRecapScope()
             selectedYear = year
         }
         if NSApp.activationPolicy() != .regular {
@@ -363,6 +339,7 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
 
         let root = AnnualRecapRootView(
             onSelectYear: { [weak self] yr in self?.selectYear(yr) },
+            onSelectDevice: { [weak self] id in self?.selectDevice(id) },
             onSelectChapter: { [weak self] idx in self?.goToChapter(idx) },
             onPrev: { [weak self] in self?.stepChapter(-1) },
             onNext: { [weak self] in self?.stepChapter(1) }
@@ -370,6 +347,10 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
         win.contentView = root
         self.rootView = root
         self.window = win
+        store.cloud.remoteRecapsChanged = { [weak self] in
+            guard let self, self.window != nil else { return }
+            self.loadRecap(requestedYear: self.selectedYear)
+        }
 
         languageObserver = NotificationCenter.default.addObserver(
             forName: .init("TokenoryLanguageChanged"),
@@ -377,20 +358,19 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.cachedPosterImage = nil
-                self?.cachedPosterKey = nil
+                self?.cachedPoster = nil
                 self?.renderCurrentState()
             }
         }
     }
 
     func windowWillClose(_ notification: Notification) {
+        store.cloud.remoteRecapsChanged = nil
         loadTask?.cancel()
         loadTask = nil
+        scope = AnnualRecapScope()
         report = nil
         loadError = nil
-        cachedPosterImage = nil
-        cachedPosterKey = nil
         rootView?.clearStage()
         if let obs = languageObserver {
             NotificationCenter.default.removeObserver(obs)
@@ -418,9 +398,8 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
     private func selectYear(_ year: Int) {
         guard year != selectedYear || report == nil else { return }
         selectedYear = year
+        scope = AnnualRecapScope()
         currentChapter = 0
-        cachedPosterImage = nil
-        cachedPosterKey = nil
         loadRecap(requestedYear: year)
     }
 
@@ -428,6 +407,7 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
 
     private func loadRecap(requestedYear: Int?) {
         loadTask?.cancel()
+        report = nil
         isLoading = true
         loadError = nil
         renderCurrentState()
@@ -435,11 +415,14 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
         loadTask = Task { [weak self, store] in
             guard let self else { return }
             do {
+                async let remoteYears = store.cloud.remoteRecapYears()
                 let years = try await store.engine.availableRecapYears()
+                let sortedYears = await Set(years).union(remoteYears).sorted(by: >)
                 try Task.checkCancellation()
 
-                let fallbackYear = Calendar(identifier: .gregorian).component(.year, from: Date())
-                let sortedYears = years.sorted(by: >)
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = TimeZone(identifier: DeviceUsageSnapshot.reportingTimezone)!
+                let fallbackYear = calendar.component(.year, from: Date())
                 let chosenYear: Int
                 if let req = requestedYear, sortedYears.contains(req) {
                     chosenYear = req
@@ -452,41 +435,53 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
                 }
 
                 self.availableYears = sortedYears.isEmpty ? [chosenYear] : sortedYears
+                if self.selectedYear != chosenYear { self.scope = AnnualRecapScope() }
                 self.selectedYear = chosenYear
                 self.rootView?.updateYears(self.availableYears, selected: chosenYear)
 
-                let localPayload = try await store.engine.annualRecap(year: chosenYear)
-                try Task.checkCancellation()
-
-                // Concurrently fetch remote Macs if iCloud sync is enabled, and publish local payload in background
-                var allPayloads: [AnnualRecapDevicePayload] = [localPayload]
-                if store.cloud.enabled {
-                    async let remotePayloads = store.cloud.fetchRemoteAnnualRecaps(year: chosenYear)
-                    Task.detached(priority: .utility) {
-                        await store.cloud.publishLocalAnnualRecap(localPayload)
-                    }
-                    let remotes = await remotePayloads
-                    allPayloads.append(contentsOf: remotes)
+                async let remotes = store.cloud.fetchRemoteAnnualRecaps(year: chosenYear)
+                let local = years.contains(chosenYear) ? try await store.engine.annualRecap(year: chosenYear) : nil
+                let localSource = local.map {
+                    AnnualRecapSource(id: store.cloud.localDeviceID, name: store.cloud.localName, payload: $0)
                 }
+                let sources = await [localSource].compactMap { $0 } + remotes
                 try Task.checkCancellation()
-
-                let chronicle = AnnualRecapChronicle.load(year: chosenYear)
-                let merged = AnnualRecapReport.merge(payloads: allPayloads, year: chosenYear, chronicle: chronicle)
-
-                self.report = merged
-                self.isLoading = false
-                self.loadError = nil
-                self.cachedPosterImage = nil
-                self.cachedPosterKey = nil
-                self.renderCurrentState()
+                self.scope.update(sources)
+                await self.mergeSelection()
             } catch is CancellationError {
                 return
             } catch {
+                guard !Task.isCancelled else { return }
                 self.isLoading = false
                 self.loadError = error.localizedDescription
                 self.renderCurrentState()
             }
         }
+    }
+
+    private func selectDevice(_ id: String?) {
+        guard report != nil, !isLoading else { return }
+        let previous = scope.selected
+        scope.toggle(id)
+        guard scope.selected != previous else { return }
+        loadTask?.cancel()
+        // Publish the new count and report together, keeping the current page usable.
+        loadTask = Task { [weak self] in await self?.mergeSelection() }
+    }
+
+    private func mergeSelection() async {
+        guard !Task.isCancelled else { return }
+        let payloads = scope.payloads
+        let year = selectedYear
+        let merged = await Task.detached(priority: .userInitiated) {
+            let chronicle = AnnualRecapChronicle.load(year: year)
+            return AnnualRecapReport.merge(payloads: payloads, year: year, chronicle: chronicle)
+        }.value
+        guard !Task.isCancelled else { return }
+        report = merged
+        isLoading = false
+        loadError = nil
+        renderCurrentState()
     }
 
     // MARK: - Render Coordinator
@@ -498,7 +493,7 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
         rootView.updateYears(availableYears.isEmpty ? [selectedYear] : availableYears, selected: selectedYear)
         rootView.updateChrome(
             chapter: currentChapter,
-            deviceCount: report?.deviceCount ?? 1,
+            scope: report == nil ? AnnualRecapScope() : scope,
             accent: palette.accent,
             showDock: report != nil && !isLoading && loadError == nil && report?.isEmpty == false
         )
@@ -538,7 +533,7 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
         spinner.controlSize = .regular
         spinner.startAnimation(nil)
         let title = makeLabel(RecapFormat.text("正在汇总 \(year) 年度账本…", "Building your \(year) Annual Recap…"), size: 15, weight: .semibold, color: RecapTheme.ink)
-        let sub = makeLabel(RecapFormat.text("本地统计与多设备同步均在后台安全计算", "Computed privately from your local ledger"), size: 12, weight: .regular, color: RecapTheme.muted)
+        let sub = makeLabel(RecapFormat.text("按北京时间统计年度用量", "Annual usage follows Beijing time"), size: 12, weight: .regular, color: RecapTheme.muted)
         let stack = NSStackView(views: [spinner, title, sub])
         stack.orientation = .vertical
         stack.alignment = .centerX
@@ -610,9 +605,9 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
         let c1Top = RecapCellView(accent: accent, showsGlow: true)
         let dateRangeEyebrow: String = {
             if let maxD = report.dateMax {
-                return zh ? "本机精确刻度 · 截至 \(RecapFormat.shortMonthDay(maxD))" : "EXACT LEDGER · THRU \(RecapFormat.shortMonthDay(maxD))"
+                return zh ? "年度用量 · 截至 \(RecapFormat.shortMonthDay(maxD))" : "ANNUAL USAGE · THRU \(RecapFormat.shortMonthDay(maxD))"
             }
-            return zh ? "本机精确刻度" : "EXACT LEDGER"
+            return zh ? "年度用量" : "ANNUAL USAGE"
         }()
         let eyebrow1 = makeEyebrow(dateRangeEyebrow)
         let bigTok = makeMonoLabel(RecapFormat.tokens(report.totalTokens), size: 32, color: accent)
@@ -629,7 +624,7 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
         let c1Bot = RecapCellView(accent: accent)
         let peakMonth = report.months.max(by: { $0.tokens < $1.tokens })
         let peakMonthStr = peakMonth.map { RecapFormat.monthLabel($0.month) } ?? ""
-        let mEyebrow = makeEyebrow(zh ? "12 个月爆发轨迹 · \(peakMonthStr)登顶" : "MONTHLY VOLUME · \(peakMonthStr.uppercased()) PEAK")
+        let mEyebrow = makeEyebrow(zh ? "月度用量 · \(peakMonthStr)最高" : "MONTHLY VOLUME · \(peakMonthStr.uppercased()) PEAK")
         let barItems = (1...12).map { m -> RecapHighlightBarsView.Item in
             let key = String(format: "%04d-%02d", report.year, m)
             let found = report.months.first(where: { $0.month == key })
@@ -654,16 +649,14 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
         layoutStackedCell(in: c2Top, views: [streakEyebrow, streakVal, streakSub])
 
         // Col 2 Middle: Center Poster
-        let estNovels = max(1, Int(round(Double(report.totalOutput) / 100_000.0)))
-        let estBooksK = Double(report.totalTokens) / 130_000.0 / 1000.0
         let poster = AnnualRecapCenterPosterView(
             palette: palette,
             year: report.year,
             kicker: zh ? "01 · 年度体量" : "01 · SCALE",
-            title: zh ? "\(RecapFormat.tokens(report.totalTokens))次思考" : "\(RecapFormat.tokens(report.totalTokens, zh: false)) tokens deep.",
+            title: zh ? "\(RecapFormat.tokens(report.totalTokens)) Tokens" : "\(RecapFormat.tokens(report.totalTokens, zh: false)) tokens",
             subtitle: zh
-                ? "\(report.activeDays) 个开机日，最长连跑 \(report.longestStreak) 天。约等于写出 \(estNovels) 本长篇小说。"
-                : "\(report.activeDays) active days. A \(report.longestStreak)-day streak. Roughly \(estNovels) novels written."
+                ? "活跃 \(report.activeDays) 天，最长连续活跃 \(report.longestStreak) 天。"
+                : "\(report.activeDays) active days. Longest streak of \(report.longestStreak) days."
         )
 
         // Col 2 Bottom: Busiest Weekday Keys
@@ -672,17 +665,15 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
         let wdView = RecapWeekdayKeysView(weekdayTokens: report.weekdayTokens, accent: accent)
         layoutVerticalCell(in: c2Bot, top: wdEyebrow, middle: wdView, bottom: nil, bottomHeight: 0)
 
-        // Col 3 Top: Human Scale
+        // Col 3 Top: Output tokens
         let c3Top = RecapCellView(accent: accent)
-        let scaleEyebrow = makeEyebrow(zh ? "体感换算" : "IN HUMAN SCALE")
-        let scaleVal = makeMonoLabel(zh ? "\(estNovels) 本长篇小说" : "\(estNovels) novels", size: 22, color: RecapTheme.ink)
+        let scaleEyebrow = makeEyebrow(zh ? "输出 Tokens" : "OUTPUT TOKENS")
+        let scaleVal = makeMonoLabel(RecapFormat.tokens(report.totalOutput), size: 22, color: RecapTheme.ink)
         let scaleSub = makeLabel(
-            zh ? String(format: "吞吐上下文 ≈ %.1f 万本书", estBooksK / 10.0)
-               : String(format: "Context ≈ %.0fK books", estBooksK),
+            zh ? "输入 \(RecapFormat.tokens(report.totalInput)) Tokens" : "Input: \(RecapFormat.tokens(report.totalInput)) tokens",
             size: 12, weight: .regular, color: RecapTheme.muted
         )
-        let booksArt = RecapTraitArtView(kind: .books, accent: accent, showsAura: false)
-        placeHeaderWithRightArt(in: c3Top, leftViews: [scaleEyebrow, scaleVal, scaleSub], art: booksArt, artSize: NSSize(width: 44, height: 44))
+        layoutStackedCell(in: c3Top, views: [scaleEyebrow, scaleVal, scaleSub])
 
         // Col 3 Middle: Top 3 Peak Days
         let c3Mid = RecapCellView(accent: accent)
@@ -710,10 +701,10 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
                 : "A \(report.longestStreak)-day streak turning AI into daily engineering muscle memory."
         )
 
-        return RecapMonolithGridView(columns: [
-            RecapColumnStackView([(c1Top, 0.34), (c1Bot, 0.66)]),
-            RecapColumnStackView([(c2Top, 0.22), (poster, 0.50), (c2Bot, 0.28)]),
-            RecapColumnStackView([(c3Top, 0.24), (c3Mid, 0.34), (c3Bot, 0.42)]),
+        return RecapGrid(columns: [
+            RecapGrid([(c1Top, 0.34), (c1Bot, 0.66)]),
+            RecapGrid([(c2Top, 0.22), (poster, 0.50), (c2Bot, 0.28)]),
+            RecapGrid([(c3Top, 0.24), (c3Mid, 0.34), (c3Bot, 0.42)]),
         ])
     }
 
@@ -729,11 +720,11 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
         // Col 1 Top: Human at Keyboard Late Night (or Peak Hour fallback)
         let c1Top = RecapCellView(accent: accent, showsGlow: true)
         if let night = report.topHumanNights.first {
-            let ey = makeEyebrow(zh ? "你在屏幕前盯着 · \(RecapFormat.shortMonthDay(night.date))" : "HUMAN AT KEYBOARD · \(RecapFormat.shortMonthDay(night.date))")
+            let ey = makeEyebrow(zh ? "深夜发起回合 · \(RecapFormat.shortMonthDay(night.date))" : "LATE-NIGHT TURNS · \(RecapFormat.shortMonthDay(night.date))")
             let val = makeMonoLabel(RecapFormat.hourString(night.hour), size: 28, color: RecapTheme.cobaltLight)
             let sub = makeWrappingLabel(
-                zh ? "亲手发起 \(night.turns) 轮主会话 · \(clientName(night.client)) · \(RecapFormat.tokens(night.tokens))。"
-                   : "\(night.turns) hand-typed turns in \(clientName(night.client)) · \(RecapFormat.tokens(night.tokens)).",
+                zh ? "发起 \(night.turns) 轮主会话 · \(clientName(night.client)) · \(RecapFormat.tokens(night.tokens))。"
+                   : "\(night.turns) turns in \(clientName(night.client)) · \(RecapFormat.tokens(night.tokens)).",
                 size: 12.5, color: RecapTheme.muted
             )
             layoutStackedCell(in: c1Top, views: [ey, val, sub])
@@ -791,14 +782,9 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
         placeHeaderWithRightArt(in: c2Top, leftViews: [hrsEy, hrsVal, hrsSub], art: clockArt, artSize: NSSize(width: 44, height: 44))
 
         // Col 2 Middle: Center Poster
-        let posterTitle = report.hasLateNightData
-            ? (zh ? "\(peakHour) 点最忙，深夜还在敲" : "Peak at \(RecapFormat.hourString(peakHour)). Still up late.")
-            : (zh ? "\(peakHour) 点是你的黄金主场" : "Peak flow at \(RecapFormat.hourString(peakHour)).")
-        let posterSub = report.hasLateNightData
-            ? (zh ? "凌晨时段仍贡献了 \(RecapFormat.tokens(report.lateNightTokens))，人歇着，终端亮着。"
-                  : "\(RecapFormat.tokens(report.lateNightTokens)) burned after midnight—lid closed, terminal awake.")
-            : (zh ? "全天算力集中在 \(RecapFormat.hourString(peakHour))，高效推进每一轮交付。"
-                  : "Compute concentrated around \(RecapFormat.hourString(peakHour)) with crisp daily focus.")
+        let posterTitle = zh ? "\(peakHour) 点用量最高" : "Peak usage at \(RecapFormat.hourString(peakHour))"
+        let posterSub = zh ? "北京时间 23:00–04:59 共使用 \(RecapFormat.tokens(report.lateNightTokens)) Tokens。"
+                           : "\(RecapFormat.tokens(report.lateNightTokens)) tokens from 23:00 to 04:59, Beijing time."
         let poster = AnnualRecapCenterPosterView(
             palette: palette,
             year: report.year,
@@ -813,8 +799,8 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
             artKind: .moonTerminal,
             title: report.hasLateNightData ? (zh ? "守夜人" : "The Night Shift") : (zh ? "节拍掌舵者" : "The Clockwork"),
             subtitle: report.hasLateNightData
-                ? (zh ? "人去睡了，终端还亮着。" : "You close the lid. The agent keeps working.")
-                : (zh ? "张弛有度，把高密度产出留在清醒时刻。" : "Focused hours, sharp output, zero burnout.")
+                ? (zh ? "深夜也有用量记录。" : "Your usage extends into the night.")
+                : (zh ? "没有记录到深夜用量。" : "Your usage stays outside late-night hours.")
         )
 
         // Col 3: Full-height 24h Dot Matrix with Tokens / Human toggle
@@ -872,10 +858,10 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
         )
         layoutVerticalCell(in: c3, top: headerRow, middle: matrix, bottom: matNote, bottomHeight: 38)
 
-        return RecapMonolithGridView(columns: [
-            RecapColumnStackView([(c1Top, 0.44), (c1Bot, 0.56)]),
-            RecapColumnStackView([(c2Top, 0.22), (poster, 0.48), (c2Bot, 0.30)]),
-            RecapColumnStackView([(c3, 1.0)]),
+        return RecapGrid(columns: [
+            RecapGrid([(c1Top, 0.44), (c1Bot, 0.56)]),
+            RecapGrid([(c2Top, 0.22), (poster, 0.48), (c2Bot, 0.30)]),
+            RecapGrid([(c3, 1.0)]),
         ])
     }
 
@@ -976,10 +962,10 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
         }
         layoutVerticalCell(in: c3Bot, top: tmEy, middle: RecapRankListView(entries: modelEntries), bottom: nil, bottomHeight: 0)
 
-        return RecapMonolithGridView(columns: [
-            RecapColumnStackView([(c1Top, 0.38), (c1Bot, 0.62)]),
-            RecapColumnStackView([(c2Top, 0.22), (poster, 0.48), (c2Bot, 0.30)]),
-            RecapColumnStackView([(c3Top, 0.44), (c3Bot, 0.56)]),
+        return RecapGrid(columns: [
+            RecapGrid([(c1Top, 0.38), (c1Bot, 0.62)]),
+            RecapGrid([(c2Top, 0.22), (poster, 0.48), (c2Bot, 0.30)]),
+            RecapGrid([(c3Top, 0.44), (c3Bot, 0.56)]),
         ])
     }
 
@@ -1134,10 +1120,10 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
             layoutVerticalCell(in: c3Bot, top: moEy, middle: moChart, bottom: nil, bottomHeight: 0)
         }
 
-        return RecapMonolithGridView(columns: [
-            RecapColumnStackView([(c1Top, 0.56), (c1Bot, 0.44)]),
-            RecapColumnStackView([(c2Top, 0.22), (poster, 0.48), (c2Bot, 0.30)]),
-            RecapColumnStackView([(c3Top, 0.34), (c3Bot, 0.66)]),
+        return RecapGrid(columns: [
+            RecapGrid([(c1Top, 0.56), (c1Bot, 0.44)]),
+            RecapGrid([(c2Top, 0.22), (poster, 0.48), (c2Bot, 0.30)]),
+            RecapGrid([(c3Top, 0.34), (c3Bot, 0.66)]),
         ])
     }
 
@@ -1149,7 +1135,7 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
 
         // Col 1: Full-height Unified Cache Ring + Frameless Deduction Bars (no receipt box!)
         let c1 = RecapCellView(accent: accent, showsGlow: true)
-        let cacheEy = makeEyebrow(zh ? "Prompt Cache 命中与账单削减" : "PROMPT CACHE & COST REDUCTION")
+        let cacheEy = makeEyebrow(zh ? "缓存命中与费用估算" : "PROMPT CACHE & COST REDUCTION")
         let cacheView = RecapCacheRingView(
             hitRate: report.cacheHitRate,
             uncachedUsd: report.uncachedEstimatedCostUsd,
@@ -1168,7 +1154,7 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
         let costEy = makeEyebrow(zh ? "年度 API 等价估算" : "API-EQUIVALENT ESTIMATE")
         let costVal = makeMonoLabel(RecapFormat.usd(report.totalCostUsd), size: 26, color: accent)
         let costSub = makeLabel(
-            zh ? "\(covPct)% 计价覆盖 · 实际以订阅账单为准。" : "\(covPct)% priced · Actual spend follows bills.",
+            zh ? "\(covPct)% 用量已计价" : "\(covPct)% of tokens priced",
             size: 11.5, weight: .regular, color: RecapTheme.muted
         )
         let coinArt = RecapTraitArtView(kind: .ledgerCoin, accent: accent, showsAura: false)
@@ -1179,16 +1165,11 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
             palette: palette,
             year: report.year,
             kicker: zh ? "05 · 算力账本" : "05 · THE LEDGER",
-            title: report.hasCacheSavings
-                ? (zh ? "等价 \(RecapFormat.usd(report.totalCostUsd))，缓存省下 \(String(format: "%.1f%%", report.cacheSavingsRate * 100))"
-                      : "\(RecapFormat.usd(report.totalCostUsd)) billed. \(String(format: "%.1f%%", report.cacheSavingsRate * 100)) saved.")
-                : (zh ? "等价 \(RecapFormat.usd(report.totalCostUsd)) 算力刻度"
-                      : "\(RecapFormat.usd(report.totalCostUsd)) API-equivalent."),
+            title: zh ? "等价费用 \(usd(report.totalCostUsd))" : "Estimated \(usd(report.totalCostUsd))",
             subtitle: report.hasCacheSavings
-                ? (zh ? "若无 Prompt Cache，这张账单原本高达 \(RecapFormat.usd(report.uncachedEstimatedCostUsd))。"
-                      : "Without prompt cache, the standard-rate bill would have reached \(RecapFormat.usd(report.uncachedEstimatedCostUsd)).")
-                : (zh ? "上下文缓存命中率达 \(String(format: "%.1f%%", report.cacheHitRate * 100))，每一轮都在复利。"
-                      : "Prompt cache hit rate reached \(String(format: "%.1f%%", report.cacheHitRate * 100)) across the year.")
+                ? (zh ? "按记录时的费率估算，缓存净省 \(usd(report.cacheSavingsUsd))。"
+                      : "Caching saved an estimated \(usd(report.cacheSavingsUsd)) at historical rates.")
+                : (zh ? "按已计价的用量与历史费率估算。" : "Based on priced usage at historical rates.")
         )
 
         // Col 2 Bottom: Trait Stage
@@ -1197,8 +1178,8 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
             artKind: .vaultShield,
             title: zh ? "缓存精算师" : "The Cache Whisperer",
             subtitle: zh
-                ? "\(String(format: "%.1f%%", report.cacheHitRate * 100)) 的上下文都在复用，账单直接砍掉一截。"
-                : "\(String(format: "%.1f%%", report.cacheHitRate * 100)) cache hits turning long sessions into compounding leverage."
+                ? "\(String(format: "%.1f%%", report.cacheHitRate * 100)) 的输入来自缓存。"
+                : "\(String(format: "%.1f%%", report.cacheHitRate * 100)) of input tokens came from cache."
         )
 
         // Col 3 Top: Top 2 Cost Spread Comparison
@@ -1219,7 +1200,7 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
 
         // Col 3 Bottom: Top 5 by Spend
         let c3Bot = RecapCellView(accent: accent)
-        let spendEy = makeEyebrow(zh ? "等价费用 Top 5" : "TOP 5 BY SPEND")
+        let spendEy = makeEyebrow(zh ? "等价费用 Top 5" : "TOP 5 BY ESTIMATED COST")
         let maxSpend = max(report.modelsByCost.first?.costUsd ?? 1, 0.01)
         let spendEntries = report.modelsByCost.prefix(5).enumerated().map { idx, m in
             let rate = m.tokens > 0 ? m.costUsd / (Double(m.tokens) / 1_000_000.0) : 0
@@ -1233,10 +1214,10 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
         }
         layoutVerticalCell(in: c3Bot, top: spendEy, middle: RecapRankListView(entries: spendEntries), bottom: nil, bottomHeight: 0)
 
-        return RecapMonolithGridView(columns: [
-            RecapColumnStackView([(c1, 1.0)]),
-            RecapColumnStackView([(c2Top, 0.22), (poster, 0.48), (c2Bot, 0.30)]),
-            RecapColumnStackView([(c3Top, 0.34), (c3Bot, 0.66)]),
+        return RecapGrid(columns: [
+            RecapGrid([(c1, 1.0)]),
+            RecapGrid([(c2Top, 0.22), (poster, 0.48), (c2Bot, 0.30)]),
+            RecapGrid([(c3Top, 0.34), (c3Bot, 0.66)]),
         ])
     }
 
@@ -1245,20 +1226,15 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
     private func buildScene6(report: AnnualRecapReport, palette: RecapScenePalette) -> NSView {
         let zh = RecapFormat.isZh
         let accent = palette.accent
+        if report.hasChronicle { return recapChronicleView(report, chinese: zh) }
         let container = RecapCellView(accent: accent)
-
         let header = TopView(frame: .zero)
         let kicker = makeEyebrow(zh ? "06 · \(report.year) 编年史" : "06 · \(report.year) CHRONICLE", color: accent)
-        let titleText: String = {
-            if let c = report.chronicle {
-                return zh ? c.titleZh : c.titleEn
-            }
-            return zh ? "\(report.year) 你的算力里程碑" : "Your \(report.year) Milestones"
-        }()
+        let titleText = zh ? "\(report.year) 个人里程碑" : "Your \(report.year) Milestones"
         let title = makeLabel(titleText, size: 26, weight: .bold, color: RecapTheme.ink)
         let quote = makeWrappingLabel(
-            zh ? "「一个人的命运啊，当然要靠自我奋斗，但是也要考虑到历史的进程。」"
-               : "“Personal craft matters—and so does the course of history.”",
+            zh ? "这一年，你使用了 \(report.modelsByTokens.count) 个模型。"
+               : "You used \(report.modelsByTokens.count) models this year.",
             size: 12.5, color: RecapTheme.muted
         )
         let quoteBar = NSView()
@@ -1341,29 +1317,24 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
             btn916.activeText = RecapTheme.frameBg
         }
 
+        if cachedPoster?.ratio != posterRatio {
+            cachedPoster = AnnualRecapPosterExporter.render(report: report, ratio: posterRatio)
+        }
         let exportBtn = RecapPillButton(zh ? "导出高清 PNG" : "Export HD PNG") { [weak self] in
-            guard let self, let report = self.report else { return }
-            AnnualRecapPosterExporter.savePNG(report: report, ratio: self.posterRatio, from: self.window)
+            guard let self, let poster = self.cachedPoster else { return }
+            AnnualRecapPosterExporter.savePNG(poster, from: self.window)
         }
         exportBtn.activeFill = accent
         exportBtn.activeText = .white
 
-        let shareBtn = RecapPillButton(zh ? "分享" : "Share") { [weak self] in
-            guard let self, let report = self.report, let sender = self.window?.contentView else { return }
-            AnnualRecapPosterExporter.sharePNG(report: report, ratio: self.posterRatio, relativeTo: sender)
-        }
+        let shareBtn = RecapPillButton(zh ? "分享" : "Share") {}
         shareBtn.invoke = { [weak self, weak shareBtn] in
-            guard let self, let report = self.report, let anchor = shareBtn else { return }
-            AnnualRecapPosterExporter.sharePNG(report: report, ratio: self.posterRatio, relativeTo: anchor)
+            guard let poster = self?.cachedPoster, let anchor = shareBtn else { return }
+            AnnualRecapPosterExporter.sharePNG(poster, relativeTo: anchor)
         }
 
-        let cacheKey = "\(report.year)-\(posterRatio.rawValue)-\(Localization.identifier)-\(report.totalTokens)"
-        if cachedPosterKey != cacheKey || cachedPosterImage == nil {
-            cachedPosterImage = AnnualRecapPosterExporter.renderImage(report: report, ratio: posterRatio)
-            cachedPosterKey = cacheKey
-        }
         let preview = NSImageView()
-        preview.image = cachedPosterImage
+        preview.image = cachedPoster?.preview
         preview.imageScaling = .scaleProportionallyDown
         preview.wantsLayer = true
         preview.layer?.cornerRadius = 10
@@ -1412,9 +1383,10 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
         )
 
         let personaCell = RecapCellView(accent: accent, showsGlow: true)
-        let pEy = makeEyebrow(zh ? "\(report.year) 终极人格" : "\(report.year) PERSONA")
+        let guest = RecapPhysicist(rawValue: report.persona.id) ?? .builder
+        let pEy = makeEyebrow(zh ? "年度搭档 · \(guest.name.zh)" : "WITH \(guest.name.en.uppercased())")
         let pTitle = makeLabel(zh ? report.persona.titleZh : report.persona.titleEn, size: 22, weight: .bold, color: accent)
-        let pSub = makeWrappingLabel(zh ? report.persona.subtitleZh : report.persona.subtitleEn, size: 12.5, color: RecapTheme.muted)
+        let pSub = makeWrappingLabel(guest.caption(report, chinese: zh).evidence, size: 12.5, color: RecapTheme.muted)
         let iconSpot = RecapAppIconSpotlightView(accent: accent, size: 46)
 
         let replayBtn = RecapPillButton(zh ? "重播第 1 幕" : "Replay from 01") { [weak self] in
@@ -1424,7 +1396,7 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
             let range = (report.dateMin != nil && report.dateMax != nil) ? "\(report.dateMin!) – \(report.dateMax!)" : "\(report.year)"
             let devices = report.deviceCount > 1
                 ? (zh ? "已合并 \(report.deviceCount) 台 Mac" : "Merged \(report.deviceCount) Macs")
-                : (zh ? "本地计算" : "Computed locally")
+                : (zh ? "1 台 Mac" : "1 Mac")
             return zh ? "统计范围：\(range)（\(devices)）。" : "Scope: \(range) (\(devices))."
         }()
         let foot = makeWrappingLabel(scopeText, size: 11, color: RecapTheme.dim)
@@ -1461,8 +1433,8 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
             foot.bottomAnchor.constraint(equalTo: personaCell.bottomAnchor, constant: -16),
         ])
 
-        return RecapMonolithGridView(
-            columns: [leftStage, RecapColumnStackView([(poster, 0.50), (personaCell, 0.50)])],
+        return RecapGrid(
+            columns: [leftStage, RecapGrid([(poster, 0.50), (personaCell, 0.50)])],
             weights: [1.45, 0.85]
         )
     }
@@ -1604,13 +1576,14 @@ private final class AnnualRecapRootView: TopView {
     private let appIcon = NSImageView()
     private let brandLabel = NSTextField(labelWithString: "Tokenory")
     private let yearPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let deviceBadge = NSTextField(labelWithString: "")
+    private let devicePopup = NSPopUpButton(frame: .zero, pullsDown: true)
     private let chapterLabel = NSTextField(labelWithString: "01 / 07")
 
     private let monolithShell = TopView(frame: .zero)
     private let dock: RecapDockView
 
     private let onSelectYear: (Int) -> Void
+    private let onSelectDevice: (String?) -> Void
     private var currentStage: NSView?
     private var years: [Int] = []
 
@@ -1618,11 +1591,13 @@ private final class AnnualRecapRootView: TopView {
 
     init(
         onSelectYear: @escaping (Int) -> Void,
+        onSelectDevice: @escaping (String?) -> Void,
         onSelectChapter: @escaping (Int) -> Void,
         onPrev: @escaping () -> Void,
         onNext: @escaping () -> Void
     ) {
         self.onSelectYear = onSelectYear
+        self.onSelectDevice = onSelectDevice
         self.dock = RecapDockView(onPrev: onPrev, onNext: onNext)
         super.init(frame: .zero)
         wantsLayer = true
@@ -1657,10 +1632,11 @@ private final class AnnualRecapRootView: TopView {
         yearPopup.action = #selector(yearPopupChanged(_:))
         topBar.addSubview(yearPopup)
 
-        deviceBadge.font = DisplayNumberFont.native(size: 10.5)
-        deviceBadge.textColor = RecapTheme.muted
-        deviceBadge.isHidden = true
-        topBar.addSubview(deviceBadge)
+        devicePopup.controlSize = .small
+        devicePopup.font = .systemFont(ofSize: 12)
+        devicePopup.isHidden = true
+        devicePopup.setAccessibilityIdentifier("recap-devices")
+        topBar.addSubview(devicePopup)
 
         chapterLabel.font = DisplayNumberFont.native(size: 11.5)
         chapterLabel.textColor = RecapTheme.muted
@@ -1698,14 +1674,52 @@ private final class AnnualRecapRootView: TopView {
         yearPopup.selectItem(withTag: selected)
     }
 
-    func updateChrome(chapter: Int, deviceCount: Int, accent: NSColor, showDock: Bool) {
-        chapterLabel.stringValue = String(format: "%02d / 07", chapter + 1)
-        if deviceCount > 1 {
-            deviceBadge.stringValue = RecapFormat.text("\(deviceCount) 台 Mac", "\(deviceCount) Macs")
-            deviceBadge.isHidden = false
-        } else {
-            deviceBadge.isHidden = true
+    @objc private func selectDevice(_ item: NSMenuItem) {
+        onSelectDevice(item.representedObject as? String)
+    }
+
+    private func updateDevices(_ scope: AnnualRecapScope) {
+        devicePopup.removeAllItems()
+        devicePopup.isHidden = scope.sources.isEmpty
+        guard !scope.sources.isEmpty else { return }
+        let count = scope.selected.count
+        let selected = scope.sources.filter { scope.selected.contains($0.id) }
+        let names = selected.map(\.name)
+        let basic = selected.contains { $0.payload.isFallback == true }
+        let summary = RecapFormat.text("\(count) 台 Mac", count == 1 ? "1 Mac" : "\(count) Macs")
+        devicePopup.addItem(withTitle: summary)
+        let coverage = RecapFormat.text("基础统计来自同步快照，不含对话回合、工具调用和推理强度。",
+                                        "Basic stats use synced snapshots and exclude turns, tool calls and reasoning effort.")
+        devicePopup.toolTip = (names + (basic ? [coverage] : [])).joined(separator: "\n")
+        devicePopup.setAccessibilityLabel(RecapFormat.text("统计范围", "Device scope"))
+        devicePopup.setAccessibilityValue(names.joined(separator: ", "))
+        devicePopup.isEnabled = scope.sources.count > 1
+        devicePopup.autoenablesItems = false
+        guard let menu = devicePopup.menu else { return }
+        func option(_ title: String, id: String?, checked: Bool) {
+            let item = NSMenuItem(title: title, action: #selector(selectDevice(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = id
+            item.state = checked ? .on : .off
+            item.isEnabled = !checked || (id != nil && count > 1)
+            menu.addItem(item)
         }
+        option(RecapFormat.text("全部 Mac", "All Macs"), id: nil, checked: count == scope.sources.count)
+        menu.addItem(.separator())
+        let groups = Dictionary(grouping: scope.sources, by: \.name)
+        for source in scope.sources {
+            let duplicate = (groups[source.name]?.count ?? 0) > 1
+            let label = duplicate ? "\(source.name) · \(source.id.prefix(6))" : source.name
+            let limited = source.payload.isFallback == true
+            let suffix = limited ? RecapFormat.text(" · 基础统计", " · Basic stats") : ""
+            option(label + suffix, id: source.id, checked: scope.selected.contains(source.id))
+            if limited { menu.items.last?.toolTip = coverage }
+        }
+    }
+
+    func updateChrome(chapter: Int, scope: AnnualRecapScope, accent: NSColor, showDock: Bool) {
+        chapterLabel.stringValue = String(format: "%02d / 07", chapter + 1)
+        updateDevices(scope)
         dock.isHidden = !showDock
         dock.update(index: chapter, accent: accent)
         needsLayout = true
@@ -1714,8 +1728,10 @@ private final class AnnualRecapRootView: TopView {
     func setStageContent(_ view: NSView) {
         currentStage?.removeFromSuperview()
         currentStage = view
-        monolithShell.addSubview(view)
+        // Size the stage before installing its constraints.
+        layoutSubtreeIfNeeded()
         view.frame = monolithShell.bounds
+        monolithShell.addSubview(view)
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             let fade = CATransition()
             fade.type = .fade
@@ -1741,17 +1757,14 @@ private final class AnnualRecapRootView: TopView {
         backdrop.frame = bounds
 
         // Top floating pill bar
-        let barW: CGFloat = deviceBadge.isHidden ? 290 : 356
+        let barW: CGFloat = devicePopup.isHidden ? 290 : 388
         let barH: CGFloat = 38
         topBar.frame = NSRect(x: floor((bounds.width - barW) / 2), y: 12, width: barW, height: barH)
         appIcon.frame = NSRect(x: 12, y: 9, width: 20, height: 20)
         brandLabel.sizeToFit()
         brandLabel.frame = NSRect(x: appIcon.frame.maxX + 8, y: 10, width: ceil(brandLabel.frame.width) + 2, height: 18)
         yearPopup.frame = NSRect(x: brandLabel.frame.maxX + 12, y: 7, width: 78, height: 24)
-        if !deviceBadge.isHidden {
-            deviceBadge.sizeToFit()
-            deviceBadge.frame = NSRect(x: yearPopup.frame.maxX + 10, y: 11, width: ceil(deviceBadge.frame.width) + 4, height: 16)
-        }
+        devicePopup.frame = NSRect(x: yearPopup.frame.maxX + 8, y: 7, width: 96, height: 24)
         chapterLabel.frame = NSRect(x: barW - 64, y: 11, width: 52, height: 16)
 
         // Bottom dock

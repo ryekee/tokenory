@@ -1,6 +1,6 @@
 // [INPUT]: The signed app's bilingual notice and the result of the Sparkle installation.
-// [OUTPUT]: A timed, scrollable introduction or persistent recovery with retry and download.
-// [POS]: The preview uses a silent speed face. No usage subscriptions or remote content.
+// [OUTPUT]: An independent, nonactivating introduction or persistent recovery with retry and download.
+// [POS]: The preview uses a static montage of recap portraits. No usage subscriptions or remote content.
 import AppKit
 import SwiftUI
 
@@ -52,8 +52,10 @@ final class UpdateNoticeController {
 
     private func show(_ outcome: UpdateOutcome, automatic: Bool) {
         dismiss()
-        let anchor = NSApp.mainWindow
-        guard let screen = anchor?.screen ?? NSScreen.main else { return }
+        let anchor = automatic ? nil : NSApp.mainWindow
+        let pointer = NSEvent.mouseLocation
+        let current = NSScreen.screens.first { $0.frame.contains(pointer) }
+        guard let screen = anchor?.screen ?? current ?? NSScreen.main else { return }
         let bounds = screen.visibleFrame.insetBy(dx: 12, dy: 12)
         let notice = UpdateNotice.load()
         let count = notice?.items.count ?? 0
@@ -62,7 +64,7 @@ final class UpdateNoticeController {
         let height: CGFloat = success ? min(600, 220 + 94 * CGFloat(count)) : 218
         let size = CGSize(width: min(418, bounds.width), height: min(height, bounds.height))
         let window = Panel(contentRect: NSRect(origin: .zero, size: size),
-                           styleMask: [.borderless], backing: .buffered, defer: false)
+                           styleMask: automatic ? [.borderless, .nonactivatingPanel] : [.borderless], backing: .buffered, defer: false)
         window.escape = { [weak self] in self?.dismiss() }
         window.identifier = .init("update-notice")
         window.title = L(success ? "notice.review" : "notice.incomplete")
@@ -71,7 +73,10 @@ final class UpdateNoticeController {
         window.isReleasedWhenClosed = false
         window.hasShadow = true
         window.level = .floating
-        window.hidesOnDeactivate = true
+        window.hidesOnDeactivate = !automatic
+        if automatic {
+            window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
+        }
         window.isMovableByWindowBackground = true
         let card = UpdateNoticeCard(notice: notice, outcome: outcome, review: !automatic,
             duration: timed ? Double(max(12, 6 + 3 * count)) : nil,
@@ -84,7 +89,8 @@ final class UpdateNoticeController {
         let y = min(max(bounds.minY, area.midY - size.height / 2), bounds.maxY - size.height)
         window.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
         panel = window
-        window.makeKeyAndOrderFront(nil)
+        if automatic { window.orderFrontRegardless() }
+        else { window.makeKeyAndOrderFront(nil) }
     }
 }
 
@@ -153,7 +159,7 @@ private struct UpdateNoticeCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background((dark ? Color(white: 0.065) : .white).opacity(solid ? 1 : (dark ? 0.59 : 0.66)), in: shape)
         .contentShape(shape)
-        .onHover { hovering = $0 }
+        .background(NoticeTracking(inside: $hovering))
         if #available(macOS 26, *), !solid {
             content.glassEffect(.regular, in: shape)
         } else {
@@ -177,6 +183,29 @@ private struct UpdateNoticeCard: View {
     }
 }
 
+// Keep hover feedback and the pause gesture working while another app owns the keyboard.
+private struct NoticeTracking: NSViewRepresentable {
+    @Binding var inside: Bool
+
+    final class Area: NSView {
+        var changed: ((Bool) -> Void)?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func mouseEntered(with event: NSEvent) { changed?(true) }
+        override func mouseExited(with event: NSEvent) { changed?(false) }
+    }
+
+    func makeNSView(context: Context) -> Area {
+        let area = Area()
+        area.addTrackingArea(NSTrackingArea(rect: .zero,
+            options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect], owner: area))
+        return area
+    }
+
+    func updateNSView(_ area: Area, context: Context) {
+        area.changed = { inside = $0 }
+    }
+}
+
 private struct NoticeRow: View {
     let item: UpdateNotice.Item
     @State private var hovered = false
@@ -191,7 +220,7 @@ private struct NoticeRow: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .contentShape(Rectangle())
-        .onHover { hovered = $0 }
+        .background(NoticeTracking(inside: $hovered))
         .accessibilityElement(children: .combine)
     }
 }
@@ -223,7 +252,6 @@ private struct NoticeCloseButton: View {
     let paused: Bool
     let close: () -> Void
     @State private var fraction = 1.0
-    @State private var active = NSApp.isActive
     var body: some View {
         Button(action: close) {
             ZStack {
@@ -236,10 +264,8 @@ private struct NoticeCloseButton: View {
             }.frame(width: 24, height: 24).contentShape(Circle())
         }
         .buttonStyle(.plain).accessibilityLabel(L("notice.close"))
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in active = false }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in active = true }
-        .task(id: paused || !active) {
-            guard let duration, !paused, active else { return }
+        .task(id: paused) {
+            guard let duration, !paused else { return }
             while fraction > 0 {
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
                 fraction = max(0, fraction - 0.1 / duration)
@@ -250,65 +276,27 @@ private struct NoticeCloseButton: View {
 }
 
 private struct NoticeHero: View {
-    @Environment(\.accessibilityReduceMotion) private var reduce
-    @State private var red = false
+    static let portraits = ["Physicist-builder", "Physicist-orchestrator", "Physicist-explorer"]
+
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Color(red: 0.045, green: 0.085, blue: 0.16),
-                                    Color(red: 0.08, green: 0.105, blue: 0.18)],
+            LinearGradient(colors: [Color(red: 0.09, green: 0.05, blue: 0.05),
+                                    Color(red: 0.64, green: 0.22, blue: 0.08), .black],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
-            RadialGradient(colors: [.blue.opacity(0.45), .clear], center: .init(x: 0.38, y: 0.8),
-                           startRadius: 0, endRadius: 226)
-            RadialGradient(colors: [.indigo.opacity(0.46), .clear], center: .init(x: 0.9, y: 0.15),
-                           startRadius: 0, endRadius: 190)
-            Canvas { context, size in
-                for i in 0..<36 {
-                    let y = CGFloat(i) * 5
-                    var path = Path()
-                    path.move(to: .init(x: -2, y: y - 56))
-                    path.addCurve(to: .init(x: size.width + 2, y: y - 52),
-                                  control1: .init(x: 130, y: y + 140 - CGFloat(i) * 2),
-                                  control2: .init(x: 310, y: y - 90 + CGFloat(i) * 6))
-                    context.stroke(path, with: .color(.white.opacity(0.13)), lineWidth: 0.6)
+            HStack(spacing: -8) {
+                ForEach(Array(Self.portraits.enumerated()), id: \.element) { index, asset in
+                    Image(asset).resizable().scaledToFill()
+                        .frame(width: 90, height: 90).clipped()
+                        .padding(4).padding(.bottom, 6)
+                        .background(Color(red: 1, green: 0.95, blue: 0.86))
+                        .shadow(color: .black.opacity(0.4), radius: 6, y: 3)
+                        .rotationEffect(.degrees(Double(index - 1) * 10))
+                        .offset(y: index == 1 ? 0 : 12)
+                        .zIndex(index == 1 ? 1 : 0)
                 }
             }
-            NoticeMeter(red: red || reduce)
-                .shadow(color: .black.opacity(0.45), radius: 10, y: 6)
         }
-        .frame(height: HUDPreferences.shared.theme == .rams ? 132 : 106)
+        .frame(height: 132)
         .clipShape(RoundedRectangle(cornerRadius: 16)).allowsHitTesting(false).accessibilityHidden(true)
-        .task {
-            guard !reduce else { return }
-            do { try await Task.sleep(for: .milliseconds(1550)) } catch { return }
-            red = true
-        }
     }
-}
-
-private struct NoticeMeter: NSViewRepresentable {
-    let red: Bool
-    final class Coordinator { var size = CGSize.zero }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> NSView {
-        let prefs = HUDPreferences.shared
-        let face = MechanicalSpeedView(preferences: prefs)
-        context.coordinator.size = face.frame.size
-        face.setAccessibilityElement(false)
-        if prefs.theme == .liquidGlass {
-            return GlassHUDView(size: face.frame.size, compact: prefs.compact, odometer: nil, speed: face)
-        }
-        return face
-    }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
-        context.coordinator.size
-    }
-    static func face(_ view: NSView) -> MechanicalSpeedView? {
-        (view as? GlassHUDView)?.speed ?? view as? MechanicalSpeedView
-    }
-    func updateNSView(_ view: NSView, context: Context) {
-        guard let face = Self.face(view) else { return }
-        face.update(speed: 128, count: 3, colors: [.systemBlue, .systemOrange, .systemTeal], fast: true, cooling: false)
-        face.setWarning(red ? 2 : 1)
-    }
-    static func dismantleNSView(_ view: NSView, coordinator: ()) { face(view)?.suspend() }
 }

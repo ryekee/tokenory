@@ -1,19 +1,21 @@
 // [INPUT]: Effective usage ledger, completed local turns, price snapshots, and Codex/Antigravity/Claude subagent records.
-// [OUTPUT]: Available natural years and a self-contained camelCase AnnualRecapDevicePayload matching Swift AnnualRecap.swift.
-// [POS]: Read-only multi-year annual recap aggregation engine; degrades safely when snapshots or optional tables are empty.
+// [OUTPUT]: Available natural years and a Beijing-time camelCase AnnualRecapDevicePayload matching Swift AnnualRecap.swift.
+// [POS]: Read-only annual aggregation with a worker-local cache scoped to ledger revision and archive timezone; degrades safely when snapshots or optional tables are empty.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     claude_subagents::{first_requests_sql, AGENT_ID_SQL},
     config::Config,
     db::{revision, Database},
+    device_snapshot::{reporting_date_sql, AGENT_START_DATE, REPORTING_TIMEZONE},
     pricing::{self, PriceSnapshot},
+    queries::reporting_hour_sql,
     usage::UsageRecord,
 };
 use anyhow::{Context, Result};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeZone, Timelike};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::collections::{hash_map::Entry, BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 const SCHEMA_VERSION: u32 = 1;
 const MAX_PEAK_DAYS: usize = 5;
@@ -146,45 +148,92 @@ pub struct AnnualRecapSubagents {
     pub codex_top_names: BTreeMap<String, u64>,
     pub codex_peak_day: Option<String>,
     pub codex_peak_count: u64,
+    #[serde(default)]
+    pub codex_daily_counts: BTreeMap<String, u64>,
     pub antigravity_total: u64,
     pub antigravity_top_names: BTreeMap<String, u64>,
     pub claude_total: u64,
 }
 
+/// Owned by one worker. Keep only a few recent years and no open SQLite
+/// connection between requests, so idle readers cannot pin the WAL or page cache.
+#[derive(Default)]
+pub(crate) struct RecapCache {
+    snapshot: Option<(i64, chrono_tz::Tz)>,
+    results: std::collections::VecDeque<(Option<i32>, serde_json::Value)>,
+}
+
+impl RecapCache {
+    pub(crate) fn query(
+        &mut self,
+        directory: &std::path::Path,
+        year: Option<i32>,
+    ) -> Result<serde_json::Value> {
+        let mut reader = Connection::open_with_flags(
+            directory.join("tokenory.sqlite3"),
+            // Match rusqlite's normal single-owner mode. This connection
+            // lives entirely inside one blocking job.
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        crate::queries::register_local_hour(&reader)?;
+        let tx = reader.transaction()?;
+        // Read the key and all aggregates in the same WAL snapshot.
+        let key = (revision(&tx)?, Config::system_timezone());
+        if self.snapshot != Some(key) {
+            self.results.clear();
+            self.snapshot = Some(key);
+        }
+        if let Some((_, value)) = self.results.iter().find(|(cached, _)| *cached == year) {
+            return Ok(value.clone());
+        }
+        let value = match year {
+            None => serde_json::json!({"years": years_in(&tx, key.1)?}),
+            Some(y) => serde_json::to_value(compute_in(&tx, y, key.0, key.1)?)?,
+        };
+        self.results.push_front((year, value.clone()));
+        self.results.truncate(5);
+        Ok(value)
+    }
+}
+
 /// Returns natural calendar years with non-zero effective usage, ordered descending.
 pub fn available_years(db: &mut Database) -> Result<Vec<i32>> {
     let tx = db.connection.transaction()?;
-    let mut stmt = tx.prepare(
-        "SELECT DISTINCT CAST(substr(date, 1, 4) AS INTEGER) AS y
-         FROM effective_usage
-         WHERE tokens > 0 AND length(date) >= 4
-         ORDER BY y DESC",
-    )?;
+    years_in(&tx, Config::system_timezone())
+}
+
+fn years_in(tx: &Connection, archive_zone: chrono_tz::Tz) -> Result<Vec<i32>> {
+    let date = reporting_date_sql("?1");
+    let mut stmt = tx.prepare(&format!(
+        "SELECT DISTINCT CAST(substr({date}, 1, 4) AS INTEGER) AS y
+         FROM effective_usage r WHERE tokens > 0 ORDER BY y DESC"
+    ))?;
     let years = stmt
-        .query_map([], |row| row.get::<_, i32>(0))?
+        .query_map([archive_zone.name()], |row| row.get::<_, i32>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?
         .into_iter()
         .filter(|y| *y > 0)
         .collect();
-    drop(stmt);
-    tx.commit()?;
     Ok(years)
 }
 
 /// Aggregates a full calendar year (`YYYY-01-01..=YYYY-12-31`) from the local ledger.
 pub fn compute(db: &mut Database, year: i32) -> Result<AnnualRecapDevicePayload> {
+    let tx = db.connection.transaction()?;
+    compute_in(&tx, year, revision(&tx)?, Config::system_timezone())
+}
+
+fn compute_in(
+    tx: &Connection,
+    year: i32,
+    ledger_revision: i64,
+    archive_zone: chrono_tz::Tz,
+) -> Result<AnnualRecapDevicePayload> {
     let from = format!("{year:04}-01-01");
     let to = format!("{year:04}-12-31");
-    let zone = Config::system_timezone();
-    let tx = db.connection.transaction()?;
-
-    let ledger_revision = revision(&tx)?;
-    let totals = query_totals(&tx, &from, &to)?;
-    let (cache_savings_usd, priced_cache_tokens) = query_cache_savings(&tx, &from, &to)?;
-    let daily_agg = query_daily_usage(&tx, &from, &to)?;
-    let (hourly_tokens, late_night_usage) = query_hourly_usage(&tx, &from, &to, zone.name())?;
-    let clients = query_clients(&tx, &from, &to)?;
-    let models = query_models(&tx, &from, &to)?;
+    let zone = REPORTING_TIMEZONE.parse::<chrono_tz::Tz>()?;
+    let daily_agg = query_daily_usage(tx, &from, &to, archive_zone.name())?;
+    let totals = daily_agg.totals;
 
     let mut weekday_tokens = [0_u64; 7];
     for (date, tokens) in &daily_agg.daily_tokens {
@@ -194,8 +243,8 @@ pub fn compute(db: &mut Database, year: i32) -> Result<AnnualRecapDevicePayload>
         }
     }
 
-    let turns_agg = query_turns(&tx, year, zone, &late_night_usage)?;
-    let subagents_agg = query_subagents(&tx, &from, &to, zone)?;
+    let turns_agg = query_turns(tx, year, zone, &daily_agg.late_night_usage)?;
+    let subagents_agg = query_subagents(tx, &from, &to, zone, archive_zone.name())?;
 
     let months = build_months(
         year,
@@ -206,15 +255,13 @@ pub fn compute(db: &mut Database, year: i32) -> Result<AnnualRecapDevicePayload>
 
     let active_days = daily_agg.daily_tokens.len() as u64;
 
-    tx.commit()?;
-
     Ok(AnnualRecapDevicePayload {
         schema_version: SCHEMA_VERSION,
         year,
         revision: ledger_revision,
         timezone: zone.name().to_owned(),
-        date_min: totals.date_min,
-        date_max: totals.date_max,
+        date_min: daily_agg.daily_tokens.keys().next().cloned(),
+        date_max: daily_agg.daily_tokens.keys().next_back().cloned(),
         active_days,
         total_tokens: totals.total_tokens,
         total_input: totals.total_input,
@@ -224,17 +271,17 @@ pub fn compute(db: &mut Database, year: i32) -> Result<AnnualRecapDevicePayload>
         total_reasoning: totals.total_reasoning,
         total_cost_usd: totals.total_cost_usd,
         unpriced_tokens: totals.unpriced_tokens,
-        cache_savings_usd,
-        priced_cache_tokens,
+        cache_savings_usd: totals.cache_savings_usd,
+        priced_cache_tokens: totals.priced_cache_tokens,
         total_requests: totals.total_requests,
         total_agent_work_ms: turns_agg.total_agent_work_ms,
         daily_tokens: daily_agg.daily_tokens,
         daily_cost_usd: daily_agg.daily_cost_usd,
         daily_agent_work_ms: turns_agg.daily_agent_work_ms,
         months,
-        clients,
-        models,
-        hourly_tokens,
+        clients: daily_agg.clients,
+        models: daily_agg.models,
+        hourly_tokens: daily_agg.hourly_tokens,
         hourly_human_starts: turns_agg.hourly_human_starts,
         weekday_tokens,
         effort_counts: turns_agg.effort_counts,
@@ -268,9 +315,10 @@ fn local_midnight(zone: chrono_tz::Tz, day: NaiveDate) -> Option<DateTime<chrono
         .or_else(|| chrono_tz::GapInfo::new(&midnight, &zone)?.end)
 }
 
+#[derive(Default)]
 struct UsageTotals {
-    date_min: Option<String>,
-    date_max: Option<String>,
+    cache_savings_usd: f64,
+    priced_cache_tokens: u64,
     total_tokens: u64,
     total_input: u64,
     total_output: u64,
@@ -282,97 +330,23 @@ struct UsageTotals {
     total_requests: u64,
 }
 
-fn query_totals(c: &Connection, from: &str, to: &str) -> Result<UsageTotals> {
-    c.query_row(
-        "SELECT
-             min(CASE WHEN tokens > 0 THEN date END),
-             max(CASE WHEN tokens > 0 THEN date END),
-             coalesce(sum(tokens), 0),
-             coalesce(sum(input), 0),
-             coalesce(sum(output), 0),
-             coalesce(sum(cache_read), 0),
-             coalesce(sum(cache_write), 0),
-             coalesce(sum(reasoning), 0),
-             coalesce(sum(estimated_cost), 0.0),
-             coalesce(sum(CASE WHEN estimated_cost IS NULL THEN tokens ELSE 0 END), 0),
-             coalesce(sum(CASE WHEN requests > 0 THEN requests ELSE 0 END), 0)
-         FROM effective_usage
-         WHERE date >= ?1 AND date <= ?2",
-        params![from, to],
-        |row| {
-            Ok(UsageTotals {
-                date_min: row.get(0)?,
-                date_max: row.get(1)?,
-                total_tokens: nonneg_u64(row.get(2)?),
-                total_input: nonneg_u64(row.get(3)?),
-                total_output: nonneg_u64(row.get(4)?),
-                total_cache_read: nonneg_u64(row.get(5)?),
-                total_cache_write: nonneg_u64(row.get(6)?),
-                total_reasoning: nonneg_u64(row.get(7)?),
-                total_cost_usd: row.get(8)?,
-                unpriced_tokens: nonneg_u64(row.get(9)?),
-                total_requests: nonneg_u64(row.get(10)?),
-            })
-        },
-    )
-    .map_err(Into::into)
-}
-
-fn query_cache_savings(c: &Connection, from: &str, to: &str) -> Result<(f64, u64)> {
-    let (mut savings_usd, direct_priced_cache): (f64, i64) = c.query_row(
-        "SELECT
-             coalesce(sum(cache_savings_usd), 0.0),
-             coalesce(sum(CASE WHEN cache_savings_usd IS NOT NULL THEN cache_read + cache_write ELSE 0 END), 0)
-         FROM effective_usage
-         WHERE date >= ?1 AND date <= ?2
-           AND estimated_cost IS NOT NULL
-           AND cache_savings_usd IS NOT NULL
-           AND (cache_read > 0 OR cache_write > 0)",
-        params![from, to],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    let mut priced_cache_tokens = nonneg_u64(direct_priced_cache);
-
-    // Fallback for cache-bearing priced records whose savings have not yet been backfilled.
-    // Safely degrades to 0 when the referenced price snapshot is absent.
-    let mut snapshots = HashMap::<String, Option<PriceSnapshot>>::new();
-    let mut stmt = c.prepare(
-        "SELECT source, cache_read + cache_write, body
-         FROM effective_usage
-         WHERE date >= ?1 AND date <= ?2
-           AND estimated_cost IS NOT NULL
-           AND cache_savings_usd IS NULL
-           AND (cache_read > 0 OR cache_write > 0)",
-    )?;
-    let mut rows = stmt.query(params![from, to])?;
-    while let Some(row) = rows.next()? {
-        let source: String = row.get(0)?;
-        let cache_tokens = nonneg_u64(row.get(1)?);
-        let body: String = row.get(2)?;
-        let Ok(record) = serde_json::from_str::<UsageRecord>(&body) else {
-            continue;
-        };
-        let Some(snapshot_id) = record.price_snapshot_id.as_deref() else {
-            continue;
-        };
-        let snapshot = match snapshots.entry(snapshot_id.to_owned()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let loaded = pricing::find_snapshot(c, snapshot_id).ok().flatten();
-                entry.insert(loaded)
-            }
-        };
-        if let Some(savings) = snapshot
-            .as_ref()
-            .and_then(|snap| pricing::estimate(&source, &record, snap).cache_savings_usd)
-        {
-            if savings.is_finite() {
-                savings_usd += savings;
-                priced_cache_tokens = priced_cache_tokens.saturating_add(cache_tokens);
-            }
-        }
-    }
-    Ok((savings_usd, priced_cache_tokens))
+// Older ledgers can have pending cache backfill. Reuse each immutable rate
+// snapshot once per recap and never substitute today's rates.
+fn archived_savings(
+    c: &Connection,
+    snapshots: &mut HashMap<String, Option<PriceSnapshot>>,
+    source: &str,
+    body: &str,
+) -> Option<f64> {
+    let record = serde_json::from_str::<UsageRecord>(body).ok()?;
+    let id = record.price_snapshot_id.as_deref()?;
+    let snapshot = snapshots
+        .entry(id.to_owned())
+        .or_insert_with(|| pricing::find_snapshot(c, id).ok().flatten())
+        .as_ref()?;
+    pricing::estimate(source, &record, snapshot)
+        .cache_savings_usd
+        .filter(|n| n.is_finite())
 }
 
 #[derive(Default)]
@@ -385,6 +359,11 @@ struct MonthlyUsageAcc {
 }
 
 struct DailyUsageAgg {
+    totals: UsageTotals,
+    clients: Vec<AnnualRecapClient>,
+    models: Vec<AnnualRecapModel>,
+    hourly_tokens: [u64; 24],
+    late_night_usage: HashMap<(String, u32, String), u64>,
     daily_tokens: BTreeMap<String, u64>,
     daily_cost_usd: BTreeMap<String, f64>,
     speed_tokens: BTreeMap<String, u64>,
@@ -408,7 +387,12 @@ fn pick_top_hash(map: &HashMap<String, u64>) -> (Option<String>, u64) {
         .unwrap_or((None, 0))
 }
 
-fn query_daily_usage(c: &Connection, from: &str, to: &str) -> Result<DailyUsageAgg> {
+fn query_daily_usage(
+    c: &Connection,
+    from: &str,
+    to: &str,
+    archive_zone: &str,
+) -> Result<DailyUsageAgg> {
     #[derive(Default)]
     struct DayAcc {
         tokens: u64,
@@ -421,28 +405,96 @@ fn query_daily_usage(c: &Connection, from: &str, to: &str) -> Result<DailyUsageA
     let mut monthly_usage = BTreeMap::<u32, MonthlyUsageAcc>::new();
     let mut speed_tokens = BTreeMap::<String, u64>::new();
 
-    let mut stmt = c.prepare(
-        "SELECT date,
-                client,
-                model,
+    #[derive(Default)]
+    struct Ranking {
+        tokens: u64,
+        cost_usd: f64,
+        dates: std::collections::BTreeSet<String>,
+    }
+    let mut client_usage = HashMap::<String, Ranking>::new();
+    let mut model_usage = HashMap::<(String, String), Ranking>::new();
+    let mut totals = UsageTotals::default();
+    let mut snapshots = HashMap::new();
+    let mut hourly_tokens = [0_u64; 24];
+    let mut late_night_usage = HashMap::new();
+
+    // Scan the year once. A precise timestamp can cross an archive boundary,
+    // so include the neighbouring days before filtering by the shared date.
+    let date_sql = reporting_date_sql("?3");
+    let (timed, hour) = reporting_hour_sql("%H");
+    let mut stmt = c.prepare(&format!(
+        "WITH usage AS (
+             SELECT {date_sql} AS date, client, model, provider, source, body,
+                    tokens, input, output, cache_read, cache_write, reasoning,
+                    estimated_cost, requests, cache_savings_usd
+             FROM effective_usage r
+             WHERE r.date BETWEEN date(?1, '-1 day') AND date(?2, '+1 day')
+         )
+         SELECT date, client, model, provider,
                 CASE WHEN json_extract(body, '$.metadata.inferenceSpeed.speed') = 'fast'
                       AND json_extract(body, '$.metadata.inferenceSpeed.source') IN ('selected', 'reported')
-                     THEN 'fast' ELSE 'standard' END AS speed,
-                coalesce(sum(tokens), 0),
-                coalesce(sum(estimated_cost), 0.0)
-         FROM effective_usage
-         WHERE date >= ?1 AND date <= ?2 AND tokens > 0
-         GROUP BY date, client, model, speed",
-    )?;
-    let mut rows = stmt.query(params![from, to])?;
+                     THEN 'fast' ELSE 'standard' END,
+                CASE WHEN {timed} THEN CAST({hour} AS INTEGER) END,
+                tokens, input, output, cache_read, cache_write, reasoning, estimated_cost,
+                requests, cache_savings_usd, source, body
+         FROM usage WHERE date BETWEEN ?1 AND ?2"
+    ))?;
+    let mut rows = stmt.query(params![from, to, archive_zone])?;
     while let Some(row) = rows.next()? {
+        let tokens = nonneg_u64(row.get(6)?);
+        let read = nonneg_u64(row.get(9)?);
+        let write = nonneg_u64(row.get(10)?);
+        let estimated_cost: Option<f64> = row.get(12)?;
+        let cost = estimated_cost.unwrap_or_default();
+        totals.total_tokens += tokens;
+        totals.total_input += nonneg_u64(row.get(7)?);
+        totals.total_output += nonneg_u64(row.get(8)?);
+        totals.total_cache_read += read;
+        totals.total_cache_write += write;
+        totals.total_reasoning += nonneg_u64(row.get(11)?);
+        totals.total_cost_usd += cost;
+        totals.total_requests += nonneg_u64(row.get::<_, Option<i64>>(13)?.unwrap_or_default());
+        if estimated_cost.is_none() {
+            totals.unpriced_tokens += tokens;
+        } else if read + write > 0 {
+            let savings = match row.get::<_, Option<f64>>(14)? {
+                Some(amount) => Some(amount),
+                None => archived_savings(
+                    c,
+                    &mut snapshots,
+                    row.get_ref(15)?.as_str()?,
+                    row.get_ref(16)?.as_str()?,
+                ),
+            };
+            if let Some(amount) = savings {
+                totals.cache_savings_usd += amount;
+                totals.priced_cache_tokens += read + write;
+            }
+        }
+        if tokens == 0 {
+            continue;
+        }
         let date: String = row.get(0)?;
         let client: String = row.get(1)?;
         let model: String = row.get(2)?;
-        let speed: String = row.get(3)?;
-        let tokens = nonneg_u64(row.get(4)?);
-        let cost: f64 = row.get(5)?;
-
+        let provider: String = row.get(3)?;
+        let speed: String = row.get(4)?;
+        if let Some(hour @ 0..=23) = row.get::<_, Option<usize>>(5)? {
+            hourly_tokens[hour] += tokens;
+            if is_late_night_hour(hour) {
+                *late_night_usage
+                    .entry((date.clone(), hour as u32, client.clone()))
+                    .or_default() += tokens;
+            }
+        }
+        for rank in [
+            client_usage.entry(client.clone()).or_default(),
+            model_usage.entry((model.clone(), provider)).or_default(),
+        ] {
+            rank.tokens += tokens;
+            rank.cost_usd += cost;
+            rank.dates.insert(date.clone());
+        }
         let day = days.entry(date.clone()).or_default();
         day.tokens = day.tokens.saturating_add(tokens);
         day.cost_usd += cost;
@@ -486,110 +538,52 @@ fn query_daily_usage(c: &Connection, from: &str, to: &str) -> Result<DailyUsageA
     peak_days.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.date.cmp(&b.date)));
     peak_days.truncate(MAX_PEAK_DAYS);
 
+    let mut clients: Vec<_> = client_usage
+        .into_iter()
+        .map(|(client, rank)| AnnualRecapClient {
+            client,
+            tokens: rank.tokens,
+            cost_usd: rank.cost_usd,
+            active_days: rank.dates.len() as u64,
+            first_date: rank.dates.first().cloned(),
+            last_date: rank.dates.last().cloned(),
+        })
+        .collect();
+    clients.sort_by(|a, b| {
+        b.tokens
+            .cmp(&a.tokens)
+            .then_with(|| a.client.cmp(&b.client))
+    });
+    let mut models: Vec<_> = model_usage
+        .into_iter()
+        .map(|((model, provider), rank)| AnnualRecapModel {
+            model,
+            provider,
+            tokens: rank.tokens,
+            cost_usd: rank.cost_usd,
+            active_days: rank.dates.len() as u64,
+            first_date: rank.dates.first().cloned(),
+            last_date: rank.dates.last().cloned(),
+        })
+        .collect();
+    models.sort_by(|a, b| {
+        b.tokens
+            .cmp(&a.tokens)
+            .then_with(|| a.model.cmp(&b.model))
+            .then_with(|| a.provider.cmp(&b.provider))
+    });
     Ok(DailyUsageAgg {
+        totals,
+        clients,
+        models,
+        hourly_tokens,
+        late_night_usage,
         daily_tokens,
         daily_cost_usd,
         speed_tokens,
         peak_days,
         monthly_usage,
     })
-}
-
-fn query_hourly_usage(
-    c: &Connection,
-    from: &str,
-    to: &str,
-    tz_name: &str,
-) -> Result<([u64; 24], HashMap<(String, u32, String), u64>)> {
-    let mut hourly_tokens = [0_u64; 24];
-    let mut late_night_usage = HashMap::<(String, u32, String), u64>::new();
-
-    let mut stmt = c.prepare(
-        "SELECT date,
-                CASE WHEN coalesce(json_extract(body,'$.metadata.granularity') NOT IN ('day','sourceRecord'), 1)
-                     THEN local_usage_hour(json_extract(body,'$.timestampMs'), ?3, date, 0) END AS hour,
-                client,
-                coalesce(sum(tokens), 0)
-         FROM effective_usage
-         WHERE date >= ?1 AND date <= ?2 AND tokens > 0
-         GROUP BY date, hour, client",
-    )?;
-    let mut rows = stmt.query(params![from, to, tz_name])?;
-    while let Some(row) = rows.next()? {
-        let Some(hour_str) = row.get::<_, Option<String>>(1)? else {
-            continue;
-        };
-        let Ok(hour) = hour_str.parse::<usize>() else {
-            continue;
-        };
-        if hour >= 24 {
-            continue;
-        }
-        let tokens = nonneg_u64(row.get(3)?);
-        hourly_tokens[hour] = hourly_tokens[hour].saturating_add(tokens);
-        if is_late_night_hour(hour) {
-            let date: String = row.get(0)?;
-            let client: String = row.get(2)?;
-            *late_night_usage
-                .entry((date, hour as u32, client))
-                .or_default() += tokens;
-        }
-    }
-    Ok((hourly_tokens, late_night_usage))
-}
-
-fn query_clients(c: &Connection, from: &str, to: &str) -> Result<Vec<AnnualRecapClient>> {
-    let mut stmt = c.prepare(
-        "SELECT client,
-                coalesce(sum(tokens), 0) AS tok,
-                coalesce(sum(estimated_cost), 0.0),
-                count(DISTINCT date),
-                min(date),
-                max(date)
-         FROM effective_usage
-         WHERE date >= ?1 AND date <= ?2 AND tokens > 0
-         GROUP BY client
-         ORDER BY tok DESC, client ASC",
-    )?;
-    let rows = stmt.query_map(params![from, to], |row| {
-        Ok(AnnualRecapClient {
-            client: row.get(0)?,
-            tokens: nonneg_u64(row.get(1)?),
-            cost_usd: row.get(2)?,
-            active_days: nonneg_u64(row.get(3)?),
-            first_date: row.get(4)?,
-            last_date: row.get(5)?,
-        })
-    })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-fn query_models(c: &Connection, from: &str, to: &str) -> Result<Vec<AnnualRecapModel>> {
-    let mut stmt = c.prepare(
-        "SELECT model,
-                provider,
-                coalesce(sum(tokens), 0) AS tok,
-                coalesce(sum(estimated_cost), 0.0),
-                count(DISTINCT date),
-                min(date),
-                max(date)
-         FROM effective_usage
-         WHERE date >= ?1 AND date <= ?2 AND tokens > 0
-         GROUP BY model, provider
-         ORDER BY tok DESC, model ASC, provider ASC",
-    )?;
-    let rows = stmt.query_map(params![from, to], |row| {
-        Ok(AnnualRecapModel {
-            model: row.get(0)?,
-            provider: row.get(1)?,
-            tokens: nonneg_u64(row.get(2)?),
-            cost_usd: row.get(3)?,
-            active_days: nonneg_u64(row.get(4)?),
-            first_date: row.get(5)?,
-            last_date: row.get(6)?,
-        })
-    })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 #[derive(Default)]
@@ -631,10 +625,8 @@ fn query_turns(
     zone: chrono_tz::Tz,
     late_night_usage: &HashMap<(String, u32, String), u64>,
 ) -> Result<TurnsAgg> {
-    let year_start_day =
-        NaiveDate::from_ymd_opt(year, 1, 1).context("invalid recap start year")?;
-    let year_end_day =
-        NaiveDate::from_ymd_opt(year + 1, 1, 1).context("invalid recap end year")?;
+    let year_start_day = NaiveDate::from_ymd_opt(year, 1, 1).context("invalid recap start year")?;
+    let year_end_day = NaiveDate::from_ymd_opt(year + 1, 1, 1).context("invalid recap end year")?;
     let year_start_ms = local_midnight(zone, year_start_day)
         .context("invalid year start midnight")?
         .timestamp_millis();
@@ -696,7 +688,8 @@ fn query_turns(
             }
             right = turn_end;
             while left < turn_end {
-                let Some(dt) = DateTime::from_timestamp_millis(left).map(|t| t.with_timezone(&zone))
+                let Some(dt) =
+                    DateTime::from_timestamp_millis(left).map(|t| t.with_timezone(&zone))
                 else {
                     break;
                 };
@@ -770,7 +763,7 @@ fn query_turns(
             *m.effort_counts.entry(effort.clone()).or_default() += 1;
         }
 
-        // Human late night: turns started in 23:00..05:00 local time.
+        // Human late night: turns started in 23:00..05:00 Beijing time.
         if is_late_night_hour(start_hour) {
             let entry = late_nights
                 .entry((date.clone(), start_hour as u32, turn.client.clone()))
@@ -883,6 +876,7 @@ fn query_subagents(
     from: &str,
     to: &str,
     zone: chrono_tz::Tz,
+    archive_zone: &str,
 ) -> Result<SubagentsAgg> {
     let mut codex_total = 0_u64;
     let mut codex_max_depth = 0_u32;
@@ -897,11 +891,11 @@ fn query_subagents(
 
     // 1. Codex subagents
     {
-        let mut stmt = c.prepare(
-            "SELECT date, depth, name
-             FROM codex_activity_threads
-             WHERE depth > 0 AND date >= ?1 AND date <= ?2",
-        )?;
+        let mut stmt = c.prepare(&format!(
+            "SELECT {AGENT_START_DATE}, depth, name
+             FROM codex_activity_threads t
+             WHERE depth > 0 AND {AGENT_START_DATE} BETWEEN ?1 AND ?2"
+        ))?;
         let mut rows = stmt.query(params![from, to])?;
         while let Some(row) = rows.next()? {
             let date: String = row.get(0)?;
@@ -949,23 +943,19 @@ fn query_subagents(
 
     // 3. Claude subagents
     {
-        let first_sql = first_requests_sql("r.date");
+        let first_sql = first_requests_sql(&reporting_date_sql("?3"));
         let mut stmt = c.prepare(&format!(
-            "WITH first_requests AS ({first_sql}),
-                  names AS (
-                      SELECT json_extract(body, '$.sessionId') AS session,
-                             {AGENT_ID_SQL} AS agent,
-                             max(json_extract(body, '$.metadata.claudeSubagent.name')) AS name
-                      FROM effective_usage
-                      WHERE client='claude' AND source='local' AND {AGENT_ID_SQL} IS NOT NULL
-                      GROUP BY session, agent
-                  )
-             SELECT f.day, n.name
-             FROM first_requests f
-             LEFT JOIN names n ON n.session = f.session AND n.agent = f.agent
-             WHERE f.day >= ?1 AND f.day <= ?2"
+            "WITH first_requests AS MATERIALIZED ({first_sql}),
+                   visible AS (
+                       SELECT DISTINCT json_extract(body,'$.sessionId') AS session,
+                                       {AGENT_ID_SQL} AS agent
+                       FROM effective_usage WHERE client='claude' AND source='local'
+                         AND {AGENT_ID_SQL} IS NOT NULL
+                   )
+             SELECT f.day FROM first_requests f JOIN visible USING (session, agent)
+             WHERE f.day BETWEEN ?1 AND ?2"
         ))?;
-        let mut rows = stmt.query(params![from, to])?;
+        let mut rows = stmt.query(params![from, to, archive_zone])?;
         while let Some(row) = rows.next()? {
             let date: String = row.get(0)?;
             claude_total += 1;
@@ -976,9 +966,9 @@ fn query_subagents(
     }
 
     let (codex_peak_day, codex_peak_count) = codex_day_counts
-        .into_iter()
+        .iter()
         .max_by(|(d1, c1), (d2, c2)| c1.cmp(c2).then_with(|| d2.cmp(d1)))
-        .map(|(d, c)| (Some(d), c))
+        .map(|(d, c)| (Some(d.clone()), *c))
         .unwrap_or((None, 0));
 
     let total = codex_total
@@ -993,6 +983,7 @@ fn query_subagents(
             codex_top_names: top_names_map(codex_name_counts, MAX_TOP_SUBAGENT_NAMES),
             codex_peak_day,
             codex_peak_count,
+            codex_daily_counts: codex_day_counts,
             antigravity_total,
             antigravity_top_names: top_names_map(antigravity_name_counts, MAX_TOP_SUBAGENT_NAMES),
             claude_total,
@@ -1066,7 +1057,7 @@ mod tests {
     }
 
     fn local_ms(y: i32, m: u32, d: u32, h: u32, min: u32) -> i64 {
-        let zone = Config::system_timezone();
+        let zone = chrono_tz::Asia::Shanghai;
         let dt = NaiveDate::from_ymd_opt(y, m, d)
             .unwrap()
             .and_hms_opt(h, min, 0)
@@ -1089,7 +1080,7 @@ mod tests {
     }
 
     fn insert_turn(db: &mut Database, turn: &CodexTurn) {
-        let zone = Config::system_timezone();
+        let zone = chrono_tz::Asia::Shanghai;
         let date = DateTime::from_timestamp_millis(turn.start_ms)
             .unwrap()
             .with_timezone(&zone)
@@ -1106,6 +1097,29 @@ mod tests {
     }
 
     #[test]
+    fn reader_reuses_only_the_current_snapshot_and_bounds_history() {
+        let (dir, mut db) = open_test_db();
+        let mut cache = RecapCache::default();
+        let query = |cache: &mut RecapCache, year| cache.query(dir.path(), year).unwrap();
+        let first = query(&mut cache, Some(2026));
+        assert_eq!(
+            first,
+            serde_json::to_value(compute(&mut db, 2026).unwrap()).unwrap()
+        );
+        assert_eq!(query(&mut cache, None), json!({"years":[]}));
+        assert_eq!(first, query(&mut cache, Some(2026)));
+        assert_eq!(cache.results.len(), 2);
+        let new_revision = crate::db::advance_revision(&db.connection).unwrap();
+        assert_eq!(query(&mut cache, Some(2026))["revision"], new_revision);
+        assert_eq!(cache.results.len(), 1);
+        for y in 2010..2026 {
+            query(&mut cache, Some(y));
+        }
+        assert_eq!(cache.results.len(), 5);
+        assert!(cache.query(&dir.path().join("missing"), None).is_err());
+    }
+
+    #[test]
     fn empty_database_returns_no_years_and_zero_payload() {
         let (_dir, mut db) = open_test_db();
         assert_eq!(available_years(&mut db).unwrap(), Vec::<i32>::new());
@@ -1114,7 +1128,7 @@ mod tests {
         assert_eq!(payload.schema_version, 1);
         assert_eq!(payload.year, 2026);
         assert_eq!(payload.revision, revision(&db.connection).unwrap());
-        assert_eq!(payload.timezone, Config::system_timezone().name());
+        assert_eq!(payload.timezone, chrono_tz::Asia::Shanghai.name());
         assert_eq!(payload.date_min, None);
         assert_eq!(payload.date_max, None);
         assert_eq!(payload.active_days, 0);
@@ -1155,7 +1169,7 @@ mod tests {
                 provider: "openai".into(),
                 model: "gpt-5.4".into(),
                 date: "2025-12-30".into(),
-                timezone: Some(Config::system_timezone().name().into()),
+                timezone: Some(chrono_tz::Asia::Shanghai.name().into()),
                 timestamp_ms: Some(local_ms(2025, 12, 30, 10, 0)),
                 session_id: Some("s-2025".into()),
                 tokens: Tokens {
@@ -1180,7 +1194,7 @@ mod tests {
                 provider: "anthropic".into(),
                 model: "claude-opus-4-6".into(),
                 date: "2026-02-14".into(),
-                timezone: Some(Config::system_timezone().name().into()),
+                timezone: Some(chrono_tz::Asia::Shanghai.name().into()),
                 timestamp_ms: Some(local_ms(2026, 2, 14, 15, 0)),
                 session_id: Some("s-2026".into()),
                 tokens: Tokens {
@@ -1218,10 +1232,84 @@ mod tests {
     }
 
     #[test]
+    fn recap_matches_snapshot_at_beijing_new_year() {
+        let (_dir, mut db) = open_test_db();
+        let midnight = local_ms(2026, 1, 1, 0, 0);
+        // Dec 31 at 20:00 in Los Angeles is Jan 1 at 12:00 in Beijing.
+        let instant = midnight + 12 * 3_600_000;
+        let mut request = UsageRecord {
+            key: "claude:cross".into(),
+            client: "claude".into(),
+            provider: "anthropic".into(),
+            model: "opus".into(),
+            date: "2025-12-31".into(),
+            timezone: Some("America/Los_Angeles".into()),
+            timestamp_ms: Some(instant),
+            session_id: Some("s".into()),
+            tokens: Tokens {
+                input: 900,
+                cache_read: 100,
+                ..Default::default()
+            },
+            requests: Some(1),
+            source_cost_usd: None,
+            estimated_cost_usd: Some(1.0),
+            cost_basis: None,
+            price_snapshot_id: None,
+            metadata: json!({"granularity":"event","claudeSubagent":{"id":"agent"}}),
+            cache_savings_usd: Some(0.03),
+        };
+        insert_usage(&mut db, &request);
+        assert_eq!(available_years(&mut db).unwrap(), vec![2026]);
+        db.connection.execute(
+            "INSERT INTO codex_activity_threads(id,parent_id,depth,name,provider,started_ms,date)
+             VALUES ('child','root',1,'Worker','openai',?1,'2025-12-31')", [instant]).unwrap();
+        db.connection.execute(
+            "INSERT INTO codex_turns(id,date,model,body,client) VALUES ('t','2025-12-31','opus',?1,'claude')",
+            [json!({"sessionId":"s","startMs": midnight-60000, "endMs": midnight+120000}).to_string()]).unwrap();
+        // Approximate timestamps must stay on the archived day.
+        request.key = "claude:daily".into();
+        request.metadata = json!({"granularity":"day"});
+        request.tokens.input = 400;
+        insert_usage(&mut db, &request);
+        let snapshot = crate::device_snapshot::export(&mut db, "America/Los_Angeles").unwrap();
+        assert_eq!(available_years(&mut db).unwrap(), vec![2026, 2025]);
+        let before = compute(&mut db, 2025).unwrap();
+        let after = compute(&mut db, 2026).unwrap();
+        assert_eq!(before.total_tokens, 500);
+        assert_eq!(before.hourly_tokens, [0; 24]);
+        assert_eq!(before.total_agent_work_ms, 60000);
+        assert_eq!(before.subagents.total, 0);
+        assert_eq!(after.total_tokens, 1000);
+        assert_eq!(after.hourly_tokens[12], 1000);
+        assert_eq!(after.subagents.codex_daily_counts["2026-01-01"], 1);
+        assert_eq!(after.subagents.claude_total, 1);
+        assert_eq!(after.total_agent_work_ms, 120000);
+        assert_eq!(after.cache_savings_usd, 0.03);
+        assert_eq!(after.clients[0].first_date.as_deref(), Some("2026-01-01"));
+        for recap in [before, after] {
+            assert_eq!(recap.timezone, snapshot.timezone);
+            let date = recap.date_min.unwrap();
+            let bucket = snapshot
+                .buckets
+                .iter()
+                .find(|item| item.date == date)
+                .unwrap();
+            assert_eq!(bucket.summary.tokens as u64, recap.total_tokens);
+            let work = snapshot
+                .agent_work_days
+                .iter()
+                .find(|item| item.date == date)
+                .unwrap();
+            assert_eq!(work.work_ms as u64, recap.total_agent_work_ms);
+        }
+    }
+
+    #[test]
     fn computes_full_2026_recap_with_turns_subagents_fast_and_cache_savings() {
         let (_dir, mut db) = open_test_db();
         let snap_id = save_snapshot(&mut db, PriceSnapshot::bundled_reference()).unwrap();
-        let tz_name = Config::system_timezone().name().to_owned();
+        let tz_name = chrono_tz::Asia::Shanghai.name().to_owned();
 
         // Record 1: Codex fast + cache read with snapshot fallback (cache_savings_usd = None)
         insert_usage(
@@ -1421,7 +1509,7 @@ mod tests {
         assert_eq!(recap.schema_version, 1);
         assert_eq!(recap.year, 2026);
         assert_eq!(recap.revision, revision(&db.connection).unwrap());
-        assert_eq!(recap.timezone, Config::system_timezone().name());
+        assert_eq!(recap.timezone, chrono_tz::Asia::Shanghai.name());
         assert_eq!(recap.date_min.as_deref(), Some("2026-03-16"));
         assert_eq!(recap.date_max.as_deref(), Some("2026-04-02"));
         assert_eq!(recap.active_days, 2);
@@ -1444,7 +1532,10 @@ mod tests {
         // Agent work ms: 900_000 (Mar 16 merged) + 2_700_000 (Apr 2) = 3_600_000 ms
         assert_eq!(recap.total_agent_work_ms, 3_600_000);
         assert_eq!(recap.daily_agent_work_ms.get("2026-03-16"), Some(&900_000));
-        assert_eq!(recap.daily_agent_work_ms.get("2026-04-02"), Some(&2_700_000));
+        assert_eq!(
+            recap.daily_agent_work_ms.get("2026-04-02"),
+            Some(&2_700_000)
+        );
 
         // Daily cost
         assert!((recap.daily_cost_usd["2026-03-16"] - 0.725).abs() < 1e-9);
@@ -1511,7 +1602,10 @@ mod tests {
         assert_eq!(recap.subagents.codex_max_depth, 2);
         assert_eq!(recap.subagents.codex_top_names.get("Scout"), Some(&1));
         assert_eq!(recap.subagents.codex_top_names.get("Verifier"), Some(&1));
-        assert_eq!(recap.subagents.codex_peak_day.as_deref(), Some("2026-04-02"));
+        assert_eq!(
+            recap.subagents.codex_peak_day.as_deref(),
+            Some("2026-04-02")
+        );
         assert_eq!(recap.subagents.codex_peak_count, 2);
         assert_eq!(recap.subagents.antigravity_total, 1);
         assert_eq!(
@@ -1596,6 +1690,7 @@ mod tests {
             "codexTopNames",
             "codexPeakDay",
             "codexPeakCount",
+            "codexDailyCounts",
             "antigravityTotal",
             "antigravityTopNames",
             "claudeTotal",

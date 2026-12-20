@@ -4,81 +4,713 @@
   "titleEn": "The 2026 Chronicle",
   "nodes": [
     {
-      "date": "2026.01",
-      "vendor": "OPENAI",
-      "eraZh": "GPT-5.2 Codex 发布",
-      "eraEn": "GPT-5.2 Codex Launches",
-      "eventZh": "命令行编程 Agent 破圈，终端开始成为 AI 写代码的主战场。",
-      "eventEn": "CLI coding agents break out; the terminal becomes the primary AI workspace.",
-      "matchedModels": ["gpt-5.2-codex", "gpt-5.2"],
-      "matchedClients": ["codex"],
-      "colorHex": "#64748B"
-    },
-    {
-      "date": "2026.04",
+      "date": "2026.01.12",
+      "kind": "agent",
       "vendor": "ANTHROPIC",
-      "eraZh": "Claude Code & Opus 4.7 登场",
-      "eraEn": "Claude Code & Opus 4.7 Arrive",
-      "eventZh": "跨文件长程代码库重构首次稳定可用，Agent 工程化拐点到来。",
-      "eventEn": "Multi-file repo-scale refactoring turns reliable—an inflection point for coding agents.",
-      "matchedModels": ["claude-opus-4-7", "claude-opus-4.7"],
-      "matchedClients": ["claude"],
-      "colorHex": "#A855F7"
+      "eraZh": "Cowork 开放研究预览",
+      "eraEn": "Cowork research preview",
+      "eventZh": "Claude 把编程代理的能力带到桌面，开始处理文档、文件整理等工作。",
+      "eventEn": "Claude brought agent workflows to desktop tasks such as sorting files and preparing documents.",
+      "source": "https://www.anthropic.com/news/introducing-anthropic-labs",
+      "matchedModels": [],
+      "matchedClients": [],
+      "colorHex": "#FF885B"
     },
     {
-      "date": "2026.05",
+      "date": "2026.01.27",
+      "kind": "model",
+      "vendor": "MOONSHOT AI",
+      "eraZh": "Kimi K2.5",
+      "eraEn": "Kimi K2.5",
+      "eventZh": "K2.5 可把复杂任务拆给最多 100 个子代理并行处理。",
+      "eventEn": "K2.5 can split complex work among up to 100 parallel subagents.",
+      "matchedModels": [
+        "kimi-k2.5",
+        "kimi-k2-5"
+      ],
+      "matchedClients": [],
+      "colorHex": "#80D8FF",
+      "source": "https://www.kimi.com/en/blog/kimi-k2-5"
+    },
+    {
+      "date": "2026.01.29",
+      "kind": "agent",
+      "vendor": "OPENCLAW",
+      "eraZh": "从 Moltbot 到 OpenClaw",
+      "eraEn": "Moltbot becomes OpenClaw",
+      "eventZh": "这个能从聊天应用接收指令的开源个人助手，有了新名字。",
+      "eventEn": "The open-source personal assistant that takes requests through messaging apps adopted its new name.",
+      "source": "https://openclaw.ai/blog/introducing-openclaw",
+      "matchedModels": [],
+      "matchedClients": [
+        "openclaw"
+      ],
+      "colorHex": "#FF885B"
+    },
+    {
+      "date": "2026.02.02",
+      "kind": "agent",
+      "vendor": "OPENAI",
+      "eraZh": "Codex 登陆 Mac",
+      "eraEn": "Codex for Mac",
+      "eventZh": "开发者可以在独立应用里并行管理多个编程任务。",
+      "eventEn": "The Mac app brought parallel coding tasks into one workspace.",
+      "matchedModels": [],
+      "matchedClients": [
+        "codex"
+      ],
+      "colorHex": "#56CDB4",
+      "source": "https://openai.com/index/introducing-the-codex-app/"
+    },
+    {
+      "date": "2026.02.05",
+      "kind": "model",
+      "vendor": "OPENAI",
+      "eraZh": "GPT-5.3-Codex",
+      "eraEn": "GPT-5.3-Codex",
+      "eventZh": "新版编程模型可以连续使用工具，完成多步骤开发任务。",
+      "eventEn": "The coding model can use tools across multiple steps of a development task.",
+      "matchedModels": [
+        "gpt-5.3-codex"
+      ],
+      "matchedClients": [],
+      "colorHex": "#56CDB4",
+      "source": "https://openai.com/index/introducing-gpt-5-3-codex/"
+    },
+    {
+      "date": "2026.02.05",
+      "kind": "model",
       "vendor": "ANTHROPIC",
-      "eraZh": "Claude Opus 4.8 刷新编码 SOTA",
-      "eraEn": "Claude Opus 4.8 Sets New SOTA",
-      "eventZh": "旗舰级推理与自动代码审查普及，重度开发者进入全天候协作。",
-      "eventEn": "Flagship reasoning and automated code review enter everyday shipping pipelines.",
-      "matchedModels": ["claude-opus-4-8", "claude-opus-4.8"],
-      "matchedClients": ["claude"],
-      "colorHex": "#F05A28"
-    },
-    {
-      "date": "2026.07",
-      "vendor": "INDUSTRY",
-      "eraZh": "GPT-5.6 Sol & Subagents 浪潮",
-      "eraEn": "GPT-5.6 Sol & The Subagent Wave",
-      "eventZh": "多代理并行拆活从实验走向标配，开发方式从单兵转向编队。",
-      "eventEn": "Multi-agent delegation goes mainstream—engineering shifts from solo turns to parallel squads.",
-      "matchedModels": ["gpt-5.6-sol", "gpt-5.6"],
+      "eraZh": "Claude Opus 4.6",
+      "eraEn": "Claude Opus 4.6",
+      "eventZh": "Anthropic 为 Opus 开放百万 Token 上下文测试。",
+      "eventEn": "Anthropic opened a beta of the million-token context window for Opus.",
+      "matchedModels": [
+        "claude-opus-4-6",
+        "claude-opus-4.6"
+      ],
       "matchedClients": [],
-      "colorHex": "#34D399"
+      "colorHex": "#F08E6D",
+      "source": "https://www.anthropic.com/news/claude-opus-4-6"
     },
     {
-      "date": "2026.09",
+      "date": "2026.02.05",
+      "kind": "agent",
+      "vendor": "ANTHROPIC",
+      "eraZh": "一组 Claude 合写 C 编译器",
+      "eraEn": "Claude agents build a C compiler",
+      "eventZh": "Anthropic 公布并行实验，多个 Claude Code 实例协作写出能编译 Linux 内核的编译器。",
+      "eventEn": "Parallel Claude Code sessions built a C compiler that could compile the Linux kernel.",
+      "source": "https://www.anthropic.com/research/building-c-compiler",
+      "matchedModels": [],
+      "matchedClients": [],
+      "colorHex": "#FF885B"
+    },
+    {
+      "date": "2026.02.06",
+      "kind": "model",
+      "vendor": "BAIDU",
+      "eraZh": "文心 5.0 技术报告",
+      "eraEn": "ERNIE 5.0 technical report",
+      "eventZh": "百度披露了文心 5.0 如何在同一模型中处理文字、图像、音频和视频。",
+      "eventEn": "Baidu detailed how ERNIE processes text, images, audio and video in a single model.",
+      "source": "https://ernie.baidu.com/blog/posts/ernie5.0/",
+      "matchedModels": [
+        "ernie-5.0",
+        "ernie-5-0"
+      ],
+      "matchedClients": [],
+      "colorHex": "#99BFFF"
+    },
+    {
+      "date": "2026.02.12",
+      "kind": "model",
+      "vendor": "Z.AI",
+      "eraZh": "GLM-5",
+      "eraEn": "GLM-5",
+      "eventZh": "智谱公布了 GLM-5 在长程规划和软件工程上的测试结果。",
+      "eventEn": "Z.ai published GLM-5 results for long-term planning and software engineering.",
+      "matchedModels": [
+        "glm-5",
+        "glm-5.0"
+      ],
+      "matchedClients": [],
+      "colorHex": "#C399FF",
+      "source": "https://z.ai/blog/glm-5"
+    },
+    {
+      "date": "2026.02.12",
+      "kind": "model",
+      "vendor": "MINIMAX",
+      "eraZh": "MiniMax M2.5",
+      "eraEn": "MiniMax M2.5",
+      "eventZh": "MiniMax 用编程、搜索和办公任务测试新模型。",
+      "eventEn": "MiniMax evaluated its new model on coding, search and office tasks.",
+      "matchedModels": [
+        "minimax-m2.5"
+      ],
+      "matchedClients": [],
+      "colorHex": "#FF799F",
+      "source": "https://www.minimax.io/news/minimax-m25"
+    },
+    {
+      "date": "2026.02.14",
+      "kind": "model",
+      "vendor": "BYTEDANCE",
+      "eraZh": "豆包 Seed 2.0",
+      "eraEn": "Seed 2.0",
+      "eventZh": "字节跳动推出 Pro 和 Code 等版本，接入豆包和 TRAE。",
+      "eventEn": "ByteDance brought the new Seed family, including Pro and Code, to Doubao and TRAE.",
+      "source": "https://seed.bytedance.com/en/blog/seed-2-0-official-launch",
+      "matchedModels": [
+        "doubao-seed-2-0-pro",
+        "doubao-seed-2-0-code",
+        "doubao-seed-2-0-lite",
+        "doubao-seed-2-0-mini"
+      ],
+      "matchedClients": [],
+      "colorHex": "#99BFFF"
+    },
+    {
+      "date": "2026.02.16",
+      "kind": "model",
+      "vendor": "ALIBABA",
+      "eraZh": "Qwen3.5",
+      "eraEn": "Qwen3.5",
+      "eventZh": "阿里开源首款 Qwen3.5 模型，可同时理解图像和文字。",
+      "eventEn": "Alibaba released open weights for a Qwen3.5 model that reads images and text.",
+      "matchedModels": [
+        "qwen3.5-397b-a17b",
+        "qwen3.5",
+        "qwen3.5-plus"
+      ],
+      "matchedClients": [],
+      "colorHex": "#FFAA5D",
+      "source": "https://home.alibabagroup.com/en-US/document-1960233590314762240"
+    },
+    {
+      "date": "2026.02.19",
+      "kind": "model",
+      "vendor": "GOOGLE",
+      "eraZh": "Gemini 3.1 Pro",
+      "eraEn": "Gemini 3.1 Pro",
+      "eventZh": "开发者可通过 Gemini API 试用新的推理模型。",
+      "eventEn": "Google opened a preview of its reasoning model through the Gemini API.",
+      "matchedModels": [
+        "gemini-3.1-pro",
+        "gemini-3.1-pro-preview",
+        "gemini-3.1-pro-preview-customtools"
+      ],
+      "matchedClients": [],
+      "colorHex": "#79AAFF",
+      "source": "https://blog.google/innovation-and-ai/models-and-research/gemini-models/gemini-3-1-pro/"
+    },
+    {
+      "date": "2026.02.25",
+      "kind": "agent",
+      "vendor": "GITHUB",
+      "eraZh": "Copilot CLI 正式可用",
+      "eraEn": "Copilot CLI leaves preview",
+      "eventZh": "GitHub 的编程助手可以直接在终端修改代码、运行命令。",
+      "eventEn": "GitHub made its terminal agent generally available for editing code and running commands.",
+      "matchedModels": [],
+      "matchedClients": [
+        "copilot"
+      ],
+      "colorHex": "#BAB8FF",
+      "source": "https://github.blog/changelog/2026-02-25-github-copilot-cli-is-now-generally-available/"
+    },
+    {
+      "date": "2026.03.05",
+      "kind": "model",
       "vendor": "OPENAI",
-      "eraZh": "GPT-6 Astra 开启深度思考代际",
-      "eraEn": "GPT-6 Astra & Deep Reasoning Era",
-      "eventZh": "新一代旗舰发布，xhigh / ultra 思考档位拉开复杂工程任务上限。",
-      "eventEn": "Next-gen flagship drops with xhigh & ultra reasoning tiers for hard systems work.",
-      "matchedModels": ["gpt-6-astra"],
+      "eraZh": "GPT-5.4",
+      "eraEn": "GPT-5.4",
+      "eventZh": "OpenAI 将原生电脑操作能力带到通用模型的 API 中。",
+      "eventEn": "The API model gained native computer use for navigating software interfaces.",
+      "matchedModels": [
+        "gpt-5.4",
+        "gpt-5.4-pro"
+      ],
       "matchedClients": [],
-      "colorHex": "#EAB308"
+      "colorHex": "#56CDB4",
+      "source": "https://openai.com/index/introducing-gpt-5-4/"
     },
     {
-      "date": "2026.11",
-      "vendor": "ECOSYSTEM",
-      "eraZh": "GPT-6.2 + Fast 模式 + Antigravity 齐发",
-      "eraEn": "GPT-6.2, Fast Mode & Antigravity Land",
-      "eventZh": "高速推理与多端协同 Agent 同周落地，2026 年生产力天花板再次被顶开。",
-      "eventEn": "Warp-speed inference and multi-surface agents arrive the same week.",
-      "matchedModels": ["gpt-6.2-sol", "gpt-6.2"],
-      "matchedClients": ["antigravity", "antigravity-insiders", "antigravity-cli"],
-      "colorHex": "#EC4899"
+      "date": "2026.03.24",
+      "kind": "agent",
+      "vendor": "ANTHROPIC",
+      "eraZh": "Claude Code 自动模式",
+      "eraEn": "Claude Code auto mode",
+      "eventZh": "自动模式逐项评估操作风险，减少长任务中的权限弹窗。",
+      "eventEn": "Auto mode checks proposed actions to reduce approval prompts during longer tasks.",
+      "matchedModels": [],
+      "matchedClients": [
+        "claude"
+      ],
+      "colorHex": "#F08E6D",
+      "source": "https://claude.com/resources/articles/auto-mode"
     },
     {
-      "date": "2026.12",
+      "date": "2026.03.31",
+      "kind": "agent",
+      "vendor": "TRAE",
+      "eraZh": "TRAE SOLO 开放测试",
+      "eraEn": "TRAE SOLO beta",
+      "eventZh": "新版 SOLO 在部分地区开放，用户可把开发任务交给 Agent。",
+      "eventEn": "TRAE began a regional rollout of its new workspace for delegating development tasks.",
+      "matchedModels": [],
+      "matchedClients": [
+        "trae"
+      ],
+      "colorHex": "#64E5A3",
+      "source": "https://www.trae.ai/blog/new_solo_beta_0331"
+    },
+    {
+      "date": "2026.04.02",
+      "kind": "agent",
+      "vendor": "CURSOR",
+      "eraZh": "Cursor 3",
+      "eraEn": "Cursor 3",
+      "eventZh": "新版界面把多个 Agent 的工作放在一起，还能直接预览网页。",
+      "eventEn": "The new interface grouped agent sessions and included a browser for checking web apps.",
+      "matchedModels": [],
+      "matchedClients": [
+        "cursor"
+      ],
+      "colorHex": "#DBD5BC",
+      "source": "https://cursor.com/blog/cursor-3"
+    },
+    {
+      "date": "2026.04.07",
+      "kind": "model",
+      "vendor": "ANTHROPIC",
+      "eraZh": "Claude Mythos Preview",
+      "eraEn": "Claude Mythos Preview",
+      "eventZh": "Anthropic 公布了新模型在软件安全研究中的评估结果。",
+      "eventEn": "Anthropic published an evaluation of Mythos Preview for software security research.",
+      "source": "https://www.anthropic.com/research/mythos-preview",
+      "matchedModels": [
+        "claude-mythos-preview"
+      ],
+      "matchedClients": [],
+      "colorHex": "#99BFFF"
+    },
+    {
+      "date": "2026.04.08",
+      "kind": "model",
+      "vendor": "META",
+      "eraZh": "Muse Spark",
+      "eraEn": "Muse Spark",
+      "eventZh": "Meta 公布 Muse 系列的首款多模态模型。",
+      "eventEn": "Meta introduced the first multimodal model in its Muse family.",
+      "matchedModels": [
+        "muse-spark"
+      ],
+      "matchedClients": [],
+      "colorHex": "#709DFF",
+      "source": "https://ai.meta.com/blog/introducing-muse-spark-msl/"
+    },
+    {
+      "date": "2026.04.16",
+      "kind": "model",
+      "vendor": "ANTHROPIC",
+      "eraZh": "Claude Opus 4.7",
+      "eraEn": "Claude Opus 4.7",
+      "eventZh": "Anthropic 改进了模型处理复杂代码和长任务的能力。",
+      "eventEn": "Anthropic improved performance on complex coding tasks that require sustained work.",
+      "matchedModels": [
+        "claude-opus-4-7",
+        "claude-opus-4.7"
+      ],
+      "matchedClients": [],
+      "colorHex": "#F08E6D",
+      "source": "https://www.anthropic.com/news/claude-opus-4-7"
+    },
+    {
+      "date": "2026.04.16",
+      "kind": "agent",
       "vendor": "OPENAI",
-      "eraZh": "GPT-6.3 Astra 年末压轴升级",
-      "eraEn": "GPT-6.3 Astra Year-End Finale",
-      "eventZh": "2026 年最后一次旗舰迭代，全年模型竞赛在 12 月画下高音句号。",
-      "eventEn": "The final frontier flagship upgrade of 2026 caps a relentless twelve months.",
-      "matchedModels": ["gpt-6.3-astra", "gpt-6.3"],
+      "eraZh": "Codex 可以在后台操作电脑",
+      "eraEn": "Codex adds background computer use",
+      "eventZh": "在 Mac 上，Codex 可以在后台点击和输入，用户仍能继续自己的工作。",
+      "eventEn": "Codex could click and type in Mac apps while the user continued working.",
+      "source": "https://openai.com/index/codex-for-almost-everything/",
+      "matchedModels": [],
       "matchedClients": [],
-      "colorHex": "#38BDF8"
+      "colorHex": "#FF885B"
+    },
+    {
+      "date": "2026.04.23",
+      "kind": "model",
+      "vendor": "OPENAI",
+      "eraZh": "GPT-5.5",
+      "eraEn": "GPT-5.5",
+      "eventZh": "OpenAI 开始在 ChatGPT 和 Codex 中推出 GPT-5.5。",
+      "eventEn": "OpenAI began rolling out GPT-5.5 in ChatGPT and Codex.",
+      "matchedModels": [
+        "gpt-5.5",
+        "gpt-5.5-pro"
+      ],
+      "matchedClients": [],
+      "colorHex": "#56CDB4",
+      "source": "https://openai.com/index/introducing-gpt-5-5/"
+    },
+    {
+      "date": "2026.04.23",
+      "kind": "model",
+      "vendor": "TENCENT",
+      "eraZh": "腾讯开源混元 Hy3 预览版",
+      "eraEn": "Tencent opens Hy3 Preview weights",
+      "eventZh": "腾讯公开混元 Hy3 预览版的模型权重，主打推理和 Agent 任务。",
+      "eventEn": "Tencent released weights for a Hunyuan model focused on reasoning and agent tasks.",
+      "source": "https://github.com/Tencent-Hunyuan/Hy3-preview",
+      "matchedModels": [
+        "hy3-preview",
+        "hunyuan-hy3-preview"
+      ],
+      "matchedClients": [],
+      "colorHex": "#99BFFF"
+    },
+    {
+      "date": "2026.04.24",
+      "kind": "model",
+      "vendor": "DEEPSEEK",
+      "eraZh": "DeepSeek V4",
+      "eraEn": "DeepSeek V4",
+      "eventZh": "V4 Pro 和 Flash 同时支持 OpenAI 与 Anthropic 两套接口。",
+      "eventEn": "V4 Pro and Flash became available through both OpenAI and Anthropic API formats.",
+      "matchedModels": [
+        "deepseek-v4-pro",
+        "deepseek-v4-flash"
+      ],
+      "matchedClients": [],
+      "colorHex": "#739AFF",
+      "source": "https://api-docs.deepseek.com/updates/"
+    },
+    {
+      "date": "2026.05.19",
+      "kind": "model",
+      "vendor": "GOOGLE",
+      "eraZh": "Gemini 3.5 Flash",
+      "eraEn": "Gemini 3.5 Flash",
+      "eventZh": "Google 在 Gemini API 和 Antigravity 中推出 Flash 新版本。",
+      "eventEn": "Google brought the new Flash model to the Gemini API and Antigravity.",
+      "matchedModels": [
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-preview"
+      ],
+      "matchedClients": [],
+      "colorHex": "#79AAFF",
+      "source": "https://blog.google/innovation-and-ai/models-and-research/gemini-models/gemini-3-5/"
+    },
+    {
+      "date": "2026.05.19",
+      "kind": "agent",
+      "vendor": "GOOGLE",
+      "eraZh": "从 Gemini CLI 到 Antigravity CLI",
+      "eraEn": "The move to Antigravity CLI",
+      "eventZh": "Google 公布命令行开发工具的迁移计划。",
+      "eventEn": "Google announced a migration path from Gemini CLI to Antigravity CLI.",
+      "matchedModels": [],
+      "matchedClients": [
+        "gemini",
+        "antigravity-cli"
+      ],
+      "colorHex": "#79AAFF",
+      "source": "https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/"
+    },
+    {
+      "date": "2026.05.20",
+      "kind": "agent",
+      "vendor": "GOOGLE",
+      "eraZh": "Antigravity 2.0",
+      "eraEn": "Antigravity 2.0",
+      "eventZh": "Google 在 I/O 回顾中介绍了管理多个 Agent 的独立桌面应用。",
+      "eventEn": "Google highlighted its standalone desktop app for managing agents in its I/O recap.",
+      "matchedModels": [],
+      "matchedClients": [
+        "antigravity",
+        "antigravity-insiders"
+      ],
+      "colorHex": "#79AAFF",
+      "source": "https://blog.google/innovation-and-ai/technology/ai/google-io-2026-all-our-announcements/"
+    },
+    {
+      "date": "2026.05.28",
+      "kind": "model",
+      "vendor": "ANTHROPIC",
+      "eraZh": "Claude Opus 4.8",
+      "eraEn": "Claude Opus 4.8",
+      "eventZh": "Anthropic 推出新版 Opus，改进编程和长任务表现。",
+      "eventEn": "Anthropic released an updated Opus for coding and longer tasks.",
+      "matchedModels": [
+        "claude-opus-4-8",
+        "claude-opus-4.8"
+      ],
+      "matchedClients": [],
+      "colorHex": "#F08E6D",
+      "source": "https://www.anthropic.com/news/claude-opus-4-8"
+    },
+    {
+      "date": "2026.06.01",
+      "kind": "model",
+      "vendor": "MINIMAX",
+      "eraZh": "MiniMax M3",
+      "eraEn": "MiniMax M3",
+      "eventZh": "M3 将百万 Token 上下文与原生多模态能力结合。",
+      "eventEn": "M3 combined a million-token context window with native multimodal input.",
+      "matchedModels": [
+        "minimax-m3"
+      ],
+      "matchedClients": [],
+      "colorHex": "#FF799F",
+      "source": "https://www.minimax.io/blog/minimax-m3"
+    },
+    {
+      "date": "2026.06.09",
+      "kind": "model",
+      "vendor": "ANTHROPIC",
+      "eraZh": "Claude Fable 5 与 Mythos 5",
+      "eraEn": "Claude Fable 5 and Mythos 5",
+      "eventZh": "Anthropic 推出面向通用任务的 Fable 5，同时介绍了同系列的 Mythos 5。",
+      "eventEn": "Anthropic introduced Fable 5 for general use alongside Mythos 5.",
+      "source": "https://www.anthropic.com/news/claude-fable-5-mythos-5",
+      "matchedModels": [
+        "claude-fable-5",
+        "claude-mythos-5"
+      ],
+      "matchedClients": [],
+      "colorHex": "#99BFFF"
+    },
+    {
+      "date": "2026.06.16",
+      "kind": "model",
+      "vendor": "Z.AI",
+      "eraZh": "GLM-5.2",
+      "eraEn": "GLM-5.2",
+      "eventZh": "智谱将长程任务作为重点，支持在 ZCode 等编程工具中调用。",
+      "eventEn": "Z.ai focused on long tasks and made the model available in coding tools including ZCode.",
+      "matchedModels": [
+        "glm-5.2"
+      ],
+      "matchedClients": [],
+      "colorHex": "#C399FF",
+      "source": "https://z.ai/blog/glm-5.2?lang=en"
+    },
+    {
+      "date": "2026.07.08",
+      "kind": "model",
+      "vendor": "xAI",
+      "eraZh": "Grok 4.5",
+      "eraEn": "Grok 4.5",
+      "eventZh": "xAI API 开放 Grok 4.5，用于编程和多步工具调用。",
+      "eventEn": "The xAI API added Grok 4.5 for coding and multi-step tool use.",
+      "matchedModels": [
+        "grok-4.5",
+        "grok-4-5"
+      ],
+      "matchedClients": [],
+      "colorHex": "#CACEDC",
+      "source": "https://docs.x.ai/developers/release-notes"
+    },
+    {
+      "date": "2026.07.09",
+      "kind": "model",
+      "vendor": "OPENAI",
+      "eraZh": "GPT-5.6",
+      "eraEn": "GPT-5.6",
+      "eventZh": "OpenAI 发布 GPT-5.6 系列，提供不同的推理和成本选择。",
+      "eventEn": "The new GPT-5.6 family offered different trade-offs between reasoning and cost.",
+      "matchedModels": [
+        "gpt-5.6",
+        "gpt-5.6-sol",
+        "gpt-5.6-terra"
+      ],
+      "matchedClients": [],
+      "colorHex": "#56CDB4",
+      "source": "https://openai.com/index/gpt-5-6/"
+    },
+    {
+      "date": "2026.07.16",
+      "kind": "model",
+      "vendor": "MOONSHOT AI",
+      "eraZh": "Kimi K3",
+      "eraEn": "Kimi K3",
+      "eventZh": "月之暗面开放 K3 模型权重，Kimi Code 同步接入。",
+      "eventEn": "Moonshot released K3 with open weights and added it to Kimi Code.",
+      "source": "https://www.kimi.com/code/docs/en/kimi-code/whats-new.html",
+      "matchedModels": [
+        "kimi-k3"
+      ],
+      "matchedClients": [],
+      "colorHex": "#99BFFF"
+    },
+    {
+      "date": "2026.08.03",
+      "kind": "model",
+      "vendor": "ALIBABA",
+      "eraZh": "Qwen3.8-Max",
+      "eraEn": "Qwen3.8-Max",
+      "eventZh": "阿里发布千问新旗舰，面向需要多次反馈的复杂任务。",
+      "eventEn": "Alibaba introduced a flagship model for tasks that require repeated feedback.",
+      "matchedModels": [
+        "qwen3.8-max"
+      ],
+      "matchedClients": [],
+      "colorHex": "#FFAA5D",
+      "source": "https://www.alibabacloud.com/en/press-room/alibaba-unveils-qwen3-8-max"
+    },
+    {
+      "date": "2026.09.03",
+      "kind": "model",
+      "vendor": "OPENAI",
+      "eraZh": "GPT-6 Astra",
+      "eraEn": "GPT-6 Astra",
+      "eventZh": "OpenAI 开始向部分机构开放 GPT-6 Astra。",
+      "eventEn": "OpenAI began rolling out GPT-6 Astra to selected organizations.",
+      "matchedModels": [
+        "gpt-6-astra"
+      ],
+      "matchedClients": [],
+      "colorHex": "#56CDB4",
+      "source": "https://help.openai.com/en/articles/6825453-chatgpt-release-notes"
+    },
+    {
+      "date": "2026.09.10",
+      "kind": "model",
+      "vendor": "DEEPSEEK",
+      "eraZh": "DeepSeek V4.1 Flash",
+      "eraEn": "DeepSeek V4.1 Flash",
+      "eventZh": "DeepSeek 为 Flash 增加原生多模态输入。",
+      "eventEn": "DeepSeek introduced native multimodal input in its Flash model.",
+      "matchedModels": [
+        "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-1017",
+        "deepseek-v4.1-flash-1214"
+      ],
+      "matchedClients": [],
+      "colorHex": "#739AFF",
+      "source": "https://api-docs.deepseek.com/updates/"
+    },
+    {
+      "date": "2026.09.17",
+      "kind": "agent",
+      "vendor": "MOONSHOT AI",
+      "eraZh": "Kimi Code 桌面版",
+      "eraEn": "Kimi Code Desktop",
+      "eventZh": "桌面端加入内置浏览器和可视化标注，终端也可以打开桌面会话。",
+      "eventEn": "A built-in browser and visual annotations arrived alongside a desktop shortcut in the CLI.",
+      "matchedModels": [],
+      "matchedClients": [
+        "kimi"
+      ],
+      "colorHex": "#80D8FF",
+      "source": "https://www.kimi.com/code/docs/en/kimi-code/whats-new.html"
+    },
+    {
+      "date": "2026.09.22",
+      "kind": "model",
+      "vendor": "ANTHROPIC",
+      "eraZh": "Claude Opus 5.5",
+      "eraEn": "Claude Opus 5.5",
+      "eventZh": "Anthropic 发布 Claude 5.5 系列的首款模型。",
+      "eventEn": "Anthropic introduced the first model in the Claude 5.5 family.",
+      "matchedModels": [
+        "claude-opus-5-5",
+        "claude-opus-5.5"
+      ],
+      "matchedClients": [],
+      "colorHex": "#F08E6D",
+      "source": "https://www.anthropic.com/claude-opus-5-5"
+    },
+    {
+      "date": "2026.10.20",
+      "kind": "agent",
+      "vendor": "CURSOR",
+      "eraZh": "Cursor Agent SDK",
+      "eraEn": "Cursor Agent SDK",
+      "eventZh": "开发者可以用代码定义重复任务，再部署到 Cursor 云端。",
+      "eventEn": "Developers can define recurring tasks in code and deploy them to Cursor infrastructure.",
+      "matchedModels": [],
+      "matchedClients": [],
+      "colorHex": "#DBD5BC",
+      "source": "https://cursor.com/blog/agent-sdk"
+    },
+    {
+      "date": "2026.11.17",
+      "kind": "model",
+      "vendor": "OPENAI",
+      "eraZh": "GPT-6.2 Astra & Sol",
+      "eraEn": "GPT-6.2 Astra & Sol",
+      "eventZh": "OpenAI API 同时提供面向复杂推理的 Astra 和注重速度的 Sol。",
+      "eventEn": "The API added Astra for complex reasoning and Sol for faster responses.",
+      "matchedModels": [
+        "gpt-6.2-astra",
+        "gpt-6.2-sol"
+      ],
+      "matchedClients": [],
+      "colorHex": "#56CDB4",
+      "source": "https://help.openai.com/en/articles/9624314-model-release-notes"
+    },
+    {
+      "date": "2026.11.18",
+      "kind": "model",
+      "vendor": "GOOGLE",
+      "eraZh": "Gemini 4 Neon",
+      "eraEn": "Gemini 4 Neon",
+      "eventZh": "Google 将 Neon 带到 AI Studio 和 Antigravity 等开发工具。",
+      "eventEn": "Google began rolling out Neon in AI Studio and Antigravity.",
+      "matchedModels": [
+        "gemini-4-neon",
+        "gemini-4-neon-preview"
+      ],
+      "matchedClients": [],
+      "colorHex": "#79AAFF",
+      "source": "https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon/"
+    },
+    {
+      "date": "2026.11.23",
+      "kind": "agent",
+      "vendor": "Z.AI",
+      "eraZh": "ZCode 4.0",
+      "eraEn": "ZCode 4.0",
+      "eventZh": "ZCode 预置 GLM-5.4，编程助手可以理解图像输入。",
+      "eventEn": "ZCode added GLM-5.4 as a built-in option for coding tasks with visual input.",
+      "matchedModels": [],
+      "matchedClients": [
+        "zcode"
+      ],
+      "colorHex": "#C399FF",
+      "source": "https://zcode.z.ai/en/changelog"
+    },
+    {
+      "date": "2026.12.10",
+      "kind": "agent",
+      "vendor": "MOONSHOT AI",
+      "eraZh": "Kimi Code 批量调度子代理",
+      "eraEn": "Kimi Code batch scheduling",
+      "eventZh": "实验性 Tower 模式可以通过脚本批量安排子代理任务。",
+      "eventEn": "Experimental Tower mode lets scripts schedule multiple subagents together.",
+      "matchedModels": [],
+      "matchedClients": [],
+      "colorHex": "#80D8FF",
+      "source": "https://www.kimi.com/code/docs/en/kimi-code/whats-new.html"
+    },
+    {
+      "date": "2026.12.11",
+      "kind": "model",
+      "vendor": "OPENAI",
+      "eraZh": "GPT-6.3 Astra",
+      "eraEn": "GPT-6.3 Astra",
+      "eventZh": "OpenAI 宣布 API 支持 GPT-6.3 Astra，面向编程、分析和研究。",
+      "eventEn": "OpenAI announced API access to GPT-6.3 Astra for coding, analysis and research.",
+      "matchedModels": [
+        "gpt-6.3-astra"
+      ],
+      "matchedClients": [],
+      "colorHex": "#56CDB4",
+      "source": "https://help.openai.com/en/articles/9624314-model-release-notes"
     }
   ]
 }

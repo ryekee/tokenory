@@ -4,10 +4,16 @@ Native macOS utility for checking AI usage and USD cost estimates. Preserve the 
 
 Use a single Kubai motion on activation of an icon control. Keep its frame, label, and surrounding controls stationary. Respect Reduce Motion. Repeated presses supersede the previous motion, and a state change takes precedence over animated artwork.
 
+## Annual Recap
+
+Keep dates in order on the main track. Branch off for each vendor’s first release and return after its last. Single events stay on the main track. Recompute lanes after filtering. Expand a row to highlight its vendor. A mint ring marks a corresponding ledger entry. Keep personal milestones independent of news filters.
+
+Use the primary app icon beside Tokenory in the share image. Match each of the eight usage personas to a physicist. Use graphite, the finale’s orange diagonal lighting, and an off-white portrait frame. Keep the badge clear of the face and the name. Pair a first-person headline with a supporting fact from the ledger, then show total tokens, active days and longest streak. The copy belongs to the user, never the historical figure. Keep device names, agent names and spending off the poster. Render the portrait artwork at 1080 × 1920 and the landscape artwork at 1600 × 900. Scale the finished composition for previews. Label demo exports.
+
 ## Update feedback
 
-- Show one illustrated notice after an upgrade. Keep fresh installs, dismissals, skips and canceled authorization quiet. Read the signed bilingual content locally. Show nonempty New, Improved and Fixed sections in that order. Keep the header and close control visible while scrolling the feature illustration and items.
-- Hovering anywhere on an item plays its Kubai motion once without moving text. Pause dismissal over the card and while inactive. For automatic introductions allow at least 12 seconds, otherwise six plus three per item. Keep VoiceOver and manual reviews open. Use Settings → General → What’s New for review.
+- Show one illustrated notice after an upgrade. Center automatic success and recovery panels on the pointer display without opening the dashboard, adding a Dock icon or activating the app. Keep manual review anchored to Settings. Keep fresh installs, dismissals, skips and canceled authorization quiet. Read the signed bilingual content locally. Show nonempty New, Improved and Fixed sections in that order. Keep the header and close control visible while scrolling the feature illustration and items.
+- Hovering anywhere on an item plays its Kubai motion once without moving text. Pause dismissal over the card. The countdown continues while another app has focus. For automatic introductions allow at least 12 seconds, otherwise six plus three per item. Keep VoiceOver and manual reviews open. Use Settings → General → What’s New for review.
 - Incomplete installations show the current and requested versions, Retry and a manual download link until dismissed. Never assume the cause. Follow [the release checklist](RELEASE.md).
 
 ## Paired HUD

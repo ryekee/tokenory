@@ -1,5 +1,5 @@
 // [INPUT]: A local worker, the signed private CloudKit store and the selected reporting period.
-// [OUTPUT]: Range-scoped insight inputs, named device scopes, per-device filter catalogs and reports, background-built reports and localized iCloud recovery guidance.
+// [OUTPUT]: Named annual sources with ordinary snapshot fallback, revision-matched annual uploads, range-scoped insight inputs, named device scopes, per-device filter catalogs and reports, background-built reports and localized iCloud recovery guidance.
 // [POS]: Keeps remote summaries outside the local ledger, HUD, records and speed queries.
 import CloudKit
 import Foundation
@@ -49,6 +49,13 @@ private struct DeviceAnnualProjection: Sendable {
 final class DeviceSyncStore {
     private let service: DeviceCloudSync
     private let loadSnapshot: @Sendable () async throws -> DeviceUsageSnapshot
+    typealias RecapLoader = @Sendable () async throws -> [AnnualRecapDevicePayload]
+    private let loadRecaps: RecapLoader?
+    @ObservationIgnored private var publishedRecaps: (revision: Int64, year: Int)?
+    @ObservationIgnored private var recapTask: Task<Void, Never>?
+    @ObservationIgnored private var nextRecapAttempt = ContinuousClock.now
+    @ObservationIgnored var remoteRecapsChanged: (() -> Void)?
+    @ObservationIgnored private var recapPublication: DeviceCloudPublication?
     let availableForLedger: Bool
     private(set) var enabled: Bool
     private(set) var busy = false
@@ -68,6 +75,8 @@ final class DeviceSyncStore {
     private(set) var sources: [DeviceSourceSummary] = []
     private var projection: DeviceProjection?
     @ObservationIgnored private var snapshots: [String: DeviceUsageSnapshot] = [:]
+    @ObservationIgnored private var remoteRecaps: [String: [String: AnnualRecapCloudRef]] = [:]
+    @ObservationIgnored private var recapRevisions: [String: Int64] = [:]
     @ObservationIgnored private var remoteDates: [String: Date] = [:]
     @ObservationIgnored private var localDirty = true
     @ObservationIgnored private var requiredLocalRevision: Int64?
@@ -83,6 +92,7 @@ final class DeviceSyncStore {
     @ObservationIgnored private var pending = false
     @ObservationIgnored var localProjectionChanged: (() -> Void)?
 
+    var localDeviceID: String { service.deviceID }
     var localName: String { service.deviceName }
     var deviceScopes: [OverviewDeviceScope] {
         [.all, .local] + sources.map { .remote($0.id) }
@@ -144,13 +154,23 @@ final class DeviceSyncStore {
 
     convenience init(engine: EngineClient, usesDefaultLedger: Bool) {
         self.init(service: DeviceCloudSync(),
-                  availableForLedger: usesDefaultLedger && ProcessInfo.processInfo.environment["TOKENORY_TESTING"] != "1") {
+                  availableForLedger: usesDefaultLedger && ProcessInfo.processInfo.environment["TOKENORY_TESTING"] != "1",
+                  loadRecaps: {
+            var payloads: [AnnualRecapDevicePayload] = []
+            for year in try await engine.availableRecapYears() {
+                try Task.checkCancellation()
+                payloads.append(try await engine.annualRecap(year: year))
+            }
+            return payloads
+        }) {
             try await engine.deviceUsageSnapshot()
         }
     }
 
     init(service: DeviceCloudSync, availableForLedger: Bool = true,
+         loadRecaps: RecapLoader? = nil,
          loadSnapshot: @escaping @Sendable () async throws -> DeviceUsageSnapshot) {
+        self.loadRecaps = loadRecaps
         self.loadSnapshot = loadSnapshot
         self.service = service
         self.availableForLedger = availableForLedger
@@ -274,6 +294,7 @@ final class DeviceSyncStore {
 
     func invalidateLocalSnapshot() {
         generation += 1
+        resetRecaps()
         snapshots.removeValue(forKey: service.deviceID)
         localDirty = true
         requiredLocalRevision = nil
@@ -305,9 +326,14 @@ final class DeviceSyncStore {
                 let id = service.deviceID
                 let others = try await service.snapshots(excludingLocal: true)
                 guard generation == ticket else { return }
-                if service.wasRevoked { markRevoked() }
+                let lostGrant = enabled && !service.isEnabled
                 enabled = service.isEnabled
+                if service.wasRevoked { markRevoked() }
+                if lostGrant { resetRecaps() }
                 let dates = Dictionary(uniqueKeysWithValues: others.map { ($0.deviceID, $0.updatedAt) })
+                let refs = Dictionary(uniqueKeysWithValues: others.map { ($0.deviceID, $0.annualRecaps) })
+                let revisions = Dictionary(uniqueKeysWithValues: others.map { ($0.deviceID, $0.revision) })
+                let recapChanged = refs != remoteRecaps || revisions != recapRevisions
                 if dates != remoteDates {
                     let (decoded, rows, incompatible) = try await Task.detached(priority: .utility) {
                         var values: [String: DeviceUsageSnapshot] = [:]
@@ -336,6 +362,11 @@ final class DeviceSyncStore {
                     remoteDates = dates
                     incompatibleDevices = incompatible
                     snapshotsChanged()
+                }
+                if recapChanged {
+                    remoteRecaps = refs
+                    recapRevisions = revisions
+                    remoteRecapsChanged?()
                 }
                 lastContact = Date()
                 if localError == nil { transferError = nil }
@@ -387,8 +418,49 @@ final class DeviceSyncStore {
             }.value
             guard ticket == generation else { return }
             try await service.publish(data, revision: snapshot.revision, publication: publication)
-            if ticket == generation { uploadPending = false }
+            guard ticket == generation else { return }
+            uploadPending = false
+            recapPublication = publication
         }
+        scheduleRecaps(ticket: ticket)
+    }
+
+    // A busy ledger can change several times per minute. Let the overview publish first,
+    // then coalesce annual reads without delaying downloads, retries or pause.
+    private func scheduleRecaps(ticket: Int) {
+        guard enabled, let loadRecaps, let publication = recapPublication, let revision = snapshots[service.deviceID]?.revision,
+              recapTask == nil, ContinuousClock.now >= nextRecapAttempt else { return }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: DeviceUsageSnapshot.reportingTimezone)!
+        let year = calendar.component(.year, from: Date())
+        guard publishedRecaps?.revision != revision || publishedRecaps?.year != year else { return }
+        nextRecapAttempt = .now.advanced(by: .seconds(60))
+        recapTask = Task(priority: .utility) { [weak self, service] in
+            defer { if self?.generation == ticket { self?.recapTask = nil } }
+            do {
+                let payloads = try await loadRecaps()
+                guard self?.generation == ticket, !Task.isCancelled else { return }
+                try await service.replaceAnnualRecaps(payloads, revision: revision, publication: publication, currentYear: year)
+                guard self?.generation == ticket, !Task.isCancelled else { return }
+                self?.publishedRecaps = (revision, year)
+            } catch {
+                guard let self, self.generation == ticket, !Task.isCancelled else { return }
+                if error as? DeviceCloudError == .staleRevision {
+                    self.localDirty = true
+                } else {
+                    self.noteFailure(error)
+                }
+            }
+        }
+    }
+
+    private func resetRecaps() {
+        recapTask?.cancel()
+        recapTask = nil
+        publishedRecaps = nil
+        recapPublication = nil
+        nextRecapAttempt = .now
+        remoteRecapsChanged?()
     }
 
     private func markRevoked() {
@@ -437,33 +509,70 @@ final class DeviceSyncStore {
         await manage { try await self.service.confirmPreviousDeletion(all: all) }
     }
 
-    func fetchRemoteAnnualRecaps(year: Int) async -> [AnnualRecapDevicePayload] {
-        guard availableForLedger, enabled || service.hasParticipated else { return [] }
-        do {
-            let snapshots = try await service.fetchAnnualRecaps(year: year, excludingLocal: true)
-            return await Task.detached(priority: .utility) {
-                let decoder = JSONDecoder()
-                return snapshots.compactMap { try? decoder.decode(AnnualRecapDevicePayload.self, from: $0.data) }
-            }.value
-        } catch {
-            return []
-        }
+    // Use the same verified, revision-matched snapshots as the overview, including
+    // on a cold start before its first refresh. Never merge from an old device list.
+    private func recapSnapshots() async throws -> [DeviceCloudSnapshot] {
+        let items = try await service.snapshots(excludingLocal: true)
+        try Task.checkCancellation()
+        guard service.isEnabled else { throw DeviceCloudError.stopped }
+        return items
     }
 
-    func publishLocalAnnualRecap(_ payload: AnnualRecapDevicePayload) async {
-        guard availableForLedger, enabled else { return }
-        let currentYear = Calendar(identifier: .gregorian).component(.year, from: Date())
-        let finalized = payload.year < currentYear
-        do {
-            let data = try await Task.detached(priority: .utility) {
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = [.sortedKeys]
-                return try encoder.encode(payload)
-            }.value
-            try await service.publishAnnualRecap(year: payload.year, data: data, finalized: finalized)
-        } catch {
-            // Background publication is best-effort and must not disrupt the recap presentation.
-        }
+    private nonisolated static func decodedSnapshot(_ item: DeviceCloudSnapshot,
+                                                    cached: [String: DeviceUsageSnapshot]) -> DeviceUsageSnapshot? {
+        let snapshot = cached[item.deviceID].flatMap { $0.revision == item.revision ? $0 : nil }
+            ?? (try? JSONDecoder().decode(DeviceUsageSnapshot.self, from: item.data))
+        guard let snapshot, snapshot.revision == item.revision,
+              snapshot.timezone == DeviceUsageSnapshot.reportingTimezone else { return nil }
+        return snapshot
+    }
+
+    func remoteRecapYears() async -> Set<Int> {
+        guard availableForLedger, enabled, !managing else { return [] }
+        let ticket = generation
+        guard let items = try? await recapSnapshots() else { return [] }
+        let years = await Task.detached(priority: .userInitiated) { [cached = snapshots] in
+            var years = Set<Int>()
+            for item in items {
+                years.formUnion(item.annualRecaps.keys.compactMap(Int.init))
+                if let snapshot = Self.decodedSnapshot(item, cached: cached) {
+                    years.formUnion(AnnualRecapDevicePayload.availableYears(in: snapshot))
+                }
+            }
+            return years
+        }.value
+        return ticket == generation && service.isEnabled && !Task.isCancelled ? years : []
+    }
+
+    func fetchRemoteAnnualRecaps(year: Int) async -> [AnnualRecapSource] {
+        guard availableForLedger, enabled, !managing else { return [] }
+        let ticket = generation
+        let archives = (try? await service.fetchAnnualRecaps(year: year, excludingLocal: true)) ?? []
+        // Recheck membership after downloading archives. A replacement, newer
+        // snapshot or withdrawal during the download invalidates the old ref.
+        guard !Task.isCancelled, ticket == generation, let items = try? await recapSnapshots() else { return [] }
+        let results = await Task.detached(priority: .userInitiated) { [cached = snapshots] in
+            let byDevice = Dictionary(uniqueKeysWithValues: archives.map { ($0.deviceID, $0) })
+            return items.compactMap { item -> AnnualRecapSource? in
+                let payload: AnnualRecapDevicePayload
+                if let archive = byDevice[item.deviceID], archive.ref == item.annualRecaps[String(year)],
+                   let full = try? JSONDecoder().decode(AnnualRecapDevicePayload.self, from: archive.data),
+                   full.schemaVersion == AnnualRecapDevicePayload.currentSchemaVersion, full.year == year,
+                   full.timezone == DeviceUsageSnapshot.reportingTimezone,
+                   archive.ref.revision != nil || full.revision == item.revision {
+                    payload = full
+                } else {
+                    guard let snapshot = Self.decodedSnapshot(item, cached: cached),
+                          let basic = AnnualRecapDevicePayload.fallbackFromSnapshot(snapshot, year: year) else { return nil }
+                    payload = basic
+                }
+                return AnnualRecapSource(id: item.deviceID, name: item.deviceName, payload: payload)
+            }.sorted { $0.name == $1.name ? $0.id < $1.id : $0.name < $1.name }
+        }.value
+        guard ticket == generation, service.isEnabled, !Task.isCancelled else { return [] }
+        remoteRecaps = Dictionary(uniqueKeysWithValues: items.map { ($0.deviceID, $0.annualRecaps) })
+        recapRevisions = Dictionary(uniqueKeysWithValues: items.map { ($0.deviceID, $0.revision) })
+        return results
     }
 
     private func updatePendingDeletes() {
@@ -475,6 +584,7 @@ final class DeviceSyncStore {
         guard availableForLedger, !managing else { return }
         managing = true
         generation += 1
+        resetRecaps()
         do { try await action(); managementError = nil; transferError = nil }
         catch {
             let reason = failureMessage(error)
@@ -483,12 +593,16 @@ final class DeviceSyncStore {
         enabled = service.isEnabled
         updatePendingDeletes()
         managing = false
+        remoteRecapsChanged?()
         if managementError == nil { refresh(localChanged: true) }
     }
 
     private func resetSnapshots(keepingLocal: Bool = false) {
         snapshots = keepingLocal ? snapshots.filter { $0.key == service.deviceID } : [:]
         remoteDates = [:]
+        remoteRecaps = [:]
+        recapRevisions = [:]
+        resetRecaps()
         sources = []
         incompatibleDevices = false
         uploadPending = false

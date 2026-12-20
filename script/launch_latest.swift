@@ -1,5 +1,5 @@
 // [INPUT]: The local .build directory and a verified Xcode product or signed Production staging bundle.
-// [OUTPUT]: Retire old instances, trash disposable QA apps, and show the new dashboard.
+// [OUTPUT]: Retire old instances, trash disposable QA apps, and show the dashboard or an independent update preview.
 import AppKit
 import CoreGraphics
 
@@ -64,10 +64,15 @@ func waitFor(_ seconds: TimeInterval, until ready: () -> Bool) -> Bool {
     return true
 }
 
-func hasVisibleWindow(_ pid: pid_t) -> Bool {
+func hasVisibleWindow(_ pid: pid_t, preview: Bool) -> Bool {
     let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
     return (windows as? [[String: Any]])?.contains {
-        $0[kCGWindowOwnerPID as String] as? pid_t == pid && $0[kCGWindowLayer as String] as? Int == 0
+        guard $0[kCGWindowOwnerPID as String] as? pid_t == pid else { return false }
+        if !preview { return $0[kCGWindowLayer as String] as? Int == 0 }
+        guard let bounds = $0[kCGWindowBounds as String] as? [String: Any],
+              let width = bounds["Width"] as? Double, let height = bounds["Height"] as? Double else { return false }
+        return $0[kCGWindowLayer as String] as? Int == NSWindow.Level.floating.rawValue
+            && width >= 350 && height >= 250
     } == true
 }
 
@@ -133,7 +138,9 @@ func run() throws {
 
     let open = Process()
     open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    open.arguments = ["-a", target.path, "--args", "--show-dashboard"]
+    let preview = args.last == "--preview-update"
+    open.arguments = preview ? ["-g", "-a", target.path, "--args", "--preview-update"]
+                             : ["-a", target.path, "--args", "--show-dashboard"]
     try open.run()
     open.waitUntilExit()
     guard open.terminationStatus == 0 else { throw LaunchError("Failed to open \(target.path)") }
@@ -142,11 +149,13 @@ func run() throws {
         let running = instances(disposable: disposable)
         guard running.count == 1, let app = running.first,
               app.bundleURL?.resolvingSymlinksInPath().path == target.path,
-              app.isFinishedLaunching, hasVisibleWindow(app.processIdentifier) else { return false }
+              app.isFinishedLaunching, hasVisibleWindow(app.processIdentifier, preview: preview) else { return false }
         launched = app
         return true
     }), let launched else { throw LaunchError("Could not verify a single running build with a visible window: \(target.path)") }
-    if !launched.isActive { launched.activate(options: [.activateAllWindows]) }
+    if preview {
+        print("Notice: policy=\(launched.activationPolicy.rawValue) active=\(launched.isActive)")
+    } else if !launched.isActive { launched.activate(options: [.activateAllWindows]) }
     print("Opened \(target.path) (PID \(launched.processIdentifier))")
     try cleanCopies()
 }

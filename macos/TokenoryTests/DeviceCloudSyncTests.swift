@@ -1,4 +1,4 @@
-// [INPUT]: Isolated device preferences, additive snapshot fields and a CloudKit-shaped atomic storage fake.
+// [INPUT]: Isolated device preferences, additive snapshot fields and a CloudKit-shaped batch storage fake.
 // [OUTPUT]: Device sync lifecycle, per-device reports and catalogs, dashboard layout and query demand during transitions.
 import AppKit
 import Foundation
@@ -43,21 +43,21 @@ private actor FakeDeviceCloud: DeviceCloudTransport {
         return .init(manifest: manifests[account] ?? .init(), version: tag.map { Data($0.utf8) }, changeTag: tag)
     }
     func commit(account: String, previous: DeviceCloudHead, next: DeviceCloudManifest,
-                write: DeviceCloudWrite?, removing: UUID?) async throws {
+                saving: [DeviceCloudWrite], removing: [UUID]) async throws {
         if conflictsRemaining > 0 {
             conflictsRemaining -= 1
             throw DeviceCloudError.conflict
         }
-        if write != nil, rejectWrites { throw DeviceCloudError.invalidData }
-        if write != nil, suspendNextWrite {
+        if !saving.isEmpty, rejectWrites { throw DeviceCloudError.invalidData }
+        if !saving.isEmpty, suspendNextWrite {
             suspendNextWrite = false
             await withCheckedContinuation { suspendedWrite = $0 }
         }
         let current = try head(account: account, createZone: false)
         guard previous.changeTag == current.changeTag else { throw DeviceCloudError.conflict }
         if previous.version != nil && current.manifest.epoch != next.epoch { assets[account] = [:] }
-        if let write { writes += 1; assets[account, default: [:]][write.id] = write.bytes }
-        if let removing { assets[account]?.removeValue(forKey: removing) }
+        for write in saving { writes += 1; assets[account, default: [:]][write.id] = write.bytes }
+        for id in removing { assets[account]?.removeValue(forKey: id) }
         manifests[account] = next
         revisions[account, default: 0] += 1
         commits += 1
@@ -708,6 +708,47 @@ final class DeviceCloudSyncTests: XCTestCase {
         }
     }
 
+    func testRecapIncludesOlderMacWithoutAnnualFileAndReplacesItOnce() async throws {
+        let cloud = FakeDeviceCloud(), (local, peer) = devices(cloud)
+        try await local.enable()
+        try await peer.enable()
+        let own = snapshot(tokens: 7)
+        let store = DeviceSyncStore(service: local) { own }
+        let regular = snapshot(tokens: 40)
+        try await peer.publish(JSONEncoder().encode(regular), revision: 40)
+        let years = await store.remoteRecapYears()
+        XCTAssertEqual(years, [2026])
+        let missingYear = await store.fetchRemoteAnnualRecaps(year: 2025)
+        XCTAssertTrue(missingYear.isEmpty)
+        let basic = await store.fetchRemoteAnnualRecaps(year: 2026)
+        XCTAssertEqual(basic.map(\.id), [peer.deviceID])
+        XCTAssertEqual(basic.first?.payload.isFallback, true)
+        XCTAssertEqual(basic.first?.payload.totalTokens, 40)
+        let ownYear = try XCTUnwrap(AnnualRecapDevicePayload.fallbackFromSnapshot(own, year: 2026))
+        let merged = AnnualRecapReport.merge(payloads: [ownYear] + basic.map(\.payload), year: 2026, chronicle: nil)
+        XCTAssertEqual(merged.totalTokens, 47)
+        XCTAssertEqual(merged.deviceCount, 2)
+        XCTAssertEqual(merged.activeDays, 1)
+
+        var full = try XCTUnwrap(basic.first?.payload)
+        full.isFallback = nil
+        try await peer.publishAnnualRecap(year: 2026, data: JSONEncoder().encode(full), finalized: false)
+        let preferred = await store.fetchRemoteAnnualRecaps(year: 2026)
+        XCTAssertEqual(preferred.map(\.payload), [full])
+        try await peer.publish(JSONEncoder().encode(snapshot(tokens: 60)), revision: 60)
+        let updated = await store.fetchRemoteAnnualRecaps(year: 2026)
+        XCTAssertEqual(updated.map(\.payload.totalTokens), [60])
+        XCTAssertEqual(updated.first?.payload.isFallback, true)
+        var invalidated = false
+        store.remoteRecapsChanged = { invalidated = true }
+        try await peer.deleteDevice()
+        store.refresh()
+        try await waitForStore { !store.busy }
+        XCTAssertTrue(invalidated)
+        let removed = await store.fetchRemoteAnnualRecaps(year: 2026)
+        XCTAssertTrue(removed.isEmpty)
+    }
+
     func testReadOnlyRefreshReportsRemoteRevocation() async throws {
         let cloud = FakeDeviceCloud(), (local, peer) = devices(cloud)
         try await local.enable()
@@ -715,10 +756,13 @@ final class DeviceCloudSyncTests: XCTestCase {
         let store = DeviceSyncStore(service: local) { localSnapshot }
         store.refresh()
         try await waitForStore { !store.busy }
+        var invalidated = false
+        store.remoteRecapsChanged = { invalidated = true }
         try await peer.deleteAll()
         store.refresh()
         try await waitForStore { !store.busy }
         XCTAssertFalse(store.enabled)
+        XCTAssertTrue(invalidated)
         XCTAssertEqual(store.message, DeviceCloudError.revoked.localizedDescription)
         let reopenedStore = DeviceSyncStore(service: local) { localSnapshot }
         XCTAssertEqual(reopenedStore.message, DeviceCloudError.revoked.localizedDescription)

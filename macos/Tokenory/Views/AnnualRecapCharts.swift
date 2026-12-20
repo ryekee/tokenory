@@ -1,9 +1,10 @@
 // [INPUT]: Merged AnnualRecapReport slices, scene accent colors, and current localization.
-// [OUTPUT]: Pure CoreGraphics custom NSView micro-charts (highlight bars, 24h dot matrix, weekday keys, unified cache ring, 52-week heatmap, crown ribbon, effort bars, rank list, and P6 dual-track chronicle timeline).
+// [OUTPUT]: Native micro-charts (highlight bars, 24h dot matrix, weekday keys, unified cache ring, 52-week heatmap, crown ribbon, effort bars, rank list, and personal milestones alongside a filterable vendor branch graph).
 // [POS]: Native data visualization layer for the Tokenory Annual Recap window.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import CoreGraphics
+import SwiftUI
 
 // MARK: - 1. Single-Accent Highlight Bar Chart
 
@@ -899,13 +900,307 @@ final class RecapRankListView: TopView {
     }
 }
 
-// MARK: - 9. P6 Cardless Dual-Track Chronicle Timeline
+// MARK: - 9. Model releases and Agent tools
 
+@MainActor
+func recapChronicleView(_ report: AnnualRecapReport, chinese: Bool) -> NSView {
+    let view = NSHostingView(rootView: ChroniclePanel(report: report, chinese: chinese))
+    view.sizingOptions = []
+    return view
+}
+
+
+// Branches represent a vendor's publishing span, not product dependencies.
+// Lay out only the filtered events, reusing a lane once its last event has passed.
+struct ChronicleGraph {
+    typealias Match = AnnualRecapReport.ChronicleMatch
+    struct Branch {
+        let vendor: String
+        let lane: Int
+        let start: Int
+        let end: Int
+    }
+
+    let events: [Match]
+    let branches: [Branch]
+    let laneCount: Int
+
+    init(_ events: [Match]) {
+        self.events = events
+        let groups = Dictionary(grouping: events.indices, by: { events[$0].node.vendor })
+        var ends: [Int] = []
+        var paths: [Branch] = []
+        for (i, event) in events.enumerated() {
+            let vendor = event.node.vendor
+            guard let indices = groups[vendor], indices.first == i, let last = indices.last, last > i else { continue }
+            let lane = ends.firstIndex { $0 < i } ?? ends.count
+            if lane == ends.count { ends.append(last) } else { ends[lane] = last }
+            paths.append(Branch(vendor: vendor, lane: lane + 1, start: i, end: last))
+        }
+        branches = paths
+        laneCount = ends.count
+    }
+
+    static func color(_ vendor: String) -> Color {
+        switch vendor {
+        case "ANTHROPIC": Color(red: 1, green: 0.53, blue: 0.34)
+        case "MOONSHOT AI": Color(red: 0.35, green: 0.78, blue: 1)
+        case "OPENAI": .mint
+        case "Z.AI": Color(red: 0.75, green: 0.57, blue: 1)
+        case "MINIMAX": .pink
+        case "ALIBABA": .orange
+        case "GOOGLE": Color(red: 0.47, green: 0.59, blue: 1)
+        case "CURSOR": Color(red: 0.94, green: 0.88, blue: 0.67)
+        case "DEEPSEEK": .cyan
+        default: .white
+        }
+    }
+}
+
+private struct ChronicleTracks: View {
+    let graph: ChronicleGraph
+    let index: Int
+    let selectedVendor: String?
+    let centerY: CGFloat
+
+    var body: some View {
+        Canvas { context, size in
+            let event = graph.events[index]
+            let vendor = event.node.vendor
+            let step = (size.width - 18) / CGFloat(max(1, graph.laneCount))
+            let trunk: CGFloat = 9
+            let y = centerY
+            let h = size.height
+            var spine = Path()
+            spine.move(to: CGPoint(x: trunk, y: index == 0 ? 4 : 0))
+            spine.addLine(to: CGPoint(x: trunk, y: index == graph.events.count - 1 ? h - 4 : h))
+            context.stroke(spine, with: .color(.white.opacity(0.28)), lineWidth: 1.5)
+            var nodeX = trunk
+            for branch in graph.branches where branch.start <= index && index <= branch.end {
+                let x = trunk + CGFloat(branch.lane) * step
+                let focused = selectedVendor == nil || branch.vendor == selectedVendor
+                if branch.vendor == vendor { nodeX = x }
+                var path = Path()
+                if branch.start == index {
+                    path.move(to: CGPoint(x: trunk, y: 4))
+                    path.addCurve(to: CGPoint(x: x, y: y),
+                                  control1: CGPoint(x: trunk, y: y - 7),
+                                  control2: CGPoint(x: x, y: 5))
+                } else {
+                    path.move(to: CGPoint(x: x, y: 0))
+                }
+                if branch.end == index {
+                    path.addLine(to: CGPoint(x: x, y: h - 24))
+                    path.addCurve(to: CGPoint(x: trunk, y: h - 4),
+                                  control1: CGPoint(x: x, y: h - 8),
+                                  control2: CGPoint(x: trunk, y: h - 18))
+                } else {
+                    path.addLine(to: CGPoint(x: x, y: h))
+                }
+                context.stroke(path, with: .color(ChronicleGraph.color(branch.vendor).opacity(focused ? 0.9 : 0.2)),
+                               lineWidth: branch.vendor == selectedVendor ? 2.8 : 2)
+            }
+            let tint = ChronicleGraph.color(vendor)
+            if nodeX + 13 < size.width {
+                var guide = Path()
+                guide.move(to: CGPoint(x: nodeX + 10, y: y))
+                guide.addLine(to: CGPoint(x: size.width, y: y))
+                context.stroke(guide, with: .color(tint.opacity(selectedVendor == vendor ? 0.75 : 0.32)),
+                               style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
+            }
+            func dot(_ radius: CGFloat) -> Path {
+                Path(ellipseIn: CGRect(x: nodeX - radius, y: y - radius, width: radius * 2, height: radius * 2))
+            }
+            context.fill(dot(6), with: .color(.black))
+            context.fill(dot(4.5), with: .color(tint))
+            if event.isMatched {
+                context.stroke(dot(7.5), with: .color(.mint), lineWidth: 1.5)
+            }
+        }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct ChronicleLogRow: View {
+    let graph: ChronicleGraph
+    let index: Int
+    let chinese: Bool
+    @Binding var selection: String?
+    let open: (URL) -> Void
+
+    var body: some View {
+        let match = graph.events[index]
+        let node = match.node
+        let title = chinese ? node.eraZh : node.eraEn
+        let active = selection == match.id
+        let selectedVendor = graph.events.first(where: { $0.id == selection })?.node.vendor
+        let tint = ChronicleGraph.color(node.vendor)
+        #if os(macOS)
+        let width = CGFloat(graph.laneCount) * 14 + 18
+        #else
+        let width = CGFloat(graph.laneCount) * 8 + 18
+        #endif
+        HStack(alignment: .top, spacing: 4) {
+            Button {
+                selection = active ? nil : match.id
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Text(verbatim: String(node.date.suffix(5))).monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Text(verbatim: node.vendor).foregroundStyle(tint).fontWeight(.semibold)
+                        #if os(macOS)
+                        Text(node.category.title(chinese: chinese)).foregroundStyle(.secondary)
+                        #endif
+                        Image(systemName: active ? "chevron.up" : "chevron.down")
+                            .imageScale(.small).foregroundStyle(.secondary)
+                    }
+                    .font(.caption)
+                    Text(verbatim: title).font(.headline)
+                    if active {
+                        Text(verbatim: chinese ? node.eventZh : node.eventEn)
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if let first = match.firstDate, let name = match.matchedModel ?? match.matchedClient.map({ clientName($0) }) {
+                        Text(verbatim: chinese ? "\(first.suffix(5)) 首次使用 \(name)" : "First use of \(name) on \(first.suffix(5))")
+                            .font(.caption).foregroundStyle(.mint)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 12)
+                .frame(minHeight: 60)
+                .padding(.leading, width + 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(active ? (chinese ? "已展开" : "Expanded") : (chinese ? "已收起" : "Collapsed"))
+            .accessibilityIdentifier("recap-event-" + node.id)
+            .accessibilityHint(active ? (chinese ? "收起详情" : "Collapse details") : (chinese ? "展开详情并突出同一厂商的发布记录" : "Show details and highlight this vendor"))
+            if let url = node.officialURL {
+                Button { open(url) } label: {
+                    Image(systemName: "arrow.up.right")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .accessibilityLabel((chinese ? "查看来源 " : "View source for ") + title)
+                .accessibilityIdentifier("recap-source-" + node.id)
+                .help(url.host ?? "")
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .background(alignment: .leading) {
+            ChronicleTracks(graph: graph, index: index, selectedVendor: selectedVendor, centerY: 29)
+                .frame(width: width)
+        }
+        .background(active ? tint.opacity(0.09) : Color.clear)
+    }
+}
+
+private struct ChroniclePanel: View {
+    typealias Category = AnnualRecapChronicle.Category
+    let report: AnnualRecapReport
+    let chinese: Bool
+    @State private var category: Category?
+    @State private var selectedEvent: String?
+
+    var body: some View {
+        let rows = report.chronicleMatches.filter { category == nil || $0.node.category == category }
+        let graph = ChronicleGraph(rows)
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                HStack(spacing: 14) {
+                    Text(verbatim: chinese ? "历史的进程" : "AI history")
+                        .font(.system(size: 21, weight: .bold))
+                    Text(verbatim: chinese ? "\(rows.count) 件大事" : "\(rows.count) events")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    Spacer()
+                    Picker(chinese ? "事件类型" : "Event type", selection: $category) {
+                        Text(chinese ? "全部" : "All").tag(nil as Category?)
+                        ForEach(Category.allCases, id: \.self) { kind in
+                            Text(kind.title(chinese: chinese)).tag(Optional(kind))
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 226)
+                    .accessibilityIdentifier("recap-chronicle-filter")
+                }
+                .padding(.horizontal, 20)
+                .frame(height: 64)
+                Divider()
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(rows.indices, id: \.self) { index in
+                            ChronicleLogRow(graph: graph, index: index, chinese: chinese, selection: $selectedEvent) {
+                                NSWorkspace.shared.open($0)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+                .id(category)
+                .onChange(of: category) { _, _ in selectedEvent = nil }
+            }
+            if !report.personalMilestones.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(chinese ? "个人的奋斗" : "My year")
+                        .font(.system(size: 21, weight: .bold))
+                        .padding(.horizontal, 20)
+                        .frame(height: 64)
+                    Divider()
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(report.personalMilestones) { item in
+                                milestone(item)
+                                Divider()
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                    }
+                }
+                .frame(minWidth: 300, idealWidth: 350, maxWidth: 390)
+                .background(Color.mint.opacity(0.045))
+            }
+        }
+        .background(Color(nsColor: RecapTheme.cellBg))
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func milestone(_ item: AnnualRecapReport.PersonalMilestone) -> some View {
+        let title: String = switch item.kind {
+        case "firstTick": chinese ? "今年第一笔用量" : "First activity of the year"
+        case "client": chinese ? "首次使用 \(clientName(item.label))" : "First use of \(clientName(item.label))"
+        case "model": chinese ? "首次使用 \(item.label)" : "First use of \(item.label)"
+        default: chinese ? "单日用量最高" : "Busiest day"
+        }
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Circle().fill(.mint).frame(width: 7, height: 7)
+                Text(verbatim: item.date).font(.system(size: 12, design: .monospaced)).foregroundStyle(.mint)
+            }
+            Text(verbatim: title).font(.system(size: 15, weight: .semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            if item.tokens > 0 {
+                let period = item.kind == "peakDay" ? (chinese ? "当天" : "That day") : (chinese ? "全年" : "Year total")
+                Text(verbatim: "\(period) · \(RecapFormat.tokens(item.tokens, zh: chinese)) Tokens")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 13)
+    }
+
+}
+
+// Years without editorial coverage keep the personal milestone timeline.
 @MainActor
 final class RecapChronicleTimelineView: TopView {
     private let report: AnnualRecapReport
     private let accent: NSColor
-
     private let rowHeight: CGFloat = 90
     private let headerHeight: CGFloat = 28
 
@@ -919,212 +1214,12 @@ final class RecapChronicleTimelineView: TopView {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     var preferredHeight: CGFloat {
-        let count = report.hasChronicle ? report.chronicleMatches.count : max(1, report.personalMilestones.count)
-        return headerHeight + CGFloat(count) * rowHeight + 16
-    }
-
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: NSView.noIntrinsicMetric, height: preferredHeight)
+        headerHeight + CGFloat(max(1, report.personalMilestones.count)) * rowHeight + 16
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        if report.hasChronicle {
-            drawDualTrackChronicle(in: ctx)
-        } else {
-            drawPersonalMilestonesFallback(in: ctx)
-        }
-    }
-
-    private func drawDualTrackChronicle(in ctx: CGContext) {
-        let matches = report.chronicleMatches
-        guard !matches.isEmpty else { return }
-        let zh = RecapFormat.isZh
-        let midColW: CGFloat = 104
-        let leftW = max(120, (bounds.width - midColW) / 2)
-        let midX = leftW + midColW / 2
-        let rightX = leftW + midColW
-
-        // Column headers
-        let headMono = DisplayNumberFont.native(size: 10)
-        let leftTitle = (zh ? "历史的进程 · \(report.year) 行业标志节点" : "COURSE OF HISTORY · \(report.year) MILESTONES") as NSString
-        let leftAttrs: [NSAttributedString.Key: Any] = [.font: headMono, .foregroundColor: RecapTheme.silverMuted]
-        let lSz = leftTitle.size(withAttributes: leftAttrs)
-        leftTitle.draw(at: CGPoint(x: max(0, leftW - 18 - lSz.width), y: 4), withAttributes: leftAttrs)
-
-        let yrTitle = "\(report.year)" as NSString
-        let yrAttrs: [NSAttributedString.Key: Any] = [.font: headMono, .foregroundColor: RecapTheme.dim]
-        let ySz = yrTitle.size(withAttributes: yrAttrs)
-        yrTitle.draw(at: CGPoint(x: midX - ySz.width / 2, y: 4), withAttributes: yrAttrs)
-
-        let rightTitle = (zh ? "自我奋斗 · 你的本机账本响应" : "YOUR LEDGER · PERSONAL RESPONSE") as NSString
-        let rightAttrs: [NSAttributedString.Key: Any] = [.font: headMono, .foregroundColor: accent]
-        rightTitle.draw(at: CGPoint(x: rightX + 18, y: 4), withAttributes: rightAttrs)
-
-        // Vertical glowing spine
-        let spineTop = headerHeight + 8
-        let spineBottom = headerHeight + CGFloat(matches.count) * rowHeight - 16
-        let spineColors: [CGColor] = [
-            NSColor(recapHex: "#64748B").cgColor,
-            NSColor(recapHex: "#A855F7").cgColor,
-            NSColor(recapHex: "#F05A28").cgColor,
-            NSColor(recapHex: "#34D399").cgColor,
-            NSColor(recapHex: "#EAB308").cgColor,
-            NSColor(recapHex: "#EC4899").cgColor,
-            NSColor(recapHex: "#38BDF8").cgColor,
-        ]
-        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: spineColors as CFArray, locations: nil) {
-            ctx.saveGState()
-            ctx.clip(to: CGRect(x: midX - 0.75, y: spineTop, width: 1.5, height: max(4, spineBottom - spineTop)))
-            ctx.drawLinearGradient(grad, start: CGPoint(x: midX, y: spineTop), end: CGPoint(x: midX, y: spineBottom), options: [])
-            ctx.restoreGState()
-        }
-
-        let maxMatchTokens = max(matches.map(\.totalTokens).max() ?? 0, 1)
-
-        for (idx, match) in matches.enumerated() {
-            let y = headerHeight + CGFloat(idx) * rowHeight
-            let nodeColor = NSColor(recapHex: match.node.colorHex)
-
-            // Dashed row separator
-            if idx > 0 {
-                ctx.saveGState()
-                ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.06).cgColor)
-                ctx.setLineWidth(1)
-                ctx.setLineDash(phase: 0, lengths: [3, 4])
-                ctx.move(to: CGPoint(x: 0, y: y))
-                ctx.addLine(to: CGPoint(x: bounds.width, y: y))
-                ctx.strokePath()
-                ctx.restoreGState()
-            }
-
-            // --- Center Spine Dot & Date ---
-            let dotCenter = CGPoint(x: midX, y: y + 18)
-            ctx.saveGState()
-            ctx.setFillColor(RecapTheme.cellBg.cgColor)
-            ctx.fillEllipse(in: CGRect(x: dotCenter.x - 9, y: dotCenter.y - 9, width: 18, height: 18))
-            ctx.setShadow(offset: .zero, blur: 10, color: nodeColor.withAlphaComponent(0.75).cgColor)
-            ctx.setStrokeColor(nodeColor.cgColor)
-            ctx.setLineWidth(2.5)
-            ctx.strokeEllipse(in: CGRect(x: dotCenter.x - 5, y: dotCenter.y - 5, width: 10, height: 10))
-            ctx.restoreGState()
-
-            let dateStr = match.node.date as NSString
-            let dateAttrs: [NSAttributedString.Key: Any] = [.font: DisplayNumberFont.native(size: 10), .foregroundColor: RecapTheme.silver]
-            let dSz = dateStr.size(withAttributes: dateAttrs)
-            let dRect = CGRect(x: midX - dSz.width / 2 - 4, y: dotCenter.y + 9, width: dSz.width + 8, height: dSz.height + 2)
-            ctx.setFillColor(RecapTheme.cellBg.cgColor)
-            ctx.fill(dRect)
-            dateStr.draw(at: CGPoint(x: midX - dSz.width / 2, y: dotCenter.y + 10), withAttributes: dateAttrs)
-
-            // --- Left Track: Industry Milestone (right-aligned) ---
-            let lx = leftW - 20
-            let vendorStr = match.node.vendor as NSString
-            let vendorAttrs: [NSAttributedString.Key: Any] = [.font: DisplayNumberFont.native(size: 9), .foregroundColor: RecapTheme.silver]
-            let vSz = vendorStr.size(withAttributes: vendorAttrs)
-            let pillRect = CGRect(x: lx - vSz.width - 12, y: y + 10, width: vSz.width + 12, height: 16)
-            let pillPath = CGPath(roundedRect: pillRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
-            ctx.addPath(pillPath)
-            ctx.setFillColor(RecapTheme.silverMuted.withAlphaComponent(0.14).cgColor)
-            ctx.fillPath()
-            ctx.addPath(pillPath)
-            ctx.setStrokeColor(RecapTheme.silverMuted.withAlphaComponent(0.24).cgColor)
-            ctx.setLineWidth(0.75)
-            ctx.strokePath()
-            vendorStr.draw(at: CGPoint(x: pillRect.minX + 6, y: pillRect.minY + 2), withAttributes: vendorAttrs)
-
-            let rightPara = NSMutableParagraphStyle()
-            rightPara.alignment = .right
-            rightPara.lineBreakMode = .byTruncatingTail
-            let eraText = zh ? match.node.eraZh : match.node.eraEn
-            (eraText as NSString).draw(
-                in: CGRect(x: 4, y: y + 30, width: lx - 4, height: 20),
-                withAttributes: [
-                    .font: NSFont.systemFont(ofSize: 13.5, weight: .bold),
-                    .foregroundColor: NSColor(recapHex: "#E2E8F0"),
-                    .paragraphStyle: rightPara,
-                ]
-            )
-            let evPara = NSMutableParagraphStyle()
-            evPara.alignment = .right
-            evPara.lineBreakMode = .byWordWrapping
-            let evText = zh ? match.node.eventZh : match.node.eventEn
-            (evText as NSString).draw(
-                in: CGRect(x: 10, y: y + 50, width: lx - 10, height: 34),
-                withAttributes: [
-                    .font: NSFont.systemFont(ofSize: 11.5),
-                    .foregroundColor: NSColor(recapHex: "#7C8294"),
-                    .paragraphStyle: evPara,
-                ]
-            )
-
-            // --- Right Track: Personal Response ---
-            let rx = rightX + 20
-            let rw = max(100, bounds.width - rx - 8)
-            if match.isMatched, let firstDate = match.firstDate {
-                let uDateStr = RecapFormat.shortMonthDay(firstDate) as NSString
-                let uDateAttrs: [NSAttributedString.Key: Any] = [.font: DisplayNumberFont.native(size: 11.5), .foregroundColor: nodeColor]
-                let uSz = uDateStr.size(withAttributes: uDateAttrs)
-                uDateStr.draw(at: CGPoint(x: rx, y: y + 11), withAttributes: uDateAttrs)
-
-                let badgeLabel: String
-                if match.totalTokens > 0 {
-                    badgeLabel = RecapFormat.tokens(match.totalTokens)
-                } else {
-                    badgeLabel = RecapFormat.text("已接入", "ADOPTED")
-                }
-                let bStr = badgeLabel as NSString
-                let bAttrs: [NSAttributedString.Key: Any] = [
-                    .font: DisplayNumberFont.native(size: 9.5),
-                    .foregroundColor: NSColor(recapHex: "#09080C"),
-                ]
-                let bSz = bStr.size(withAttributes: bAttrs)
-                let bRect = CGRect(x: rx + uSz.width + 8, y: y + 10, width: bSz.width + 12, height: 16)
-                let bPath = CGPath(roundedRect: bRect, cornerWidth: 8, cornerHeight: 8, transform: nil)
-                ctx.addPath(bPath)
-                ctx.setFillColor(nodeColor.cgColor)
-                ctx.fillPath()
-                bStr.draw(at: CGPoint(x: bRect.minX + 6, y: bRect.minY + 2), withAttributes: bAttrs)
-
-                let targetName = match.matchedModel ?? match.matchedClient ?? match.node.vendor
-                let impactText = zh
-                    ? "首次接入 \(targetName)，年内累计吞吐 \(RecapFormat.tokens(match.totalTokens))。"
-                    : "First ran \(targetName) on \(firstDate) · \(RecapFormat.tokens(match.totalTokens)) tokens."
-                let impPara = NSMutableParagraphStyle()
-                impPara.lineBreakMode = .byWordWrapping
-                (impactText as NSString).draw(
-                    in: CGRect(x: rx, y: y + 32, width: rw, height: 34),
-                    withAttributes: [
-                        .font: NSFont.systemFont(ofSize: 12),
-                        .foregroundColor: RecapTheme.ink.withAlphaComponent(0.90),
-                        .paragraphStyle: impPara,
-                    ]
-                )
-
-                // Pulse bar
-                let pulseW: CGFloat = min(130, rw)
-                let trackRect = CGRect(x: rx, y: y + 70, width: pulseW, height: 3.5)
-                let trackPath = CGPath(roundedRect: trackRect, cornerWidth: 1.75, cornerHeight: 1.75, transform: nil)
-                ctx.addPath(trackPath)
-                ctx.setFillColor(NSColor.white.withAlphaComponent(0.06).cgColor)
-                ctx.fillPath()
-                let frac = max(0.08, min(1.0, Double(match.totalTokens) / Double(maxMatchTokens)))
-                let fillRect = CGRect(x: rx, y: y + 70, width: pulseW * CGFloat(frac), height: 3.5)
-                let fillPath = CGPath(roundedRect: fillRect, cornerWidth: 1.75, cornerHeight: 1.75, transform: nil)
-                ctx.addPath(fillPath)
-                ctx.setFillColor(nodeColor.cgColor)
-                ctx.fillPath()
-            } else {
-                let quietText = zh ? "该浪潮未在你的本机账本留下记录。" : "Skipped in your local ledger this year."
-                (quietText as NSString).draw(
-                    in: CGRect(x: rx, y: y + 28, width: rw, height: 24),
-                    withAttributes: [
-                        .font: NSFont.systemFont(ofSize: 12),
-                        .foregroundColor: RecapTheme.dim,
-                    ]
-                )
-            }
-        }
+        drawPersonalMilestonesFallback(in: ctx)
     }
 
     private func drawPersonalMilestonesFallback(in ctx: CGContext) {

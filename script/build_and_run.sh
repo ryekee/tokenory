@@ -2,7 +2,7 @@
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODE="${1:-run}"
-case "$MODE" in run|--debug|--logs|--telemetry|--verify) ;; *) echo 'usage: build_and_run.sh [--debug|--logs|--telemetry|--verify]' >&2; exit 2 ;; esac
+case "$MODE" in run|--debug|--logs|--telemetry|--verify|--preview-update) ;; *) echo 'usage: build_and_run.sh [--debug|--logs|--telemetry|--verify|--preview-update]' >&2; exit 2 ;; esac
 BUILD_DIR="$ROOT_DIR/.build"
 DEFAULT_CONFIGURATION=Release
 if [[ "$MODE" == --debug ]]; then DEFAULT_CONFIGURATION=Debug; fi

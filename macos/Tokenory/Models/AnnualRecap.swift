@@ -1,5 +1,5 @@
-// [INPUT]: Per-device yearly recap payloads from the Rust worker or CloudKit, plus optional bundled industry chronicles.
-// [OUTPUT]: Wire-compatible annual recap models, deterministic multi-Mac aggregation, crown spans, chronicle matching, dynamic persona, and graceful-degradation flags.
+// [INPUT]: Per-device yearly recap payloads from the Rust worker or CloudKit, authorized device usage snapshots, plus optional bundled industry chronicles.
+// [OUTPUT]: Wire-compatible annual recap models, Beijing-year snapshot fallback, device selection and deterministic multi-Mac aggregation, crown spans, chronicle matching, dynamic persona, and graceful-degradation flags.
 // [POS]: Multi-year annual recap domain boundary shared by IPC, CloudKit sync, and upcoming recap UI views.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -15,7 +15,7 @@ struct AnnualRecapDevicePayload: Codable, Sendable, Equatable {
 
     let schemaVersion: Int
     let year: Int
-    let revision: Int64
+    var revision: Int64
     let timezone: String
     let dateMin: String?
     let dateMax: String?
@@ -48,7 +48,8 @@ struct AnnualRecapDevicePayload: Codable, Sendable, Equatable {
     let peakDays: [AnnualRecapPeakDay]
     let topHumanNights: [AnnualRecapHumanNight]
     let topAutoRuns: [AnnualRecapAutoRun]
-    let subagents: AnnualRecapSubagents
+    var subagents: AnnualRecapSubagents
+    var isFallback: Bool? = nil
 }
 
 struct AnnualRecapMonth: Codable, Sendable, Equatable, Identifiable {
@@ -144,17 +145,420 @@ struct AnnualRecapSubagents: Codable, Sendable, Equatable {
     let total: Int64
     let codexTotal: Int64
     let codexMaxDepth: Int
-    let codexTopNames: [String: Int64]
+    var codexTopNames: [String: Int64]
     let codexPeakDay: String?
     let codexPeakCount: Int64
     let antigravityTotal: Int64
-    let antigravityTopNames: [String: Int64]
+    var antigravityTopNames: [String: Int64]
     let claudeTotal: Int64
+    // Older archives only have a peak, so a missing series must not be treated as zero.
+    var codexDailyCounts: [String: Int64]? = nil
+
+    static func combinedPeak(_ devices: [Self]) -> (day: String?, count: Int64, daily: [String: Int64]?) {
+        let active = devices.filter { $0.codexTotal > 0 }
+        guard active.allSatisfy({ $0.codexDailyCounts != nil }) else {
+            // A common peak is exact even without the daily series.
+            guard let day = active.first?.codexPeakDay,
+                  active.allSatisfy({ $0.codexPeakDay == day }) else { return (nil, 0, nil) }
+            return (day, active.reduce(0) { $0 + $1.codexPeakCount }, nil)
+        }
+        var daily: [String: Int64] = [:]
+        for device in active {
+            for (day, count) in device.codexDailyCounts ?? [:] { daily[day, default: 0] += count }
+        }
+        let peak = daily.max { a, b in a.value == b.value ? a.key > b.key : a.value < b.value }
+        return (peak?.key, peak?.value ?? 0, daily)
+    }
+}
+
+// MARK: - Fallback from Legacy DeviceUsageSnapshot
+
+extension AnnualRecapDevicePayload {
+    /// Returns all calendar years present in a `DeviceUsageSnapshot` (sorted descending).
+    static func availableYears(in snapshot: DeviceUsageSnapshot) -> [Int] {
+        guard snapshot.timezone == DeviceUsageSnapshot.reportingTimezone else { return [] }
+        var years: Set<Int> = []
+        for bucket in snapshot.buckets where bucket.summary.tokens > 0 || bucket.summary.recordCount > 0 {
+            if let year = Int(bucket.date.prefix(4)) {
+                years.insert(year)
+            }
+        }
+        return years.sorted(by: >)
+    }
+
+    /// Synthesizes a baseline annual recap payload when a Mac has not uploaded a dedicated annual recap archive yet.
+    static func fallbackFromSnapshot(_ snapshot: DeviceUsageSnapshot, year: Int) -> AnnualRecapDevicePayload? {
+        guard snapshot.timezone == DeviceUsageSnapshot.reportingTimezone else { return nil }
+        let prefix = String(format: "%04d-", year)
+
+        let yearStart = "\(prefix)01-01"
+        let yearEnd = "\(prefix)12-31"
+
+        var totalTokens: Int64 = 0
+        var totalInput: Int64 = 0
+        var totalOutput: Int64 = 0
+        var totalCacheRead: Int64 = 0
+        var totalCacheWrite: Int64 = 0
+        var totalReasoning: Int64 = 0
+        var totalCostUsd: Double = 0
+        var unpricedTokens: Int64 = 0
+        var cacheSavingsUsd: Double = 0
+        var pricedCacheTokens: Int64 = 0
+        var totalRequests: Int64 = 0
+        var totalRecords: Int64 = 0
+        var totalAgentWorkMs: Int64 = 0
+
+        var dailyTokens: [String: Int64] = [:]
+        var dailyCostUsd: [String: Double] = [:]
+        var dailyAgentWorkMs: [String: Int64] = [:]
+        var dailyClientTokens: [String: [String: Int64]] = [:]
+        var dailyModelTokens: [String: [String: Int64]] = [:]
+
+        var hourlyTokens = Array(repeating: Int64(0), count: 24)
+        let hourlyHumanStarts = Array(repeating: Int64(0), count: 24)
+        var weekdayTokens = Array(repeating: Int64(0), count: 7)
+        var speedTokens: [String: Int64] = [:]
+
+        struct MonthAccum {
+            var tokens: Int64 = 0
+            var costUsd: Double = 0
+            var clientTokens: [String: Int64] = [:]
+            var modelTokens: [String: Int64] = [:]
+            var speedTokens: [String: Int64] = [:]
+            var codexSubagents: Int64 = 0
+            var antigravitySubagents: Int64 = 0
+            var claudeSubagents: Int64 = 0
+        }
+        var monthMap: [String: MonthAccum] = [:]
+
+        struct EntityAccum {
+            var provider: String = ""
+            var tokens: Int64 = 0
+            var costUsd: Double = 0
+            var dates: Set<String> = []
+            var firstDate: String?
+            var lastDate: String?
+        }
+        var clientMap: [String: EntityAccum] = [:]
+        var modelMap: [String: EntityAccum] = [:]
+
+        for bucket in snapshot.buckets where bucket.date.hasPrefix(prefix) {
+            let s = bucket.summary
+            let reliableRequests = snapshot.completeRequestCountsOnly == true || s.recordCount <= 1
+
+            totalTokens += s.tokens
+            totalInput += s.tokenBreakdown.input
+            totalOutput += s.tokenBreakdown.output
+            totalCacheRead += s.tokenBreakdown.cacheRead
+            totalCacheWrite += s.tokenBreakdown.cacheWrite
+            totalReasoning += s.tokenBreakdown.reasoning
+            unpricedTokens += s.unpricedTokens
+            totalRecords += s.recordCount
+
+            if let c = s.knownEstimatedCostUsd { totalCostUsd += c }
+            if let savings = s.knownCacheSavingsUsd, let priced = s.pricedCacheTokens {
+                cacheSavingsUsd += savings
+                pricedCacheTokens += priced
+            } else if let savings = bucket.cacheSavingsUSD {
+                cacheSavingsUsd += savings
+                pricedCacheTokens += s.tokenBreakdown.cacheRead + s.tokenBreakdown.cacheWrite
+            }
+            if reliableRequests, let req = s.requests {
+                totalRequests += req
+            }
+
+            if let fast = s.fastTokens, fast > 0 {
+                speedTokens["fast", default: 0] += fast
+                let standard = max(0, s.tokens - fast)
+                if standard > 0 { speedTokens["standard", default: 0] += standard }
+            } else if s.tokens > 0 {
+                speedTokens["standard", default: 0] += s.tokens
+            }
+
+            // Daily
+            if s.tokens > 0 {
+                dailyTokens[bucket.date, default: 0] += s.tokens
+                dailyClientTokens[bucket.date, default: [:]][bucket.client, default: 0] += s.tokens
+                dailyModelTokens[bucket.date, default: [:]][bucket.model, default: 0] += s.tokens
+            }
+            if let c = s.knownEstimatedCostUsd {
+                dailyCostUsd[bucket.date, default: 0] += c
+            }
+
+            // Month ("YYYY-MM")
+            if bucket.date.count >= 7 {
+                let monthKey = String(bucket.date.prefix(7))
+                var m = monthMap[monthKey, default: MonthAccum()]
+                m.tokens += s.tokens
+                if let c = s.knownEstimatedCostUsd { m.costUsd += c }
+                if s.tokens > 0 {
+                    m.clientTokens[bucket.client, default: 0] += s.tokens
+                    m.modelTokens[bucket.model, default: 0] += s.tokens
+                }
+                if let fast = s.fastTokens, fast > 0 {
+                    m.speedTokens["fast", default: 0] += fast
+                    let standard = max(0, s.tokens - fast)
+                    if standard > 0 { m.speedTokens["standard", default: 0] += standard }
+                } else if s.tokens > 0 {
+                    m.speedTokens["standard", default: 0] += s.tokens
+                }
+                monthMap[monthKey] = m
+            }
+
+            // Hourly
+            if let hour = bucket.hour, (0..<24).contains(hour) {
+                hourlyTokens[hour] += s.tokens
+            }
+
+            // Client
+            var client = clientMap[bucket.client, default: EntityAccum()]
+            client.tokens += s.tokens
+            if let c = s.knownEstimatedCostUsd { client.costUsd += c }
+            if s.tokens > 0 {
+                client.dates.insert(bucket.date)
+                client.firstDate = client.firstDate.map { min($0, bucket.date) } ?? bucket.date
+                client.lastDate = client.lastDate.map { max($0, bucket.date) } ?? bucket.date
+            }
+            clientMap[bucket.client] = client
+
+            // Model
+            var model = modelMap[bucket.model, default: EntityAccum()]
+            if model.provider.isEmpty { model.provider = bucket.provider }
+            model.tokens += s.tokens
+            if let c = s.knownEstimatedCostUsd { model.costUsd += c }
+            if s.tokens > 0 {
+                model.dates.insert(bucket.date)
+                model.firstDate = model.firstDate.map { min($0, bucket.date) } ?? bucket.date
+                model.lastDate = model.lastDate.map { max($0, bucket.date) } ?? bucket.date
+            }
+            modelMap[bucket.model] = model
+        }
+
+        guard totalTokens > 0 || totalRecords > 0 else { return nil }
+
+        // Snapshot days are already in Beijing time. Resolve each day only once.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: DeviceUsageSnapshot.reportingTimezone)!
+        for (day, tokens) in dailyTokens {
+            let parts = day.split(separator: "-")
+            guard parts.count == 3, let month = Int(parts[1]), let d = Int(parts[2]),
+                  let instant = calendar.date(from: DateComponents(year: year, month: month, day: d)),
+                  calendar.component(.month, from: instant) == month else { continue }
+            weekdayTokens[(calendar.component(.weekday, from: instant) + 5) % 7] += tokens
+        }
+
+        // Agent work time
+        if let workDays = snapshot.agentWorkDays {
+            for work in workDays where work.date.hasPrefix(prefix) && work.workMs > 0 {
+                totalAgentWorkMs += work.workMs
+                dailyAgentWorkMs[work.date, default: 0] += work.workMs
+            }
+        }
+
+        // Subagent starts
+        func startMatchesYear(_ start: DeviceUsageSnapshot.StartCount) -> Bool {
+            guard start.provider == nil && start.model == nil else { return false }
+            let inDate = start.date >= yearStart && start.date <= yearEnd
+            let inBefore = start.nearestBefore.map { $0 >= yearStart && $0 <= yearEnd } ?? false
+            let inAfter = start.nearestAfter.map { $0 >= yearStart && $0 <= yearEnd } ?? false
+            return inDate && (inBefore || inAfter)
+        }
+
+        var codexSubTotal: Int64 = 0
+        var codexDayCounts: [String: Int64] = [:]
+        for start in snapshot.subagentStarts where startMatchesYear(start) {
+            codexSubTotal += start.count
+            codexDayCounts[start.date, default: 0] += start.count
+            if start.date.count >= 7 {
+                monthMap[String(start.date.prefix(7)), default: MonthAccum()].codexSubagents += start.count
+            }
+        }
+        var claudeSubTotal: Int64 = 0
+        for start in snapshot.claudeSubagentStarts ?? [] where startMatchesYear(start) {
+            claudeSubTotal += start.count
+            if start.date.count >= 7 {
+                monthMap[String(start.date.prefix(7)), default: MonthAccum()].claudeSubagents += start.count
+            }
+        }
+        var agSubTotal: Int64 = 0
+        for start in snapshot.antigravitySubagentStarts ?? [] where startMatchesYear(start) {
+            if let client = start.client, client == "antigravity" || client == "antigravity-cli" {
+                agSubTotal += start.count
+                if start.date.count >= 7 {
+                    monthMap[String(start.date.prefix(7)), default: MonthAccum()].antigravitySubagents += start.count
+                }
+            }
+        }
+
+        let topCodexDay = codexDayCounts.max { a, b in a.value == b.value ? a.key > b.key : a.value < b.value }
+        let subagents = AnnualRecapSubagents(
+            total: codexSubTotal + agSubTotal + claudeSubTotal,
+            codexTotal: codexSubTotal,
+            codexMaxDepth: codexSubTotal > 0 ? 1 : 0,
+            codexTopNames: [:],
+            codexPeakDay: topCodexDay?.key,
+            codexPeakCount: topCodexDay?.value ?? 0,
+            antigravityTotal: agSubTotal,
+            antigravityTopNames: [:],
+            claudeTotal: claudeSubTotal,
+            codexDailyCounts: codexDayCounts
+        )
+
+        let activeDates = dailyTokens.compactMap { $0.value > 0 ? $0.key : nil }.sorted()
+        let months: [AnnualRecapMonth] = monthMap.keys.sorted().map { key in
+            let acc = monthMap[key]!
+            let topClient = acc.clientTokens.max { a, b in a.value == b.value ? a.key > b.key : a.value < b.value }?.key
+            let topModel = acc.modelTokens.max { a, b in a.value == b.value ? a.key > b.key : a.value < b.value }
+            return AnnualRecapMonth(
+                month: key,
+                tokens: acc.tokens,
+                costUsd: acc.costUsd,
+                topClient: topClient,
+                clientTokens: acc.clientTokens,
+                topModel: topModel?.key,
+                topModelTokens: topModel?.value ?? 0,
+                modelTokens: acc.modelTokens,
+                speedTokens: acc.speedTokens,
+                effortCounts: [:],
+                turns: 0,
+                totalToolCalls: 0,
+                codexSubagents: acc.codexSubagents,
+                antigravitySubagents: acc.antigravitySubagents,
+                claudeSubagents: acc.claudeSubagents
+            )
+        }
+
+        let clients: [AnnualRecapClient] = clientMap.map { name, acc in
+            AnnualRecapClient(
+                client: name,
+                tokens: acc.tokens,
+                costUsd: acc.costUsd,
+                activeDays: acc.dates.count,
+                firstDate: acc.firstDate,
+                lastDate: acc.lastDate
+            )
+        }.sorted { a, b in a.tokens == b.tokens ? a.client < b.client : a.tokens > b.tokens }
+
+        let models: [AnnualRecapModel] = modelMap.map { name, acc in
+            AnnualRecapModel(
+                model: name,
+                provider: acc.provider,
+                tokens: acc.tokens,
+                costUsd: acc.costUsd,
+                activeDays: acc.dates.count,
+                firstDate: acc.firstDate,
+                lastDate: acc.lastDate
+            )
+        }.sorted { a, b in a.tokens == b.tokens ? a.model < b.model : a.tokens > b.tokens }
+
+        let peakDays: [AnnualRecapPeakDay] = dailyTokens
+            .filter { $0.value > 0 }
+            .sorted { a, b in a.value == b.value ? a.key < b.key : a.value > b.value }
+            .prefix(5)
+            .map { date, tokens in
+                let tc = dailyClientTokens[date]?.max { a, b in a.value == b.value ? a.key > b.key : a.value < b.value }?.key
+                let tm = dailyModelTokens[date]?.max { a, b in a.value == b.value ? a.key > b.key : a.value < b.value }?.key
+                return AnnualRecapPeakDay(
+                    date: date,
+                    tokens: tokens,
+                    costUsd: dailyCostUsd[date] ?? 0,
+                    topClient: tc,
+                    topModel: tm
+                )
+            }
+
+        return AnnualRecapDevicePayload(
+            schemaVersion: Self.currentSchemaVersion,
+            year: year,
+            revision: snapshot.revision,
+            timezone: snapshot.timezone,
+            dateMin: activeDates.first,
+            dateMax: activeDates.last,
+            activeDays: activeDates.count,
+            totalTokens: totalTokens,
+            totalInput: totalInput,
+            totalOutput: totalOutput,
+            totalCacheRead: totalCacheRead,
+            totalCacheWrite: totalCacheWrite,
+            totalReasoning: totalReasoning,
+            totalCostUsd: totalCostUsd,
+            unpricedTokens: unpricedTokens,
+            cacheSavingsUsd: cacheSavingsUsd,
+            pricedCacheTokens: pricedCacheTokens,
+            totalRequests: totalRequests,
+            totalAgentWorkMs: totalAgentWorkMs,
+            dailyTokens: dailyTokens,
+            dailyCostUsd: dailyCostUsd,
+            dailyAgentWorkMs: dailyAgentWorkMs,
+            months: months,
+            clients: clients,
+            models: models,
+            hourlyTokens: hourlyTokens,
+            hourlyHumanStarts: hourlyHumanStarts,
+            weekdayTokens: weekdayTokens,
+            effortCounts: [:],
+            speedTokens: speedTokens,
+            totalTurns: 0,
+            totalToolCalls: 0,
+            peakDays: peakDays,
+            topHumanNights: [],
+            topAutoRuns: [],
+            subagents: subagents,
+            isFallback: true
+        )
+    }
+}
+
+// Names and IDs stay local to the picker, outside the archived payload and shared report.
+struct AnnualRecapSource: Sendable, Identifiable {
+    let id: String
+    let name: String
+    let payload: AnnualRecapDevicePayload
+}
+
+struct AnnualRecapScope: Sendable {
+    private(set) var sources: [AnnualRecapSource] = []
+    private(set) var selected: Set<String> = []
+
+    var payloads: [AnnualRecapDevicePayload] {
+        sources.compactMap { selected.contains($0.id) ? $0.payload : nil }
+    }
+
+    mutating func update(_ available: [AnnualRecapSource]) {
+        let ids = Set(available.map(\.id))
+        let keep = selected.intersection(ids)
+        selected = selected.count == sources.count || keep.isEmpty ? ids : keep
+        sources = available
+    }
+
+    mutating func toggle(_ id: String?) {
+        guard let id else {
+            selected = Set(sources.map(\.id))
+            return
+        }
+        guard sources.contains(where: { $0.id == id }) else { return }
+        if selected.contains(id) {
+            if selected.count > 1 { selected.remove(id) }
+        } else {
+            selected.insert(id)
+        }
+    }
 }
 
 // MARK: - Industry Chronicle (Bundle Resource)
 
 struct AnnualRecapChronicle: Codable, Sendable, Equatable {
+    enum Category: String, Codable, Sendable, CaseIterable {
+        case model, agent
+
+        func title(chinese: Bool) -> String {
+            switch self {
+            case .model: chinese ? "模型" : "Models"
+            case .agent: chinese ? "Agent 工具" : "Agent tools"
+            }
+        }
+    }
+
     struct Node: Codable, Sendable, Equatable, Identifiable {
         let date: String
         let vendor: String
@@ -165,6 +569,13 @@ struct AnnualRecapChronicle: Codable, Sendable, Equatable {
         let matchedModels: [String]
         let matchedClients: [String]
         let colorHex: String
+        let source: URL?
+        let kind: Category?
+        var category: Category { kind ?? .model }
+        var officialURL: URL? {
+            guard let source, source.scheme == "https", source.host != nil else { return nil }
+            return source
+        }
 
         var id: String { "\(date)-\(vendor)-\(eraEn)" }
     }
@@ -390,7 +801,6 @@ struct AnnualRecapReport: Sendable, Equatable {
         var codexTotal: Int64 = 0
         var codexMaxDepth = 0
         var codexTopNames: [String: Int64] = [:]
-        var codexPeakDayCounts: [String: Int64] = [:]
         var agTotal: Int64 = 0
         var agTopNames: [String: Int64] = [:]
         var claudeTotal: Int64 = 0
@@ -528,9 +938,6 @@ struct AnnualRecapReport: Sendable, Equatable {
             codexTotal += s.codexTotal
             codexMaxDepth = max(codexMaxDepth, s.codexMaxDepth)
             for (name, count) in s.codexTopNames { codexTopNames[name, default: 0] += count }
-            if let day = s.codexPeakDay, s.codexPeakCount > 0 {
-                codexPeakDayCounts[day, default: 0] += s.codexPeakCount
-            }
             agTotal += s.antigravityTotal
             for (name, count) in s.antigravityTopNames { agTopNames[name, default: 0] += count }
             claudeTotal += s.claudeTotal
@@ -658,17 +1065,18 @@ struct AnnualRecapReport: Sendable, Equatable {
                 .prefix(5)
         )
 
-        let topCodexPeak = codexPeakDayCounts.max { a, b in a.value == b.value ? a.key > b.key : a.value < b.value }
+        let topCodexPeak = AnnualRecapSubagents.combinedPeak(matchingPayloads.map(\.subagents))
         let mergedSubagents = AnnualRecapSubagents(
             total: subagentTotal,
             codexTotal: codexTotal,
             codexMaxDepth: codexMaxDepth,
             codexTopNames: codexTopNames,
-            codexPeakDay: topCodexPeak?.key,
-            codexPeakCount: topCodexPeak?.value ?? 0,
+            codexPeakDay: topCodexPeak.day,
+            codexPeakCount: topCodexPeak.count,
             antigravityTotal: agTotal,
             antigravityTopNames: agTopNames,
-            claudeTotal: claudeTotal
+            claudeTotal: claudeTotal,
+            codexDailyCounts: topCodexPeak.daily
         )
 
         let crownSpans = computeCrownSpans(months: mergedMonths)
@@ -803,10 +1211,18 @@ struct AnnualRecapReport: Sendable, Equatable {
         return spans
     }
 
-    private static func modelMatches(_ model: String, pattern: String) -> Bool {
-        let m = model.lowercased()
-        let p = pattern.lowercased()
-        return m == p || m.hasPrefix(p + "-") || m.hasPrefix(p + "@")
+    // A related product or a smaller model in the same family is not proof of use.
+    // Accept provider-qualified IDs and dated snapshots of an explicitly listed model.
+    static func modelMatches(_ model: String, pattern: String) -> Bool {
+        let id = model.lowercased().split(separator: "/").last.map(String.init) ?? ""
+        let name = pattern.lowercased()
+        guard !name.isEmpty else { return false }
+        if id == name || id.hasPrefix(name + "@") { return true }
+        guard id.hasPrefix(name + "-") else { return false }
+        let suffix = id.dropFirst(name.count + 1)
+        let parts = suffix.split(separator: "-", omittingEmptySubsequences: false)
+        return (parts.map(\.count) == [8] || parts.map(\.count) == [4, 2, 2])
+            && parts.allSatisfy { $0.allSatisfy(\.isNumber) }
     }
 
     private static func matchChronicle(
@@ -816,37 +1232,32 @@ struct AnnualRecapReport: Sendable, Equatable {
     ) -> [ChronicleMatch] {
         guard let chronicle else { return [] }
         return chronicle.nodes.map { node in
-            let hitModels = models.filter { item in
-                node.matchedModels.contains { modelMatches(item.model, pattern: $0) }
+            // Show the first related model or client recorded in the selected year.
+            // Usage of an app alone cannot establish usage of a newly announced feature.
+            let records: [(name: String, date: String, tokens: Int64)]
+            switch node.category {
+            case .model:
+                records = models.compactMap { model in
+                    guard let date = model.firstDate, model.tokens > 0,
+                          node.matchedModels.contains(where: { modelMatches(model.model, pattern: $0) })
+                    else { return nil }
+                    return (model.model, date, model.tokens)
+                }
+            case .agent:
+                records = clients.compactMap { client in
+                    guard let date = client.firstDate, client.tokens > 0,
+                          node.matchedClients.contains(where: { $0.lowercased() == client.client.lowercased() })
+                    else { return nil }
+                    return (client.client, date, client.tokens)
+                }
             }
-            let hitClients = clients.filter { item in
-                node.matchedClients.contains { $0.lowercased() == item.client.lowercased() }
-            }
-
-            let earliestModel = hitModels
-                .compactMap { m -> (String, String)? in m.firstDate.map { ($0, m.model) } }
-                .min { a, b in a.0 == b.0 ? a.1 < b.1 : a.0 < b.0 }
-            let earliestClient = hitClients
-                .compactMap { c -> (String, String)? in c.firstDate.map { ($0, c.client) } }
-                .min { a, b in a.0 == b.0 ? a.1 < b.1 : a.0 < b.0 }
-
-            let firstDate: String? = switch (earliestModel?.0, earliestClient?.0) {
-            case let (m?, c?): min(m, c)
-            case let (m?, nil): m
-            case let (nil, c?): c
-            case (nil, nil): nil
-            }
-
-            let matchedTokens: Int64 = !hitModels.isEmpty
-                ? hitModels.reduce(0) { $0 + $1.tokens }
-                : hitClients.reduce(0) { $0 + $1.tokens }
-
+            let first = records.min { ($0.date, $0.name) < ($1.date, $1.name) }
             return ChronicleMatch(
                 node: node,
-                firstDate: firstDate,
-                matchedModel: earliestModel?.1 ?? hitModels.first?.model,
-                matchedClient: earliestClient?.1 ?? hitClients.first?.client,
-                totalTokens: matchedTokens
+                firstDate: first?.date,
+                matchedModel: node.category == .model ? first?.name : nil,
+                matchedClient: node.category == .agent ? first?.name : nil,
+                totalTokens: first?.tokens ?? 0
             )
         }
     }
@@ -874,9 +1285,8 @@ struct AnnualRecapReport: Sendable, Equatable {
         if let peak = peakDays.first {
             items.append(PersonalMilestone(date: peak.date, kind: "peakDay", label: peak.topModel ?? peak.topClient ?? peak.date, tokens: peak.tokens))
         }
-        return items.sorted { a, b in
-            a.date == b.date ? a.kind < b.kind : a.date < b.date
-        }
+        // Stable sorting keeps first activity ahead of tools and models on the same day.
+        return items.sorted { $0.date < $1.date }
     }
 
     private static func determinePersona(
@@ -904,8 +1314,8 @@ struct AnnualRecapReport: Sendable, Equatable {
                 id: "orchestrator",
                 titleZh: "全天候架构师",
                 titleEn: "The 24/7 Architect",
-                subtitleZh: "终端、子代理与缓存：你把键盘敲成了流水线。",
-                subtitleEn: "Terminals, subagents, and cache hits: you turned the keyboard into a factory."
+                subtitleZh: "今年，你启动了 \(subagents.total) 次子代理。",
+                subtitleEn: "You started subagents \(subagents.total) times this year."
             )
         }
         let hourlySum = hourlyTokens.reduce(0, +)
@@ -917,8 +1327,8 @@ struct AnnualRecapReport: Sendable, Equatable {
                 id: "nightOwl",
                 titleZh: "深夜织码人",
                 titleEn: "The Night Owl",
-                subtitleZh: "万籁俱寂时，你的终端与推理引擎才刚刚进入高潮。",
-                subtitleEn: "When the city sleeps, your terminal and models hit peak flow."
+                subtitleZh: "你的用量有四分之一以上集中在深夜。",
+                subtitleEn: "At least a quarter of your tokens were used late at night."
             )
         }
         let effortTotal = effortCounts.values.reduce(0, +)

@@ -1,6 +1,7 @@
 // [INPUT]: Synthetic wire JSON, legacy cloud manifests, multi-Mac annual recap payloads, and bundled 2026 chronicle.
-// [OUTPUT]: Verification of wire decoding, backward-compatible yearly CloudKit sync, deterministic multi-Mac merge, chronicle matching, and light-user degradation.
-import Foundation
+// [OUTPUT]: Verification of wire decoding, versioned CloudKit sync, atomic withdrawal, device selection, deterministic multi-Mac merge, chronicle matching, and light-user degradation.
+import AppKit
+import SwiftUI
 import XCTest
 @testable import Tokenory
 
@@ -20,12 +21,12 @@ private actor FakeRecapCloud: DeviceCloudTransport {
     }
 
     func commit(account: String, previous: DeviceCloudHead, next: DeviceCloudManifest,
-                write: DeviceCloudWrite?, removing: UUID?) async throws {
+                saving: [DeviceCloudWrite], removing: [UUID]) async throws {
         let current = try head(account: account, createZone: false)
         guard previous.changeTag == current.changeTag else { throw DeviceCloudError.conflict }
         if previous.version != nil && current.manifest.epoch != next.epoch { assets[account] = [:] }
-        if let write { writes += 1; assets[account, default: [:]][write.id] = write.bytes }
-        if let removing { assets[account]?.removeValue(forKey: removing) }
+        for write in saving { writes += 1; assets[account, default: [:]][write.id] = write.bytes }
+        for id in removing { assets[account]?.removeValue(forKey: id) }
         manifests[account] = next
         revisions[account, default: 0] += 1
     }
@@ -37,6 +38,28 @@ private actor FakeRecapCloud: DeviceCloudTransport {
 }
 
 final class AnnualRecapTests: XCTestCase {
+    @MainActor func testTitleGradientStaysInsideItsTile() throws {
+        let tile = AnnualRecapCenterPosterView(
+            palette: .scene(6), year: 2026, kicker: "", title: "", subtitle: ""
+        )
+        tile.frame.size = NSSize(width: 300, height: 240)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 600, pixelsHigh: 240, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = context
+        context.cgContext.setFillColor(NSColor.white.cgColor)
+        context.cgContext.fill(CGRect(x: 0, y: 0, width: 600, height: 240))
+        context.cgContext.translateBy(x: 300, y: 0)
+        tile.draw(tile.bounds)
+        XCTAssertEqual(try XCTUnwrap(bitmap.colorAt(x: 150, y: 120)).redComponent, 1, accuracy: 0.01)
+        XCTAssertLessThan(try XCTUnwrap(bitmap.colorAt(x: 450, y: 120)).redComponent, 0.99)
+    }
+
     private func makeCloudSyncPair(_ transport: FakeRecapCloud) -> (DeviceCloudSync, DeviceCloudSync) {
         let suite = "ee.ryek.tokenory.recap-tests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
@@ -67,6 +90,72 @@ final class AnnualRecapTests: XCTestCase {
         let yearsResponse = try JSONDecoder().decode(AvailableRecapYearsResponse.self, from: yearsJSON)
         XCTAssertEqual(yearsResponse.years, [2025, 2026])
 
+        let decoded = try wirePayload()
+        XCTAssertEqual(decoded.schemaVersion, 1)
+        XCTAssertEqual(decoded.year, 2026)
+        XCTAssertEqual(decoded.totalTokens, 1_500_000)
+        XCTAssertEqual(decoded.months.first?.topModel, "gpt-5.2-codex")
+        XCTAssertEqual(decoded.subagents.codexMaxDepth, 2)
+        XCTAssertEqual(decoded.topAutoRuns.first?.toolCalls, 30)
+    }
+
+    @MainActor func testPhysicistCardsForAllPersonas() throws {
+        let template = try JSONEncoder().encode(wirePayload())
+        let output = ProcessInfo.processInfo.environment["TOKENORY_RECAP_ARTIFACTS"]
+        for guest in RecapPhysicist.allCases {
+            XCTAssertNotNil(NSImage(named: guest.asset))
+            var data = try XCTUnwrap(JSONSerialization.jsonObject(with: template) as? [String: Any])
+            let days = guest == .starter ? 3 : guest == .marathoner ? 90 : 24
+            let daily = Dictionary(uniqueKeysWithValues: (0..<days).map { day in
+                let date = Date(timeIntervalSince1970: 1_767_225_600 + Double(day * 86400))
+                return (String(date.ISO8601Format().prefix(10)), 6_000_000)
+            })
+            data["dailyTokens"] = daily
+            data["totalTokens"] = days * 6_000_000
+            data["totalInput"] = days * (guest == .cacheArchitect ? 200_000 : 4_000_000)
+            data["totalCacheRead"] = days * (guest == .cacheArchitect ? 5_500_000 : 1_000_000)
+            data["effortCounts"] = guest == .deepReasoner ? ["high": 328] : [:]
+            var hours = Array(repeating: 0, count: 24)
+            hours[1] = guest == .nightOwl ? days * 2_000_000 : 0
+            hours[13] = days * 6_000_000 - hours[1]
+            data["hourlyTokens"] = hours
+            if guest == .orchestrator {
+                var agents = try XCTUnwrap(data["subagents"] as? [String: Any])
+                agents["total"] = 1280
+                agents["codexTotal"] = 1280
+                data["subagents"] = agents
+            }
+            if guest == .explorer {
+                for key in ["client", "model"] {
+                    let item = try XCTUnwrap((data[key + "s"] as? [[String: Any]])?.first)
+                    data[key + "s"] = (0..<(key == "client" ? 4 : 12)).map { i in
+                        var copy = item
+                        copy[key] = "sample-\(i)"
+                        return copy
+                    }
+                }
+            }
+            let payload = try JSONDecoder().decode(AnnualRecapDevicePayload.self, from: JSONSerialization.data(withJSONObject: data))
+            let report = AnnualRecapReport.merge(payloads: [payload], year: 2026, chronicle: nil)
+            XCTAssertEqual(report.persona.id, guest.rawValue)
+            guard let output else { continue }
+            for zh in [true, false] {
+                let locale = Locale(identifier: zh ? "zh-Hans" : "en")
+                for wide in [true, false] {
+                    let view = AnnualRecapPoster(report: report, tokens: compactTokens(report.totalTokens, locale: locale),
+                                                 chinese: zh, wide: wide)
+                    let renderer = ImageRenderer(content: view)
+                    renderer.scale = wide ? 2 : 3
+                    let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+                    let name = "\(guest.rawValue)-\(zh ? "zh" : "en")-\(wide ? "wide" : "story").png"
+                    let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                    try png.write(to: URL(fileURLWithPath: output).appendingPathComponent(name))
+                }
+            }
+        }
+    }
+
+    private func wirePayload() throws -> AnnualRecapDevicePayload {
         let payloadJSON = Data("""
         {
           "schemaVersion": 1,
@@ -169,13 +258,7 @@ final class AnnualRecapTests: XCTestCase {
         }
         """.utf8)
 
-        let decoded = try JSONDecoder().decode(AnnualRecapDevicePayload.self, from: payloadJSON)
-        XCTAssertEqual(decoded.schemaVersion, 1)
-        XCTAssertEqual(decoded.year, 2026)
-        XCTAssertEqual(decoded.totalTokens, 1_500_000)
-        XCTAssertEqual(decoded.months.first?.topModel, "gpt-5.2-codex")
-        XCTAssertEqual(decoded.subagents.codexMaxDepth, 2)
-        XCTAssertEqual(decoded.topAutoRuns.first?.toolCalls, 30)
+        return try JSONDecoder().decode(AnnualRecapDevicePayload.self, from: payloadJSON)
     }
 
     // MARK: - 2. Backward-Compatible Manifest & Per-Year CloudKit Sync
@@ -252,11 +335,84 @@ final class AnnualRecapTests: XCTestCase {
         let mainSnapshots = try await macB.snapshots()
         XCTAssertEqual(mainSnapshots.count, 1)
         XCTAssertEqual(mainSnapshots.first?.data, mainBytes)
+
+        try await macA.publishAnnualRecap(year: 2025, data: Data("history".utf8), finalized: true)
+        let years = try await macB.remoteRecapYears()
+        XCTAssertEqual(years, [2025, 2026])
+        try await macA.deleteDevice()
+        let remaining = await cloud.assets.values.flatMap { $0.values }
+        XCTAssertEqual(remaining, [recapB])
+        let withdrawn = try await macB.remoteRecapYears()
+        XCTAssertTrue(withdrawn.isEmpty)
+    }
+
+    func testRevalidateUnchangedHistoryAndRemoveMissingYears() async throws {
+        let cloud = FakeRecapCloud()
+        let (macA, macB) = makeCloudSyncPair(cloud)
+        try await macA.enable()
+        try await macB.enable()
+        var payload = try wirePayload()
+        let first = try await macA.beginPublication()
+        try await macA.publish(Data("42".utf8), revision: 42, publication: first)
+        try await macA.replaceAnnualRecaps([payload], revision: 42, publication: first, currentYear: 2027)
+        let second = try await macA.beginPublication()
+        try await macA.publish(Data("43".utf8), revision: 43, publication: second)
+        let stale = try await macB.fetchAnnualRecaps(year: 2026)
+        XCTAssertTrue(stale.isEmpty)
+        do {
+            try await macA.replaceAnnualRecaps([payload], revision: 42, publication: first, currentYear: 2027)
+            XCTFail("A superseded publication must not restore stale data")
+        } catch DeviceCloudError.staleRevision {}
+        payload.revision = 43
+        let before = await cloud.writes
+        try await macA.replaceAnnualRecaps([payload], revision: 43, publication: second, currentYear: 2027)
+        let after = await cloud.writes
+        XCTAssertEqual(before, after)
+        let revalidated = try await macB.fetchAnnualRecaps(year: 2026)
+        XCTAssertEqual(revalidated.count, 1)
+        let bytes = try XCTUnwrap(revalidated.first?.data)
+        let uploaded = try JSONDecoder().decode(AnnualRecapDevicePayload.self, from: bytes)
+        XCTAssertTrue(uploaded.subagents.codexTopNames.isEmpty)
+        XCTAssertEqual(uploaded.subagents.codexTotal, payload.subagents.codexTotal)
+        try await macA.replaceAnnualRecaps([], revision: 43, publication: second, currentYear: 2027)
+        let remaining = await cloud.assets.values.flatMap { $0.values }
+        XCTAssertEqual(remaining, [Data("43".utf8)])
+    }
+
+    @MainActor func testOrdinarySyncPublishesRecapWithoutOpeningWindow() async throws {
+        let cloud = FakeRecapCloud()
+        let (macA, macB) = makeCloudSyncPair(cloud)
+        try await macA.enable()
+        try await macB.enable()
+        let payload = try wirePayload()
+        let snapshot = try JSONDecoder().decode(DeviceUsageSnapshot.self, from: Data(
+            #"{"schemaVersion":1,"revision":42,"timezone":"Asia/Shanghai","buckets":[],"subagentStarts":[]}"#.utf8))
+        let store = DeviceSyncStore(service: macA, loadRecaps: { [payload] in [payload] }) { snapshot }
+        store.refresh()
+        for _ in 0..<100 {
+            if try await macB.remoteRecapYears() == [2026] { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let results = try await macB.fetchAnnualRecaps(year: 2026)
+        XCTAssertEqual(results.count, 1)
+        XCTAssertNil(store.message)
+
+        let viewer = DeviceSyncStore(service: macB) { snapshot }
+        let visible = await viewer.fetchRemoteAnnualRecaps(year: 2026)
+        XCTAssertEqual(visible.count, 1)
+        XCTAssertEqual(visible.first?.id, macA.deviceID)
+        XCTAssertEqual(visible.first?.name, macA.deviceName)
+        var invalidated = false
+        viewer.remoteRecapsChanged = { invalidated = true }
+        try await macA.deleteDevice()
+        viewer.refresh()
+        for _ in 0..<100 where viewer.busy { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(invalidated, "An open recap must notice a removal even before its first overview refresh")
     }
 
     // MARK: - 3. Deterministic Multi-Mac Merge
 
-    func testMultiMacMergeIsDeterministicAndComputesDerivedMetrics() throws {
+    @MainActor func testMultiMacMergeIsDeterministicAndComputesDerivedMetrics() async throws {
         let macA = AnnualRecapDevicePayload(
             schemaVersion: 1,
             year: 2026,
@@ -396,11 +552,50 @@ final class AnnualRecapTests: XCTestCase {
         )
 
         let chronicle = try loadBundled2026Chronicle()
-        let reportAB = AnnualRecapReport.merge(payloads: [macA, macB], year: 2026, chronicle: chronicle)
+        var scope = AnnualRecapScope()
+        let sources = [
+            AnnualRecapSource(id: "A", name: "Mac Studio", payload: macA),
+            AnnualRecapSource(id: "B", name: "MacBook Pro", payload: macB),
+            AnnualRecapSource(id: "C", name: "MacBook Pro", payload: macA)
+        ]
+        scope.update(sources)
+        XCTAssertEqual(scope.selected, ["A", "B", "C"])
+        scope.toggle("C")
+        let reportAB = AnnualRecapReport.merge(payloads: scope.payloads, year: 2026, chronicle: chronicle)
+        scope.toggle("A")
+        scope.toggle("B")
+        XCTAssertEqual(scope.payloads, [macB])
+        scope.update(Array(sources.reversed()))
+        XCTAssertEqual(scope.selected, ["B"])
+        scope.toggle("C")
+        scope.update(Array(sources.prefix(2)))
+        XCTAssertEqual(scope.selected, ["B"])
+        scope.toggle(nil)
+        XCTAssertEqual(scope.selected, ["A", "B"])
+        scope.update([])
+        XCTAssertTrue(scope.payloads.isEmpty)
+        // First create the export, then replace the same destination with the other aspect ratio.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        for ratio in RecapPosterRatio.allCases {
+            let poster = try XCTUnwrap(AnnualRecapPosterExporter.render(report: reportAB, ratio: ratio))
+            XCTAssertEqual(poster.preview.size, ratio.pixelSize)
+            try await AnnualRecapPosterExporter.writePNG(poster.pixels, to: file)
+            let png = try Data(contentsOf: file)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: png))
+            XCTAssertEqual(bitmap.pixelsWide, Int(ratio.pixelSize.width))
+            XCTAssertEqual(bitmap.pixelsHigh, Int(ratio.pixelSize.height))
+            if let output = ProcessInfo.processInfo.environment["TOKENORY_RECAP_ARTIFACTS"] {
+                try png.write(to: URL(fileURLWithPath: output).appendingPathComponent(ratio.fileTag + ".png"))
+            }
+        }
         let reportBA = AnnualRecapReport.merge(payloads: [macB, macA], year: 2026, chronicle: chronicle)
 
         // Order-independent determinism
         XCTAssertEqual(reportAB, reportBA)
+        XCTAssertTrue(reportAB.hasChronicle)
+        XCTAssertEqual(reportAB.personalMilestones.first?.kind, "firstTick")
+        XCTAssertEqual(reportAB.personalMilestones.first { $0.kind == "peakDay" }?.tokens, 800_000)
 
         // Merged totals & derived rates
         XCTAssertEqual(reportAB.deviceCount, 2)
@@ -435,13 +630,85 @@ final class AnnualRecapTests: XCTestCase {
         XCTAssertTrue(reportAB.hasCacheSavings)
     }
 
+    // Rust fixture from recap_matches_snapshot_at_beijing_new_year. Two Macs share the same Beijing day.
+    func testBeijingWorkerSampleAcrossDevices() throws {
+        let json = #"""
+        {
+          "schemaVersion": 1,
+          "year": 2026,
+          "revision": 0,
+          "timezone": "Asia/Shanghai",
+          "dateMin": "2026-01-01",
+          "dateMax": "2026-01-01",
+          "activeDays": 1,
+          "totalTokens": 1000,
+          "totalInput": 900,
+          "totalOutput": 0,
+          "totalCacheRead": 100,
+          "totalCacheWrite": 0,
+          "totalReasoning": 0,
+          "totalCostUsd": 1.0,
+          "unpricedTokens": 0,
+          "cacheSavingsUsd": 0.03,
+          "pricedCacheTokens": 100,
+          "totalRequests": 1,
+          "totalAgentWorkMs": 120000,
+          "dailyTokens": {"2026-01-01":1000},
+          "dailyCostUsd": {"2026-01-01":1.0},
+          "dailyAgentWorkMs": {"2026-01-01":120000},
+          "months": [{"month":"2026-01","tokens":1000,"costUsd":1.0,"topClient":"claude","clientTokens":{"claude":1000},"topModel":"opus","topModelTokens":1000,"modelTokens":{"opus":1000},"speedTokens":{"standard":1000},"effortCounts":{},"turns":0,"totalToolCalls":0,"codexSubagents":1,"antigravitySubagents":0,"claudeSubagents":1}],
+          "clients": [{"client":"claude","tokens":1000,"costUsd":1.0,"activeDays":1,"firstDate":"2026-01-01","lastDate":"2026-01-01"}],
+          "models": [{"model":"opus","provider":"anthropic","tokens":1000,"costUsd":1.0,"activeDays":1,"firstDate":"2026-01-01","lastDate":"2026-01-01"}],
+          "hourlyTokens": [0,0,0,0,0,0,0,0,0,0,0,0,1000,0,0,0,0,0,0,0,0,0,0,0],
+          "hourlyHumanStarts": [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],
+          "weekdayTokens": [0,0,0,1000,0,0,0],
+          "effortCounts": {},
+          "speedTokens": {"standard":1000},
+          "totalTurns": 0,
+          "totalToolCalls": 0,
+          "peakDays": [{"date":"2026-01-01","tokens":1000,"costUsd":1.0,"topClient":"claude","topModel":"opus"}],
+          "topHumanNights": [],
+          "topAutoRuns": [],
+          "subagents": {"total":2,"codexTotal":1,"codexMaxDepth":1,"codexTopNames":{"Worker":1},"codexPeakDay":"2026-01-01","codexPeakCount":1,"codexDailyCounts":{"2026-01-01":1},"antigravityTotal":0,"antigravityTopNames":{},"claudeTotal":1}
+        }
+        """#
+        let payload = try JSONDecoder().decode(AnnualRecapDevicePayload.self, from: Data(json.utf8))
+        let report = AnnualRecapReport.merge(payloads: [payload, payload], year: 2026, chronicle: nil)
+        XCTAssertEqual(payload.timezone, "Asia/Shanghai")
+        XCTAssertEqual(report.activeDays, 1)
+        XCTAssertEqual(report.totalTokens, 2000)
+        XCTAssertEqual(report.hourlyTokens[12], 2000)
+        XCTAssertEqual(report.totalAgentWorkMs, 240000)
+        XCTAssertEqual(report.subagents.codexPeakDay, "2026-01-01")
+        XCTAssertEqual(report.subagents.codexPeakCount, 2)
+        XCTAssertEqual(report.subagents.claudeTotal, 2)
+    }
+
+    func testCombinedCodexPeak() {
+        func device(_ first: String, _ second: String) -> AnnualRecapSubagents {
+            AnnualRecapSubagents(total: 19, codexTotal: 19, codexMaxDepth: 1, codexTopNames: [:],
+                codexPeakDay: first, codexPeakCount: 10, antigravityTotal: 0, antigravityTopNames: [:],
+                claudeTotal: 0, codexDailyCounts: [first: 10, second: 9])
+        }
+        var a = device("2026-01-01", "2026-01-03")
+        let b = device("2026-01-02", "2026-01-03")
+        let peak = AnnualRecapSubagents.combinedPeak([a, b])
+        XCTAssertEqual(peak.day, "2026-01-03")
+        XCTAssertEqual(peak.count, 18)
+        a.codexDailyCounts = nil
+        XCTAssertNil(AnnualRecapSubagents.combinedPeak([a, b]).day)
+    }
+
     // MARK: - 4. 2026 Chronicle Loading & Matching
 
-    func test2026ChronicleLoadsSevenNodesAndMatchesPersonalFirstDates() throws {
+    func testChronicleMatchesOnlyRelevantModelOrTool() throws {
         let chronicle = try loadBundled2026Chronicle()
         XCTAssertEqual(chronicle.year, 2026)
-        XCTAssertEqual(chronicle.nodes.count, 7)
-        XCTAssertEqual(chronicle.nodes.map(\.date), ["2026.01", "2026.04", "2026.05", "2026.07", "2026.09", "2026.11", "2026.12"])
+        XCTAssertTrue(chronicle.nodes.count > 7)
+        XCTAssertEqual(chronicle.nodes.map(\.date), chronicle.nodes.map(\.date).sorted())
+        XCTAssertEqual(Set(chronicle.nodes.map(\.id)).count, chronicle.nodes.count)
+        XCTAssertTrue(chronicle.nodes.allSatisfy { $0.officialURL != nil && $0.kind != nil })
+        XCTAssertEqual(Set(chronicle.nodes.map(\.category)), [.agent, .model])
 
         // Missing year returns nil safely
         XCTAssertNil(AnnualRecapChronicle.load(year: 2025))
@@ -473,17 +740,30 @@ final class AnnualRecapTests: XCTestCase {
 
         let report = AnnualRecapReport.merge(payloads: [payload], year: 2026, chronicle: chronicle)
         XCTAssertTrue(report.hasChronicle)
-        XCTAssertEqual(report.chronicleMatches.count, 7)
-
-        // 2026.01 matches gpt-5.2-codex & codex on 2026-01-09
-        XCTAssertEqual(report.chronicleMatches[0].firstDate, "2026-01-09")
-        // 2026.04 matches earliest between claude (04-08) and opus-4-7 (04-20) -> 04-08
-        XCTAssertEqual(report.chronicleMatches[1].firstDate, "2026-04-08")
-        // 2026.09 GPT-6 Astra was not used -> nil (must NOT falsely match gpt-6.3-astra)
-        XCTAssertNil(report.chronicleMatches[4].firstDate)
-        XCTAssertFalse(report.chronicleMatches[4].isMatched)
-        // 2026.12 GPT-6.3 Astra matched on 2026-12-12
-        XCTAssertEqual(report.chronicleMatches[6].firstDate, "2026-12-12")
+        XCTAssertEqual(report.chronicleMatches.count, chronicle.nodes.count)
+        for events in [report.chronicleMatches, report.chronicleMatches.filter { $0.node.category == .agent },
+                       report.chronicleMatches.filter { $0.node.category == .model }] {
+            let graph = ChronicleGraph(events)
+            for (vendor, indices) in Dictionary(grouping: events.indices, by: { events[$0].node.vendor }) {
+                let paths = graph.branches.filter { $0.vendor == vendor }
+                XCTAssertEqual(paths.count, indices.count > 1 ? 1 : 0)
+                if let path = paths.first {
+                    XCTAssertEqual(path.start, indices.first)
+                    XCTAssertEqual(path.end, indices.last)
+                }
+            }
+            for index in events.indices {
+                let lanes = graph.branches.filter { ($0.start...$0.end).contains(index) }.map(\.lane)
+                XCTAssertEqual(Set(lanes).count, lanes.count)
+            }
+        }
+        XCTAssertTrue(report.chronicleMatches.allSatisfy { match in
+            match.node.category == .model ? match.matchedClient == nil : match.matchedModel == nil
+        })
+        XCTAssertTrue(report.chronicleMatches.contains { $0.matchedClient == "codex" && $0.firstDate == "2026-01-09" })
+        XCTAssertTrue(report.chronicleMatches.contains { $0.matchedModel == "claude-opus-4-7" && $0.firstDate == "2026-04-20" })
+        XCTAssertTrue(AnnualRecapReport.modelMatches("openai/gpt-5.4-2026-03-05", pattern: "gpt-5.4"))
+        XCTAssertFalse(AnnualRecapReport.modelMatches("gpt-5.4-mini", pattern: "gpt-5.4"))
     }
 
     // MARK: - 5. Empty & Light User Graceful Degradation

@@ -1,6 +1,6 @@
-// [INPUT]: Calibrated usage bursts and representative previews, drum crossings, visible glass steps, flap landings, tube ignition, stalled sessions, theme and sound preferences.
-// [OUTPUT]: Localized playback failures, independent one-shot effects and previews, with retry after playback fails.
-// [POS]: Separate players for usage pulses, rolling, preview and stall alerts. No persistent audio engine.
+// [INPUT]: HUD readings, ticks, preview, alert and sound preference changes on the main actor.
+// [OUTPUT]: Serialized one-shot playback with separate alert status and no audio I/O on the UI thread.
+// [POS]: HUDSound owns scheduling and observation. HUDSoundOutput owns AVAudioPlayer and PCM state.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import AVFoundation
@@ -11,14 +11,131 @@ final class HUDSound {
     static let shared = HUDSound()
     private(set) var error: String?
     private(set) var stallError: String?
-    @ObservationIgnored private var stallPlayer: AVAudioPlayer?
-    @ObservationIgnored private var rollPlayer: AVAudioPlayer?
-    @ObservationIgnored private var previewPlayer: AVAudioPlayer?
-    @ObservationIgnored private var nextTickTime: TimeInterval = 0
-    @ObservationIgnored private var sample: Sample = .drum
-    @ObservationIgnored private var drivePlayer: AVAudioPlayer?
-    @ObservationIgnored private var voice: HUDUsageSound.Voice?
-    @ObservationIgnored private var retryDriveAt: TimeInterval = 0
+
+    private enum Channel { case tick, drive, preview, stall }
+    private let output: HUDSoundOutput
+    private let queue: DispatchQueue?
+    @ObservationIgnored private var pending: [Channel: DispatchWorkItem] = [:]
+    @ObservationIgnored private var theme: HUDTheme?
+    @ObservationIgnored private var nextTick: TimeInterval = 0
+    @ObservationIgnored private var nextDrive: TimeInterval = 0
+
+    convenience init() {
+        self.init(queue: DispatchQueue(label: "ee.ryek.tokenory.hud-sound", qos: .userInitiated),
+                  playback: { $0.play() })
+    }
+
+    init(queue: DispatchQueue, playback: @escaping @Sendable (AVAudioPlayer) -> Bool) {
+        self.queue = queue
+        self.output = HUDSoundOutput(startPlayback: playback)
+    }
+
+    // Synchronous test doubles can inspect their players on the invoking actor.
+    init(startPlayback: @escaping (AVAudioPlayer) -> Bool) {
+        queue = nil
+        output = HUDSoundOutput(startPlayback: startPlayback)
+    }
+
+    private func cancel(_ channel: Channel) {
+        pending.removeValue(forKey: channel)?.cancel()
+    }
+
+    private func submit(_ channel: Channel? = nil,
+                        _ action: @escaping @Sendable (HUDSoundOutput) -> Bool?) {
+        guard let queue else {
+            if let success = action(output) { report(success, stall: channel == .stall) }
+            return
+        }
+        // A busy output device must not replay a backlog of ticks after it recovers.
+        let item = DispatchWorkItem { @Sendable [weak self, output] in
+            guard let success = action(output) else { return }
+            Task { @MainActor [weak self] in self?.report(success, stall: channel == .stall) }
+        }
+        if let channel {
+            cancel(channel)
+            pending[channel] = item
+        }
+        queue.async(execute: item)
+    }
+
+    private func report(_ success: Bool, stall: Bool) {
+        let issue = success ? nil : L("hud.sound.unavailable")
+        if stall { stallError = issue } else { error = issue }
+    }
+
+    private func select(_ next: HUDTheme) {
+        guard next != theme else { return }
+        theme = next
+        nextTick = 0
+        nextDrive = 0
+        cancel(.tick)
+        cancel(.drive)
+        cancel(.preview)
+        submit { $0.select(next); return nil }
+    }
+
+    func update(preferences: HUDPreferences) {
+        select(preferences.theme)
+        let volume = Float(preferences.volume)
+        let enabled = preferences.soundEnabled && volume > 0
+        if !enabled { cancel(.tick); cancel(.drive); cancel(.preview) }
+        if volume == 0 { cancel(.stall) }
+        submit { $0.update(volume: volume, enabled: enabled); return nil }
+    }
+
+    func tick(preferences: HUDPreferences, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        select(preferences.theme)
+        guard preferences.soundEnabled, preferences.volume > 0, now >= nextTick else { return }
+        nextTick = now + (theme == .mechanical || theme == .liquidGlass ? 0.04 : 0.08)
+        let volume = Float(preferences.volume)
+        submit(.tick) { $0.tick(volume: volume, now: now) }
+    }
+
+    func drive(_ plan: HUDUsageSound, preferences: HUDPreferences,
+               now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        select(preferences.theme)
+        guard preferences.soundEnabled, preferences.volume > 0, now >= nextDrive,
+              theme == .rams || theme == .nixie else { return }
+        nextDrive = now + 0.08
+        let volume = Float(preferences.volume)
+        submit(.drive) { $0.drive(plan, volume: volume, now: now) }
+    }
+
+    func preview(preferences: HUDPreferences) {
+        update(preferences: preferences)
+        guard preferences.soundEnabled, preferences.volume > 0 else { return }
+        let volume = Float(preferences.volume)
+        submit(.preview) { $0.preview(volume: volume) }
+    }
+
+    func playStallAlert(theme: HUDTheme, volume: Double = HUDPreferences.shared.volume) {
+        guard volume > 0 else { return }
+        submit(.stall) { $0.alert(theme: theme, volume: Float(volume)) }
+    }
+
+    func stop() {
+        cancel(.drive)
+        cancel(.tick)
+        submit { $0.stop(); return nil }
+    }
+
+    func stopTick() {
+        cancel(.tick)
+        submit { $0.stopTick(); return nil }
+    }
+}
+
+// Confined to one serial queue, or to the main actor for injected synchronous test doubles.
+// No player or mutable audio state crosses the queue boundary.
+private final class HUDSoundOutput: @unchecked Sendable {
+    private var stallPlayer: AVAudioPlayer?
+    private var rollPlayer: AVAudioPlayer?
+    private var previewPlayer: AVAudioPlayer?
+    private var drivePlayer: AVAudioPlayer?
+    private var voice: HUDUsageSound.Voice?
+    private var retryTickAt: TimeInterval = 0
+    private var retryDriveAt: TimeInterval = 0
+    private var sample: Sample = .drum
     private enum Sample: String {
         case drum = "HUDDrumClick"
         case flap = "HUDRamsFlap"
@@ -27,12 +144,12 @@ final class HUDSound {
     }
     private let startPlayback: (AVAudioPlayer) -> Bool
 
-    init(startPlayback: @escaping (AVAudioPlayer) -> Bool = { $0.play() }) {
+    init(startPlayback: @escaping (AVAudioPlayer) -> Bool) {
         self.startPlayback = startPlayback
     }
 
-    private func selectSample(_ preferences: HUDPreferences) {
-        let next: Sample = switch preferences.theme {
+    func select(_ theme: HUDTheme) {
+        let next: Sample = switch theme {
         case .mechanical: .drum
         case .rams: .flap
         case .nixie: .relay
@@ -42,35 +159,30 @@ final class HUDSound {
         stop()
         voice = nil
         retryDriveAt = 0
+        retryTickAt = 0
         previewPlayer?.stop()
         rollPlayer = nil
         previewPlayer = nil
-        nextTickTime = 0
         sample = next
     }
 
-    func update(preferences: HUDPreferences) {
-        selectSample(preferences)
-        let vol = Float(preferences.volume)
-        stallPlayer?.volume = vol
-        if vol == 0 { stallPlayer?.stop() }
-        drivePlayer?.volume = vol
-        rollPlayer?.volume = vol
-        previewPlayer?.volume = vol
-        if !preferences.soundEnabled || preferences.volume == 0 {
+    func update(volume: Float, enabled: Bool) {
+        stallPlayer?.volume = volume
+        if volume == 0 { stallPlayer?.stop() }
+        drivePlayer?.volume = volume
+        rollPlayer?.volume = volume
+        previewPlayer?.volume = volume
+        if !enabled {
             stop()
             previewPlayer?.stop()
         }
     }
 
-    func tick(preferences: HUDPreferences, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        selectSample(preferences)
-        guard preferences.soundEnabled, preferences.volume > 0, now >= nextTickTime else { return }
-        rollPlayer = play(rollPlayer, volume: preferences.volume, asset: sample.rawValue)
-        error = rollPlayer == nil ? L("hud.sound.unavailable") : nil
-        // Avoid asking for an unavailable output on each drum crossing.
-        let spacing = sample == .drum || sample == .glass ? 0.04 : 0.08
-        nextTickTime = now + (rollPlayer == nil ? 1 : spacing)
+    func tick(volume: Float, now: TimeInterval) -> Bool? {
+        guard now >= retryTickAt else { return nil }
+        rollPlayer = play(rollPlayer, volume: volume, asset: sample.rawValue)
+        if rollPlayer == nil { retryTickAt = now + 1 }
+        return rollPlayer != nil
     }
 
     private func burstPlayer(_ plan: HUDUsageSound, preview: Bool) -> AVAudioPlayer? {
@@ -82,35 +194,27 @@ final class HUDSound {
         return try? AVAudioPlayer(data: data, fileTypeHint: AVFileType.wav.rawValue)
     }
 
-    // One short buffer per reading. A landing or relay click never cuts off its drive.
-    func drive(_ plan: HUDUsageSound, preferences: HUDPreferences,
-               now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        selectSample(preferences)
-        guard preferences.soundEnabled, preferences.volume > 0, now >= retryDriveAt,
-              sample == .flap || sample == .relay else { return }
+    func drive(_ plan: HUDUsageSound, volume: Float, now: TimeInterval) -> Bool? {
+        guard now >= retryDriveAt else { return nil }
         drivePlayer?.stop()
         drivePlayer = nil
         if let player = burstPlayer(plan, preview: false) {
-            player.volume = Float(preferences.volume)
+            player.volume = volume
             if startPlayback(player) { drivePlayer = player }
         }
-        retryDriveAt = now + (drivePlayer == nil ? 1 : 0.08)
-        error = drivePlayer == nil ? L("hud.sound.unavailable") : nil
+        if drivePlayer == nil { retryDriveAt = now + 1 }
+        return drivePlayer != nil
     }
 
-    func preview(preferences: HUDPreferences) {
-        update(preferences: preferences)
-        guard preferences.soundEnabled, preferences.volume > 0 else { return }
+    func preview(volume: Float) -> Bool {
         if previewPlayer == nil {
             previewPlayer = burstPlayer(HUDUsageSound(tokens: 190_000, speed: 32, elapsed: nil), preview: true)
         }
-        previewPlayer = play(previewPlayer, volume: preferences.volume, asset: sample.rawValue)
-        error = previewPlayer == nil ? L("hud.sound.unavailable") : nil
+        previewPlayer = play(previewPlayer, volume: volume, asset: sample.rawValue)
+        return previewPlayer != nil
     }
 
-    // Stall alerts have their own switch. Rolling and preview activity must not interrupt them.
-    func playStallAlert(theme: HUDTheme, volume: Double = HUDPreferences.shared.volume) {
-        guard volume > 0 else { return }
+    func alert(theme: HUDTheme, volume: Float) -> Bool {
         let asset: String = switch theme {
         case .mechanical: "HUDMechanicalStall"
         case .rams: "HUDRamsStall"
@@ -119,7 +223,7 @@ final class HUDSound {
         }
         stallPlayer?.stop()
         stallPlayer = play(nil, volume: volume, asset: asset)
-        stallError = stallPlayer == nil ? L("hud.sound.unavailable") : nil
+        return stallPlayer != nil
     }
 
     func stop() {
@@ -128,15 +232,11 @@ final class HUDSound {
         stopTick()
     }
 
-    func stopTick() {
-        rollPlayer?.stop()
-    }
+    func stopTick() { rollPlayer?.stop() }
 
-    // Use the player's start result for retry. AVAudioPlayerNode.play() previously
-    // raised an Objective-C exception that Swift's catch could not handle.
-    private func play(_ existing: AVAudioPlayer?, volume: Double, asset: String) -> AVAudioPlayer? {
+    private func play(_ existing: AVAudioPlayer?, volume: Float, asset: String) -> AVAudioPlayer? {
         guard let player = existing ?? makePlayer(named: asset) else { return nil }
-        player.volume = Float(volume)
+        player.volume = volume
         player.currentTime = 0
         return startPlayback(player) ? player : nil
     }

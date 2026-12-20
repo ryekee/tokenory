@@ -1,7 +1,8 @@
 # macos/TokenoryTests/
 > L2 | Parent: ../../AGENTS.md
 
-UpdateNoticeTests.swift 和 UpdateOutcomeTests.swift: 验证双语图文和动效条、通告滚动与关闭、首次迁移、取消、失败和重复启动。
+AnnualRecapTests.swift 验证 CloudKit 版本和撤回、跨年样本、设备多选与撤权、合并峰值、编年史分类与匹配、八类人物资源、后台 PNG 写入和海报像素尺寸。DeviceCloudSyncTests.swift 验证仅有普通快照的 Mac 及年度文件替换。
+UpdateNoticeTests.swift 和 UpdateOutcomeTests.swift: 验证双语图文和动效条、非激活面板的定位与焦点、通告滚动与关闭、首次迁移、取消、失败和重复启动。
 ConversationTests.swift: 今日样本使用系统时区并覆盖本地午夜。在隔离账本和实际 worker 上检查中英文窗口的独立侧栏导航、对话分组及当前、已中止、已完成回合的列对齐、长短耗时与计时刷新、测速列表的请求数列、截断标题提示、隔离剪贴板复制会话 ID、菜单三列定位与跳转、按本轮启动时间排列及刷新时行位置稳定、刷新时其他对话行复用、会话增减时的弹窗高度与顶边、屏幕限高、快速返回和上层滚动恢复、Claude 和 Codex 同 ID 并行时的两处入口与独立结束、活动更新与静默过期、记录与测速翻页、计价、增量用量、回合完成及离页停查。
 BrandPresentationTests.swift: 验证品牌映射、模板资源、Gemini 图标的原生绘制面积及金额格式。
 DeviceUsageSnapshotTests.swift: 验证整台设备替换、跨设备数值累加、按日期/模型去重计数、子代理筛选、Antigravity App/CLI 归属和旧版快照兼容性，以及跨代快照的下月预测、请求样本、每日均值与零 Token 请求的缺价。
@@ -16,7 +17,7 @@ DeviceCloudSyncTests.swift: 验证独立设备授权、暂停与撤回、请求�
 GlassHUDTests.swift: 核对紧凑模式中英文 Token 缩写、单位进位和双表等宽。验证可见读数与轻触声同步、静音和切换指标时停止。液态玻璃组合、分离、紧凑模式、明细、冷却和中断收回。
 NixieHUDTests.swift: 验证辉光主题选择、固定管位、暗管、零美元、并发灯与 Fast 灯的实际颜色、数字管点亮、长数字扩宽、拨杆、音效开关与冷却。
 RamsPanelTests、RamsFlapTests、RamsDialTests、RamsSoundTests: 验证拉姆斯费用与 Tokens 翻片配色、布局与按键、翻片中断、并发分档、计数窗和主题音效切换。
-HUDTests.swift 用静音播放器验证落片声停止后脉冲仍能播完。RamsSoundTests.swift 验证九档边界、常用速度区间、时长、峰值和播放重试。UsageStoreTests.swift 通过真实日志追加核对费用不足一分时的发声与静音。
+HUDTests.swift 用静音播放器验证落片声停止后脉冲仍能播完。RamsSoundTests.swift 验证九档边界、常用速度区间、时长、峰值、播放重试和过期声音取消。UsageStoreTests.swift 通过真实日志追加核对费用不足一分时的发声与静音。
 RamsSoundTests.swift 与 PairedHUDTests.swift 覆盖主题停滞音、重试、阈值、去重、警示和恢复期间时速表保持可见。
 PairedHUDTests.swift: 验证紧凑版切换指标时双表与拨杆位置不变、主题切换、双表、冷却、数据订阅和明细展开。
 CompactMechanicalHUDTests.swift: 验证紧凑机械双键与长读数。
