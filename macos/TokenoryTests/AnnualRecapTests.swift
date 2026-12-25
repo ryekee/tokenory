@@ -1,5 +1,5 @@
 // [INPUT]: Synthetic wire JSON, legacy cloud manifests, multi-Mac annual recap payloads, and bundled 2026 chronicle.
-// [OUTPUT]: Verification of wire decoding, versioned CloudKit sync, atomic withdrawal, device selection, deterministic multi-Mac merge, chronicle matching, and light-user degradation.
+// [OUTPUT]: Verification of wire decoding, versioned CloudKit sync, atomic withdrawal, device selection, deterministic multi-Mac merge, chronicle matching, light-user degradation and cover motion lifetime.
 import AppKit
 import SwiftUI
 import XCTest
@@ -38,6 +38,54 @@ private actor FakeRecapCloud: DeviceCloudTransport {
 }
 
 final class AnnualRecapTests: XCTestCase {
+    @MainActor func testCoverChangesGlyphsAndStopsWhenRemoved() async throws {
+        var opened = false
+        let root = AnnualRecapRootView(onSelectYear: { _ in }, onSelectDevice: { _ in },
+                                       onSelectChapter: { _ in }, onPrev: {}, onNext: {})
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 720),
+                              styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.titlebarAppearsTransparent = true
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = root
+        defer { window.close() }
+        window.center()
+        root.updateYears([2026, 2025], selected: 2026)
+        root.updateChrome(chapter: 0, scope: AnnualRecapScope(), accent: .systemGreen, showDock: false)
+        let cover = AnnualRecapCover(year: 2026, activeDays: 268) { opened = true }
+        root.setStageContent(cover)
+        window.orderFrontRegardless()
+        root.layoutSubtreeIfNeeded()
+        let streams = try XCTUnwrap(cover.layer?.sublayers?.first?.sublayers)
+        XCTAssertFalse(streams.isEmpty)
+        cover.setMotion(true)
+        let first = try XCTUnwrap(streams.first)
+        let change = try XCTUnwrap(first.animation(forKey: "change") as? CAKeyframeAnimation)
+        XCTAssertNotNil(first.animation(forKey: "fall"))
+        XCTAssertEqual(change.calculationMode, .discrete)
+        let frames = try XCTUnwrap(change.values as? [CGImage])
+        XCTAssertGreaterThan(frames.count, 1)
+        XCTAssertNotEqual(frames[0].dataProvider?.data as Data?, frames[1].dataProvider?.data as Data?)
+        if let folder = ProcessInfo.processInfo.environment["TOKENORY_COVER_PROOF"] {
+            let id = URL(fileURLWithPath: folder).appendingPathComponent("window")
+            try String(window.windowNumber).write(to: id, atomically: true, encoding: .utf8)
+            try await Task.sleep(for: .seconds(10))
+        }
+        cover.setMotion(false)
+        XCTAssertTrue(streams.allSatisfy { $0.animationKeys()?.isEmpty != false })
+        window.setContentSize(NSSize(width: 960, height: 640))
+        root.layoutSubtreeIfNeeded()
+        XCTAssertEqual(cover.frame.size, root.bounds.size)
+        let button = try XCTUnwrap(cover.subviews.compactMap { $0 as? NSButton }.first)
+        XCTAssertTrue(cover.bounds.contains(button.frame))
+        button.performClick(nil)
+        XCTAssertTrue(opened)
+        cover.setMotion(true)
+        root.clearStage()
+        XCTAssertNil(first.animation(forKey: "change"))
+        XCTAssertNil(first.animation(forKey: "fall"))
+    }
+
     @MainActor func testTitleGradientStaysInsideItsTile() throws {
         let tile = AnnualRecapCenterPosterView(
             palette: .scene(6), year: 2026, kicker: "", title: "", subtitle: ""
@@ -619,11 +667,11 @@ final class AnnualRecapTests: XCTestCase {
         XCTAssertEqual(reportAB.crownSpans[1].model, "claude-opus-4-8")
         XCTAssertEqual(reportAB.crownSpans[1].tokens, 1_500_000)
 
-        // Subagents summed across Macs (35 + 25 = 60 >= 50 -> orchestrator persona)
+        // Subagents summed across Macs (35 + 25 = 60); fewer than 7 active days stays starter.
         XCTAssertEqual(reportAB.subagents.total, 60)
         XCTAssertEqual(reportAB.subagents.codexMaxDepth, 3)
         XCTAssertEqual(reportAB.subagents.codexPeakCount, 35)
-        XCTAssertEqual(reportAB.persona.id, "orchestrator")
+        XCTAssertEqual(reportAB.persona.id, "starter")
         XCTAssertTrue(reportAB.hasSubagents)
         XCTAssertTrue(reportAB.hasEffortData)
         XCTAssertTrue(reportAB.hasLateNightData)
@@ -812,5 +860,50 @@ final class AnnualRecapTests: XCTestCase {
         XCTAssertFalse(lightReport.hasChronicle)
         XCTAssertFalse(lightReport.personalMilestones.isEmpty)
         XCTAssertEqual(lightReport.persona.id, "starter")
+    }
+
+    func testPersonaPrefersDominantTraitOverModestSubagentCount() throws {
+        let template = try JSONEncoder().encode(wirePayload())
+        func buildReport(
+            days: Int,
+            subagentsTotal: Int,
+            nightRatio: Double = 0,
+            cacheHit: Double = 0.2,
+            highEffort: Int = 0
+        ) throws -> AnnualRecapReport {
+            var data = try XCTUnwrap(JSONSerialization.jsonObject(with: template) as? [String: Any])
+            let perDay = 20_000_000
+            let total = days * perDay
+            let daily = Dictionary(uniqueKeysWithValues: (0..<days).map { day in
+                let date = Date(timeIntervalSince1970: 1_767_225_600 + Double(day * 86400))
+                return (String(date.ISO8601Format().prefix(10)), perDay)
+            })
+            data["dailyTokens"] = daily
+            data["totalTokens"] = total
+            let cacheRead = Int(Double(total) * cacheHit)
+            data["totalCacheRead"] = cacheRead
+            data["totalInput"] = total - cacheRead
+            data["effortCounts"] = highEffort > 0 ? ["high": highEffort] : [:]
+            var hours = Array(repeating: 0, count: 24)
+            let nightTokens = Int(Double(total) * nightRatio)
+            hours[1] = nightTokens
+            hours[14] = total - nightTokens
+            data["hourlyTokens"] = hours
+            var agents = try XCTUnwrap(data["subagents"] as? [String: Any])
+            agents["total"] = subagentsTotal
+            agents["codexTotal"] = subagentsTotal
+            data["subagents"] = agents
+            let payload = try JSONDecoder().decode(AnnualRecapDevicePayload.self, from: JSONSerialization.data(withJSONObject: data))
+            return AnnualRecapReport.merge(payloads: [payload], year: 2026, chronicle: nil)
+        }
+
+        // 54 subagents over 61 days (~0.89/day) must not hijack into Feynman.
+        XCTAssertEqual(try buildReport(days: 61, subagentsTotal: 54, nightRatio: 0.42).persona.id, "nightOwl")
+        XCTAssertEqual(try buildReport(days: 61, subagentsTotal: 54).persona.id, "marathoner")
+        XCTAssertEqual(try buildReport(days: 24, subagentsTotal: 54).persona.id, "builder")
+        // Genuine heavy orchestrator still earns Feynman even alongside a long streak.
+        XCTAssertEqual(try buildReport(days: 61, subagentsTotal: 1200, nightRatio: 0.26).persona.id, "orchestrator")
+        // Strongest specialist trait wins when multiple traits qualify.
+        XCTAssertEqual(try buildReport(days: 90, subagentsTotal: 180, cacheHit: 0.91).persona.id, "marathoner")
     }
 }

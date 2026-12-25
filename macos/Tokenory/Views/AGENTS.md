@@ -1,7 +1,7 @@
 # macos/Tokenory/Views/
 > L2 | Parent: ../../../AGENTS.md
 
-AnnualRecapWindowController.swift、AnnualRecapCharts.swift、AnnualRecapPoster.swift 和 AnnualRecapPosterExporter.swift 负责多选 Mac 和年度切换、七幕回顾与双比例海报。当前预览供分享和保存复用，选定目标路径后在后台编码 PNG。编年史左侧按厂商画分支，筛选模型和 Agent 工具后重排，点击事件展开并高亮同厂商路径，薄荷绿圆环表示账本有对应记录，右侧独立展示个人里程碑，AnnualRecapPrismView.swift 将标题卡渐变限制在卡片内，设备菜单标注使用普通快照的基础统计，物理学家卡片预览和导出共用版式和 App 图标。
+AnnualRecapCover.swift 在独立封面用预绘制的字符帧做下落与切换，按可见性和减少动态效果设置启停。AnnualRecapWindowController.swift、AnnualRecapCharts.swift、AnnualRecapPoster.swift 和 AnnualRecapPosterExporter.swift 负责多选 Mac 和年度切换、七幕回顾与双比例海报。当前预览供分享和保存复用，选定目标路径后在后台编码 PNG。编年史左侧按厂商画分支，筛选模型和 Agent 工具后重排，点击事件展开并高亮同厂商路径，薄荷绿圆环表示账本有对应记录，右侧独立展示个人里程碑，AnnualRecapPrismView.swift 将标题卡渐变限制在卡片内，设备菜单标注使用普通快照的基础统计，物理学家卡片预览和导出共用版式和 App 图标。
 ConversationsView.swift: 无数据时居中展示错误，保留已加载列表时在侧栏提供重试。侧栏的「对话」按工具展示进行中与最近对话。两组共用模型、时间和请求数的列位置。进行中展示包含并行子代理的总吞吐量，未回报时显示「—」。其他工具的平均速度与工时只取已完成的测速样本。回合列表按模型、耗时和请求数对齐，当前耗时在原列更新。其他工具的测速列表单列耗时，标题下的模型和请求数对齐。仅截断标题提示全文，详情标题旁可复制会话 ID。累计读数下方展示 Codex 回合或其他工具的用量记录，平均速度可展开独立测速回合，计价复用 RecordsView 的面板。目标页数据就绪后进行可打断的进退过渡，返回时恢复上层滚动位置。
 UpdateNotice.swift: 顶部展示三张年度回顾人物插画。自动通告居中于鼠标所在屏幕，不激活应用。切换应用后倒计时继续。通用设置可回看。悬停整行触发独立图标动效，停留时暂停倒计时。失败面板持续提供重试和下载。
 IconMotion.swift: 按下时播放本地 20 帧单色或双色动效，键盘和辅助功能走同一入口。保留按钮尺寸，状态替换和隐藏会停止播放。

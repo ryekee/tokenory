@@ -1300,7 +1300,7 @@ struct AnnualRecapReport: Sendable, Equatable {
         clientCount: Int,
         modelCount: Int
     ) -> Persona {
-        if totalTokens == 0 || (activeDays < 7 && subagents.total < 50) {
+        if totalTokens == 0 || activeDays < 7 {
             return Persona(
                 id: "starter",
                 titleZh: "初探行者",
@@ -1309,66 +1309,100 @@ struct AnnualRecapReport: Sendable, Equatable {
                 subtitleEn: "Just lit the ledger—your AI workflow is getting started."
             )
         }
-        if subagents.total >= 50 {
-            return Persona(
+
+        // Score every qualified specialist trait on a comparable ~1.0–3.9 scale so the user's
+        // most distinctive habit wins instead of an early threshold short-circuiting everyone.
+        var candidates: [(score: Double, persona: Persona)] = []
+        let days = Double(max(1, activeDays))
+
+        let subagentsPerDay = Double(subagents.total) / days
+        if (subagents.total >= 150 && subagentsPerDay >= 3.0)
+            || (subagents.total >= 500 && subagentsPerDay >= 1.5) {
+            let density = min(2.0, max(0, (subagentsPerDay - 3.0) / 7.0))
+            let volume = min(1.0, max(0, log10(Double(subagents.total) / 150.0)))
+            candidates.append((1.0 + density + volume, Persona(
                 id: "orchestrator",
                 titleZh: "全天候架构师",
                 titleEn: "The 24/7 Architect",
                 subtitleZh: "今年，你启动了 \(subagents.total) 次子代理。",
                 subtitleEn: "You started subagents \(subagents.total) times this year."
-            )
+            )))
         }
+
         let hourlySum = hourlyTokens.reduce(0, +)
         let nightSum = hourlyTokens.count == 24
             ? hourlyTokens[0] + hourlyTokens[1] + hourlyTokens[2] + hourlyTokens[3] + hourlyTokens[4] + hourlyTokens[23]
             : 0
-        if hourlySum > 0, Double(nightSum) / Double(hourlySum) >= 0.25 {
-            return Persona(
-                id: "nightOwl",
-                titleZh: "深夜织码人",
-                titleEn: "The Night Owl",
-                subtitleZh: "你的用量有四分之一以上集中在深夜。",
-                subtitleEn: "At least a quarter of your tokens were used late at night."
-            )
+        if hourlySum > 0 {
+            let nightShare = Double(nightSum) / Double(hourlySum)
+            if nightShare >= 0.25 {
+                let score = 1.0 + min(2.5, (nightShare - 0.25) / 0.12)
+                candidates.append((score, Persona(
+                    id: "nightOwl",
+                    titleZh: "深夜织码人",
+                    titleEn: "The Night Owl",
+                    subtitleZh: "你的用量有四分之一以上集中在深夜。",
+                    subtitleEn: "At least a quarter of your tokens were used late at night."
+                )))
+            }
         }
+
         let effortTotal = effortCounts.values.reduce(0, +)
         let highEffort = (effortCounts["high"] ?? 0) + (effortCounts["xhigh"] ?? 0) + (effortCounts["max"] ?? 0) + (effortCounts["ultra"] ?? 0)
-        if effortTotal >= 20, Double(highEffort) / Double(effortTotal) >= 0.50 {
-            return Persona(
-                id: "deepReasoner",
-                titleZh: "深度推理者",
-                titleEn: "The Deep Reasoner",
-                subtitleZh: "偏爱高档位深度思考，用算力换取架构级确定性。",
-                subtitleEn: "Dialed into deep reasoning tiers to solve the hardest problems cleanly."
-            )
+        if effortTotal >= 30 {
+            let highShare = Double(highEffort) / Double(effortTotal)
+            if highShare >= 0.55 {
+                let shareBonus = min(2.0, (highShare - 0.55) / 0.18)
+                let volumeBonus = min(0.8, max(0, log10(Double(max(1, highEffort)) / 30.0) * 0.5))
+                candidates.append((1.0 + shareBonus + volumeBonus, Persona(
+                    id: "deepReasoner",
+                    titleZh: "深度推理者",
+                    titleEn: "The Deep Reasoner",
+                    subtitleZh: "偏爱高档位深度思考，用算力换取架构级确定性。",
+                    subtitleEn: "Dialed into deep reasoning tiers to solve the hardest problems cleanly."
+                )))
+            }
         }
+
         if cacheHitRate >= 0.90, totalTokens >= 100_000_000 {
-            return Persona(
+            let score = 1.0 + min(2.5, (cacheHitRate - 0.90) / 0.032)
+            candidates.append((score, Persona(
                 id: "cacheArchitect",
                 titleZh: "缓存精算师",
                 titleEn: "The Cache Architect",
                 subtitleZh: "超高上下文命中率，把每一轮推理都压榨出极致复利。",
                 subtitleEn: "Sky-high context reuse turning long sessions into compounding leverage."
-            )
+            )))
         }
+
         if longestStreak >= 30 {
-            return Persona(
+            let streakBonus = min(2.2, Double(longestStreak - 30) / 30.0)
+            let spanBonus = min(0.6, Double(max(0, activeDays - 60)) / 180.0)
+            candidates.append((1.0 + streakBonus + spanBonus, Persona(
                 id: "marathoner",
                 titleZh: "长跑建设者",
                 titleEn: "The Marathon Builder",
                 subtitleZh: "日复一日的持续交付，把 AI 编织进了工程肌肉记忆。",
                 subtitleEn: "Day after day of steady shipping—AI woven into engineering muscle memory."
-            )
+            )))
         }
+
         if modelCount >= 8, clientCount >= 3 {
-            return Persona(
+            let modelBonus = min(1.8, Double(modelCount - 8) / 8.0)
+            let clientBonus = min(1.0, Double(clientCount - 3) / 4.0)
+            candidates.append((1.0 + modelBonus + clientBonus, Persona(
                 id: "explorer",
                 titleZh: "前沿探索者",
                 titleEn: "The Frontier Explorer",
                 subtitleZh: "第一时间试跑每一代新模型与工具，始终站在浪潮前排。",
                 subtitleEn: "First in line for every new model and tool—always riding the frontier."
-            )
+            )))
         }
+
+        if let winner = candidates.max(by: { lhs, rhs in lhs.score < rhs.score }) {
+            return winner.persona
+        }
+
         return Persona(
             id: "builder",
             titleZh: "稳健建造者",

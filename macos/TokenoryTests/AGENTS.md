@@ -1,7 +1,7 @@
 # macos/TokenoryTests/
 > L2 | Parent: ../../AGENTS.md
 
-AnnualRecapTests.swift 验证 CloudKit 版本和撤回、跨年样本、设备多选与撤权、合并峰值、编年史分类与匹配、八类人物资源、后台 PNG 写入和海报像素尺寸。DeviceCloudSyncTests.swift 验证仅有普通快照的 Mac 及年度文件替换。
+AnnualRecapTests.swift 验证封面字符变换、播放启停、进入按钮和窗口缩放，以及 CloudKit 版本和撤回、跨年样本、设备多选与撤权、合并峰值、编年史分类与匹配、八类人物资源、后台 PNG 写入和海报像素尺寸。DeviceCloudSyncTests.swift 验证仅有普通快照的 Mac 及年度文件替换。
 UpdateNoticeTests.swift 和 UpdateOutcomeTests.swift: 验证双语图文和动效条、非激活面板的定位与焦点、通告滚动与关闭、首次迁移、取消、失败和重复启动。
 ConversationTests.swift: 今日样本使用系统时区并覆盖本地午夜。在隔离账本和实际 worker 上检查中英文窗口的独立侧栏导航、对话分组及当前、已中止、已完成回合的列对齐、长短耗时与计时刷新、测速列表的请求数列、截断标题提示、隔离剪贴板复制会话 ID、菜单三列定位与跳转、按本轮启动时间排列及刷新时行位置稳定、刷新时其他对话行复用、会话增减时的弹窗高度与顶边、屏幕限高、快速返回和上层滚动恢复、Claude 和 Codex 同 ID 并行时的两处入口与独立结束、活动更新与静默过期、记录与测速翻页、计价、增量用量、回合完成及离页停查。
 BrandPresentationTests.swift: 验证品牌映射、模板资源、Gemini 图标的原生绘制面积及金额格式。

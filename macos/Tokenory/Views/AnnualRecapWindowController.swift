@@ -1,5 +1,5 @@
 // [INPUT]: UsageStore (EngineClient + DeviceSyncStore), AnnualRecapReport, AnnualRecapPrismView, AnnualRecapCharts, and AnnualRecapPosterExporter.
-// [OUTPUT]: Selectable yearly sources with basic snapshot coverage marked in the menu. Independent pure-AppKit dark cinema NSWindowController presenting 7 chapters across local and authorized remote years, keyboard navigation, selectable multi-Mac merge, and single-render poster preview, sharing and export.
+// [OUTPUT]: Selectable yearly sources with basic snapshot coverage marked in the menu. Independent pure-AppKit dark cinema NSWindowController presenting an animated cover and 7 chapters across local and authorized remote years, keyboard navigation, selectable multi-Mac merge, and single-render poster preview, sharing and export.
 // [POS]: Top-level controller for the persistent Annual Recap feature.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -274,6 +274,7 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
     private let store: UsageStore
     private var availableYears: [Int] = []
     private var selectedYear: Int = Calendar(identifier: .gregorian).component(.year, from: Date())
+    private var showingCover = true
     private var currentChapter: Int = 0
     private var scope = AnnualRecapScope()
     private var report: AnnualRecapReport? {
@@ -299,8 +300,11 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
 
     func present(year: Int? = nil) {
         AnnualRecapBadge.markViewed()
-        if window == nil {
+        if window == nil || (year != nil && year != selectedYear) {
+            showingCover = true
             currentChapter = 0
+        }
+        if window == nil {
             buildWindow()
         }
         if let year, selectedYear != year {
@@ -384,13 +388,21 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - Navigation & Year Selection
 
     private func stepChapter(_ delta: Int) {
-        guard report != nil else { return }
-        goToChapter((currentChapter + delta + 7) % 7)
+        guard let report, !report.isEmpty else { return }
+        if showingCover {
+            if delta > 0 { goToChapter(0) }
+        } else if currentChapter == 0 && delta < 0 {
+            showingCover = true
+            renderCurrentState()
+        } else {
+            goToChapter((currentChapter + delta + 7) % 7)
+        }
     }
 
     private func goToChapter(_ index: Int) {
         let clamped = max(0, min(6, index))
-        guard clamped != currentChapter || rootView?.stageIsEmpty == true else { return }
+        guard showingCover || clamped != currentChapter || rootView?.stageIsEmpty == true else { return }
+        showingCover = false
         currentChapter = clamped
         renderCurrentState()
     }
@@ -399,6 +411,7 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
         guard year != selectedYear || report == nil else { return }
         selectedYear = year
         scope = AnnualRecapScope()
+        showingCover = true
         currentChapter = 0
         loadRecap(requestedYear: year)
     }
@@ -435,7 +448,11 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
                 }
 
                 self.availableYears = sortedYears.isEmpty ? [chosenYear] : sortedYears
-                if self.selectedYear != chosenYear { self.scope = AnnualRecapScope() }
+                if self.selectedYear != chosenYear {
+                    self.scope = AnnualRecapScope()
+                    self.showingCover = true
+                    self.currentChapter = 0
+                }
                 self.selectedYear = chosenYear
                 self.rootView?.updateYears(self.availableYears, selected: chosenYear)
 
@@ -495,7 +512,7 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
             chapter: currentChapter,
             scope: report == nil ? AnnualRecapScope() : scope,
             accent: palette.accent,
-            showDock: report != nil && !isLoading && loadError == nil && report?.isEmpty == false
+            showDock: !showingCover && report != nil && !isLoading && loadError == nil && report?.isEmpty == false
         )
 
         if isLoading {
@@ -509,6 +526,14 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
         guard let report else { return }
         if report.isEmpty {
             rootView.setStageContent(makeEmptyYearView(year: report.year))
+            return
+        }
+
+        if showingCover {
+            let cover = AnnualRecapCover(year: report.year, activeDays: report.activeDays) { [weak self] in
+                self?.goToChapter(0)
+            }
+            rootView.setStageContent(cover)
             return
         }
 
@@ -1570,7 +1595,7 @@ final class AnnualRecapWindowController: NSWindowController, NSWindowDelegate {
 // MARK: - Root Container View (Backdrop + Top Floating Chrome + Monolith Frame + Bottom Dock)
 
 @MainActor
-private final class AnnualRecapRootView: TopView {
+final class AnnualRecapRootView: TopView {
     private let backdrop = AnnualRecapPrismBackdropView()
     private let topBar = TopView(frame: .zero)
     private let appIcon = NSImageView()
@@ -1651,7 +1676,7 @@ private final class AnnualRecapRootView: TopView {
         monolithShell.layer?.borderWidth = 1
         monolithShell.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
         monolithShell.layer?.masksToBounds = true
-        addSubview(monolithShell)
+        addSubview(monolithShell, positioned: .below, relativeTo: topBar)
 
         addSubview(dock)
     }
@@ -1720,6 +1745,7 @@ private final class AnnualRecapRootView: TopView {
     func updateChrome(chapter: Int, scope: AnnualRecapScope, accent: NSColor, showDock: Bool) {
         chapterLabel.stringValue = String(format: "%02d / 07", chapter + 1)
         updateDevices(scope)
+        chapterLabel.isHidden = !showDock
         dock.isHidden = !showDock
         dock.update(index: chapter, accent: accent)
         needsLayout = true
@@ -1728,6 +1754,11 @@ private final class AnnualRecapRootView: TopView {
     func setStageContent(_ view: NSView) {
         currentStage?.removeFromSuperview()
         currentStage = view
+        let cover = view is AnnualRecapCover
+        backdrop.isHidden = cover
+        monolithShell.layer?.cornerRadius = cover ? 0 : 18
+        monolithShell.layer?.borderWidth = cover ? 0 : 1
+        needsLayout = true
         // Size the stage before installing its constraints.
         layoutSubtreeIfNeeded()
         view.frame = monolithShell.bounds
@@ -1757,7 +1788,7 @@ private final class AnnualRecapRootView: TopView {
         backdrop.frame = bounds
 
         // Top floating pill bar
-        let barW: CGFloat = devicePopup.isHidden ? 290 : 388
+        let barW: CGFloat = (devicePopup.isHidden ? 290 : 388) - (chapterLabel.isHidden ? 62 : 0)
         let barH: CGFloat = 38
         topBar.frame = NSRect(x: floor((bounds.width - barW) / 2), y: 12, width: barW, height: barH)
         appIcon.frame = NSRect(x: 12, y: 9, width: 20, height: 20)
@@ -1771,6 +1802,12 @@ private final class AnnualRecapRootView: TopView {
         let dockW: CGFloat = 368
         let dockH: CGFloat = 44
         dock.frame = NSRect(x: floor((bounds.width - dockW) / 2), y: bounds.height - dockH - 14, width: dockW, height: dockH)
+
+        if currentStage is AnnualRecapCover {
+            monolithShell.frame = bounds
+            currentStage?.frame = monolithShell.bounds
+            return
+        }
 
         // Centered Monolith Frame
         let sidePad: CGFloat = 24

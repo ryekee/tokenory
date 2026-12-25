@@ -4,7 +4,7 @@ Swift 6 + AppKit + Rust + SQLite + Sparkle 2.10.1
 ## 年度回顾
 
 - cli/tokenory/src/annual_recap.rs 与设备快照共用北京时间。年度查询通过独立只读连接串行计算，按账本修订和归档时区复用最近的结果。分享与保存复用当前预览，确认保存后在后台编码 PNG。DeviceSyncStore 在普通同步后按版本更新年度汇总，DeviceCloudSync 原子替换或撤回年度文件。历史内容未变时复用文件，仅更新清单版本。
-- AnnualRecapWindowController 按年份提供本机和有效远端 Mac 多选，基于当年已加载数据重新汇总。远端优先使用匹配的年度文件，缺失时从普通同步快照汇总并标注基础统计。AnnualRecapPoster.swift 和 iOS 同名视图使用一致的八款物理学家插图、个人数据和双语文案。第六幕并列展示个人里程碑与可筛选的模型和工具新闻分支图，并提供官方来源。两端 AnnualRecapTests 用相同的 Rust 样本核对跨年口径和多设备合并。
+- AnnualRecapCover.swift 通过 Core Animation 独立驱动字符下落和替换，封面移除、窗口不可见或系统要求减少动态效果时停播。AnnualRecapWindowController 按年份提供本机和有效远端 Mac 多选，基于当年已加载数据重新汇总。远端优先使用匹配的年度文件，缺失时从普通同步快照汇总并标注基础统计。AnnualRecapPoster.swift 和 iOS 同名视图使用一致的八款物理学家插图、个人数据和双语文案。第六幕并列展示个人里程碑与可筛选的模型和工具新闻分支图，并提供官方来源。两端 AnnualRecapTests 用相同的 Rust 样本核对跨年口径和多设备合并。
 
 ## 模块地图
 - 启动交接：`macos/Tokenory/App/LaunchCoordinator.swift` 按签名、账本与构建号选择保留的应用，旧版只请求正常退出。Rust 的 `writer.lock` 负责最终互斥，worker 和 restore 占用冲突返回 75，`UsageStore` 等待账本释放后重新连接。
