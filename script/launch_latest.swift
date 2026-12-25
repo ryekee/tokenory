@@ -138,8 +138,9 @@ func run() throws {
 
     let open = Process()
     open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    let preview = args.last == "--preview-update"
-    open.arguments = preview ? ["-g", "-a", target.path, "--args", "--preview-update"]
+    let modeArg = args.last ?? "run"
+    let preview = modeArg == "--preview-update" || modeArg == "--preview-update-offer"
+    open.arguments = preview ? ["-g", "-a", target.path, "--args", modeArg]
                              : ["-a", target.path, "--args", "--show-dashboard"]
     try open.run()
     open.waitUntilExit()

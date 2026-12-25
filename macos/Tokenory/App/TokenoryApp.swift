@@ -144,12 +144,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UsageStore.shared.start()
         HUDController.shared.start()
         let arguments = ProcessInfo.processInfo.arguments
+        let previewOffer = arguments.contains("--preview-update-offer")
         let outcome = UpdateChecker.shared.startForApplication(preview: arguments.contains("--preview-update")) {
             UpdateNoticeController.shared.present($0)
         }
-        if let outcome { UpdateNoticeController.shared.present(outcome) }
+        if previewOffer {
+            UpdateChecker.shared.previewOffer()
+        } else if let outcome {
+            UpdateNoticeController.shared.present(outcome)
+        }
         if arguments.contains("--show-dashboard")
-            || (outcome == nil && MenuBarIconStyle.current() == .hidden && !loginLaunch) {
+            || (!previewOffer && outcome == nil && MenuBarIconStyle.current() == .hidden && !loginLaunch) {
             showDashboard()
         }
     }

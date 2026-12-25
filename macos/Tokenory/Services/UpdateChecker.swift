@@ -28,6 +28,7 @@ final class UpdateChecker: NSObject, ObservableObject, SPUStandardUserDriverDele
     let currentVersion: String
     private let baseFeedURL: URL?
     private(set) var updater: SPUUpdater!
+    private var offerDriver: TokenoryUpdateDriver?
     private var outcomes: UpdateOutcomeTracker?
     private var reportFailure: ((UpdateOutcome) -> Void)?
     private var inlineResetTask: Task<Void, Never>?
@@ -36,7 +37,14 @@ final class UpdateChecker: NSObject, ObservableObject, SPUStandardUserDriverDele
         currentVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         baseFeedURL = (bundle.object(forInfoDictionaryKey: "SUFeedURL") as? String).flatMap { URL(string: $0) }
         super.init()
-        let driver = userDriver ?? SPUStandardUserDriver(hostBundle: bundle, delegate: self)
+        let driver: any SPUUserDriver
+        if let userDriver {
+            driver = userDriver
+        } else {
+            let custom = TokenoryUpdateDriver(hostBundle: bundle, delegate: self)
+            offerDriver = custom
+            driver = custom
+        }
         updater = SPUUpdater(hostBundle: bundle, applicationBundle: bundle, userDriver: driver, delegate: self)
         // Public Release Asset API downloads require this content negotiation header.
         updater.httpHeaders = ["Accept": "application/octet-stream"]
@@ -73,6 +81,10 @@ final class UpdateChecker: NSObject, ObservableObject, SPUStandardUserDriverDele
     func check() {
         NSApp.activate(ignoringOtherApps: true)
         updater.checkForUpdates()
+    }
+
+    func previewOffer() {
+        offerDriver?.presentPreview(installed: currentVersion)
     }
 
     /// Probes the appcast silently without presenting Sparkle's modal checking/up-to-date alerts.

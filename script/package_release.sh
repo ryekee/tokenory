@@ -54,5 +54,16 @@ ditto -c -k --keepParent "$APP" "$OUT/$ARCHIVE"
     --download-url-prefix "https://github.com/ryekee/tokenory/releases/download/v$VERSION/" \
     --link "https://github.com/ryekee/tokenory/releases/tag/v$VERSION" "$OUT"
 python3 ./script/release_notes.py "$OUT/release-notes.json" --appcast "$OUT/appcast.xml"
-(cd "$OUT" && shasum -a 256 "$ARCHIVE" appcast.xml > SHA256SUMS.txt)
+DMG="Tokenory-$VERSION$SUFFIX-macOS-arm64.dmg"
+TOKENORY_SIGNING_IDENTITY="$IDENTITY" "./script/build_dmg.sh" "$APP" "$OUT/$DMG"
+xcrun notarytool submit "$OUT/$DMG" --keychain-profile "$PROFILE" --wait --output-format json > "$OUT/notarization-dmg.json"
+python3 - "$OUT/notarization-dmg.json" <<'PY'
+import json, sys
+result = json.load(open(sys.argv[1]))
+if result.get('status') != 'Accepted':
+    raise SystemExit(f"DMG notarization failed: {result}")
+PY
+xcrun stapler staple "$OUT/$DMG"
+xcrun stapler validate "$OUT/$DMG"
+(cd "$OUT" && shasum -a 256 "$ARCHIVE" "$DMG" appcast.xml > SHA256SUMS.txt)
 printf 'Release artifacts: %s\n' "$OUT"
