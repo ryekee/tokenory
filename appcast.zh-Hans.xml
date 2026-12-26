@@ -3,18 +3,24 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.5.0</title>
-            <pubDate>Sun, 20 Dec 2026 17:53:10 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.5.0</link>
-            <sparkle:version>46</sparkle:version>
-            <sparkle:shortVersionString>0.5.0</sparkle:shortVersionString>
+            <title>0.5.1</title>
+            <pubDate>Sat, 26 Dec 2026 21:58:34 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.5.1</link>
+            <sparkle:version>47</sparkle:version>
+            <sparkle:shortVersionString>0.5.1</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.5.0/Tokenory-0.5.0-macOS-arm64.zip" length="28480152" type="application/octet-stream" sparkle:edSignature="T8M8LyNVUUEOCl2n3AqqHNv4A2c+isiJYP++y2JdzhZRGhnhPKAjnQ94CDv9KEUwBo4jwMVN1bj2kjYV19wFAQ==" />
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.5.1/Tokenory-0.5.1-macOS-arm64.zip" length="28626000" type="application/octet-stream" sparkle:edSignature="rcsT76sAFU2KADllBQ+yHYxeygh/Gcw65d3ku2zSycPeBGL6KaE/96iiI06l9b8XtgT2k92QvnQzboI8oOUXDQ==" />
         <description xml:lang="zh-Hans" sparkle:format="markdown">## 新功能
 
-- 在「年度回顾」里合并多台 Mac 的记录，对照行业大事记，分享你的 AI 人格海报。
-- 拉姆斯和辉光 HUD 新增用量音效，节奏随生成速度变化。
+- 打开一段对话，按天查看请求数、Tokens、估算费用和平均速度。跨午夜的回合可按天展开。
+- 模型别名随费率更新，已核实的新名称可自动补价。
+- 新增 DMG 安装包，更新窗口分组显示新功能和修复。
+- 年度回顾根据最突出的使用特点匹配物理学家，并加入新的封面动画。
+
+## 修复
+
+- 修复 Antigravity 中部分 Gemini Helium 和 Hydrogen 用量缺少估算费用的问题。
 </description></item>
     </channel>
 </rss>
