@@ -37,7 +37,7 @@ TARGET="$(git rev-parse HEAD)"
 ./script/package_release.sh "$NOTES"
 ```
 
-脚本在构建前校验通告版本、双语内容、分组、重复项和图标资源，构建后核对实际应用版本及包内通告。检查 Developer ID、CloudKit Production 权限、公证、装订和 Gatekeeper 验收。使用上一正式版内置的 Sparkle 公钥验签最终 ZIP，核对校验和。确认发布提交已在远端主分支，且标签和目标版本无冲突。
+脚本在构建前校验通告版本、双语内容、分组、重复项和图标资源，构建后核对实际应用版本及包内通告。检查 Developer ID、CloudKit Production 权限、公证、装订和 Gatekeeper 验收。使用上一正式版内置的 Sparkle 公钥验签最终 ZIP。分别验证 DMG 的签名、公证和装订，核对 ZIP、DMG 与 appcast.xml 的校验和。确认发布提交已在远端主分支，且标签和目标版本无冲突。
 
 正式新版本沿用下列入口，提交号沿用打包前记录的 `TARGET`。
 
@@ -47,4 +47,4 @@ python3 script/publish_release.py ".build/releases/v$VERSION" --target "$TARGET"
 
 ## 4. 发布后回读
 
-核对 GitHub 最新版、标签对应的提交和公开下载包 SHA-256。检查 `updates` 分支的 `appcast.xml`、`appcast.en.xml` 和 `appcast.zh-Hans.xml` 对应同一构建及签名下载包。核对官网双语页面及部署结果。在隔离副本验证旧版发现更新、安装、重启和新版无更新。用户要自行体验升级时，保留本机正式版供其操作。
+核对 GitHub 最新版、标签对应的提交及公开 ZIP 和 DMG 的 SHA-256。官网手动下载优先使用同一构建的 DMG，自动更新使用 ZIP。检查 `updates` 分支的 `appcast.xml`、`appcast.en.xml` 和 `appcast.zh-Hans.xml` 对应同一构建及签名下载包。核对官网双语页面及部署结果。在隔离副本验证旧版发现更新、安装、重启和新版无更新。用户要自行体验升级时，保留本机正式版供其操作。

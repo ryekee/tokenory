@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish the signed archive, bilingual notes, and Sparkle feeds on GitHub."""
+"""Publish the notarized ZIP and DMG, package checksums, bilingual notes and Sparkle feeds."""
 import argparse
 import hashlib
 import json
@@ -28,6 +28,28 @@ def api(path, payload=None, method=None):
     if payload is not None:
         args += ['--input', '-']
     return json.loads(gh(*args, payload=payload))
+
+
+def package_digests(archive, dmg, feed, sums):
+    """Keep the exact checksum manifest produced after signing and stapling."""
+    digests = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in (archive, dmg, feed)}
+    manifest = sums.read_bytes()
+    if manifest != ''.join(f'{digest}  {p.name}\n' for p, digest in digests.items()).encode():
+        raise ValueError('SHA256SUMS.txt does not match the packaged ZIP, DMG and appcast')
+    digests[sums] = hashlib.sha256(manifest).hexdigest()
+    return digests
+
+
+def verify_assets(release, digests, *, allow_missing=False):
+    assets = {a['name']: a for a in release['assets']}
+    for path, digest in digests.items():
+        asset = assets.get(path.name)
+        if asset is None and allow_missing:
+            continue
+        if (asset is None or asset.get('state') != 'uploaded' or asset.get('size') != path.stat().st_size
+                or asset.get('digest') != 'sha256:' + digest):
+            raise ValueError(f'Missing or mismatched release asset {path.name}, refusing to overwrite')
+    return assets
 
 
 def finalize_feed(feed, asset, version, build, *, draft=False):
@@ -72,6 +94,7 @@ def main():
     version, build = info['CFBundleShortVersionString'], info['CFBundleVersion']
     tag = f'v{version}'
     archive = folder / f'Tokenory-{version}-macOS-arm64.zip'
+    dmg = archive.with_suffix('.dmg')
     feed = folder / 'appcast.xml'
     packaged_feed = feed.read_bytes()
     notes = load_notes(folder / 'release-notes.json')
@@ -79,45 +102,47 @@ def main():
     body = github_markdown(notes)
     body_file = folder / 'release-notes.md'
     body_file.write_text(body, encoding='utf-8')
-    if json.loads((folder / 'notarization.json').read_text())['status'] != 'Accepted':
-        raise ValueError('Notarization has not succeeded')
+    for result in ('notarization.json', 'notarization-dmg.json'):
+        if json.loads((folder / result).read_text()).get('status') != 'Accepted':
+            raise ValueError(f'Notarization has not succeeded in {result}')
+    digests = package_digests(archive, dmg, feed, folder / 'SHA256SUMS.txt')
     subprocess.run(['codesign', '--verify', '--deep', '--strict', str(folder / 'Tokenory.app')], check=True)
-    expected_digest = 'sha256:' + hashlib.sha256(archive.read_bytes()).hexdigest()
+    subprocess.run(['codesign', '--verify', '--strict', str(dmg)], check=True)
     # Draft uploads cannot become the latest feed before all artifacts are ready.
     releases = api('releases?per_page=100')
     release = next((r for r in releases if r['tag_name'] == tag), None)
     if release is None:
-        gh('release', 'create', tag, str(archive), '--repo', REPO, '--target', args.target,
+        gh('release', 'create', tag, *map(str, digests), '--repo', REPO, '--target', args.target,
            '--draft', '--title', f'Tokenory {tag}', '--notes-file', str(body_file))
         releases = api('releases?per_page=100')
         release = next(r for r in releases if r['tag_name'] == tag)
     if release['target_commitish'] != args.target:
         raise ValueError('Existing release targets different source')
-    asset = next((a for a in release['assets'] if a['name'] == archive.name), None)
-    if asset is None or asset.get('digest') != expected_digest:
-        raise ValueError('Remote archive is missing or has a different SHA256; do not overwrite a published binary')
+    # A failed upload can leave a partial draft. Never replace an existing asset.
+    assets = verify_assets(release, digests, allow_missing=release['draft'])
+    missing = [str(p) for p in digests if p.name not in assets]
+    if missing:
+        gh('release', 'upload', tag, *missing, '--repo', REPO)
+        release = api(f"releases/{release['id']}")
+        if not release['draft'] or release['target_commitish'] != args.target or release['tag_name'] != tag:
+            raise ValueError('Release changed during draft upload')
+        assets = verify_assets(release, digests)
+    asset = assets[archive.name]
     # Both old and current clients use the public Release download route.
     # The REST API remains authenticated publishing infrastructure only.
     public_feed = finalize_feed(packaged_feed, asset, version, build, draft=release['draft'])
     (folder / "appcast-public.xml").write_bytes(public_feed)
-    sums = folder / 'SHA256SUMS.txt'
-    sums.write_text(''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n' for p in [archive, feed]))
     if release['draft']:
-        gh('release', 'upload', tag, str(feed), str(sums), '--clobber', '--repo', REPO)
         gh('release', 'edit', tag, '--notes-file', str(body_file), '--draft=false', '--latest', '--repo', REPO)
-    else:
-        # A retry may only publish the same feed already attached to the release.
-        remote_feed = next((a for a in release['assets'] if a['name'] == feed.name), None)
-        if remote_feed is None or remote_feed.get('digest') != 'sha256:' + hashlib.sha256(packaged_feed).hexdigest():
-            raise ValueError('Published feed differs; use a new release')
     latest = api('releases/latest')
     if latest['id'] != release['id']:
         raise ValueError('This release is not latest; refusing to move the update feed backwards')
     if (latest.get('body') or '').strip() != body.strip():
         raise ValueError('Published release notes do not match release-notes.json')
-    published_asset = next((a for a in latest['assets'] if a['id'] == asset['id']), None)
-    if published_asset is None or published_asset.get('digest') != expected_digest:
-        raise ValueError('Published archive does not match the signed package')
+    published = verify_assets(latest, digests)
+    if any(published[p.name]['id'] != assets[p.name]['id'] for p in (archive, dmg)):
+        raise ValueError('Published ZIP or DMG changed during release')
+    published_asset = published[archive.name]
     public_feed = finalize_feed(packaged_feed, published_asset, version, build)
     # A dedicated generated branch avoids committing a mutable feed into app source.
     refs = api(f'git/matching-refs/heads/{FEED_BRANCH}')
@@ -129,12 +154,13 @@ def main():
     if parent:
         tree_args['base_tree'] = api(f'git/commits/{parent}')['tree']['sha']
     tree = api('git/trees', tree_args)
-    commit = api('git/commits', {'message': f'Publish update feed for {tag}', 'tree': tree['sha'],
-                               'parents': [parent] if parent else []})
-    if ref:
-        api(f'git/refs/heads/{FEED_BRANCH}', {'sha': commit['sha'], 'force': False}, 'PATCH')
-    else:
-        api('git/refs', {'ref': f'refs/heads/{FEED_BRANCH}', 'sha': commit['sha']})
+    if tree['sha'] != tree_args.get('base_tree'):
+        commit = api('git/commits', {'message': f'Publish update feed for {tag}', 'tree': tree['sha'],
+                                    'parents': [parent] if parent else []})
+        if ref:
+            api(f'git/refs/heads/{FEED_BRANCH}', {'sha': commit['sha'], 'force': False}, 'PATCH')
+        else:
+            api('git/refs', {'ref': f'refs/heads/{FEED_BRANCH}', 'sha': commit['sha']})
     print(f'https://github.com/{REPO}/releases/tag/{tag}')
     print(f'https://raw.githubusercontent.com/{REPO}/{FEED_BRANCH}/appcast.xml')
 

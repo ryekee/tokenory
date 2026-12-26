@@ -1,5 +1,5 @@
-// [INPUT]: Local tool sessions, live descendants, Codex turns with request IDs, independent timing samples and priced records.
-// [OUTPUT]: Tool-scoped conversation identity and distinct current and lifetime speeds for live and historical reads.
+// [INPUT]: Local sessions, live descendants, archived usage days and completed timing samples.
+// [OUTPUT]: Conversation totals, full-day summaries and date-scoped Codex request selection.
 // [POS]: Conversation IPC contract and formatting shared by the menu and Conversations.
 import Foundation
 
@@ -13,6 +13,7 @@ struct ConversationQuery: Encodable, Sendable, Equatable {
     var threadClient: String?
     var timingsOnly = false
     var turnId: String?
+    var turnDate: String?
     var offset = 0
 }
 
@@ -23,6 +24,17 @@ struct ConversationReport: Decodable, Sendable, Equatable {
     let turns: [ConversationTurn]
     let details: [UsageDetail]
     let timings: [ConversationTiming]
+    var days: [ConversationDay]?
+}
+
+struct ConversationDay: Decodable, Equatable, Sendable {
+    let date: String
+    let tokens: Int64
+    let cost: Double?
+    let partial: Bool
+    let requests: Int64?
+    let records: Int
+    let averageSpeed: Double?
 }
 
 struct ConversationTiming: Decodable, Equatable, Sendable {
@@ -69,9 +81,15 @@ struct ConversationSummary: Decodable, Equatable, Sendable {
     var speedText: String { active ? ConversationText.speed(speed) : averageSpeedText }
 }
 
-struct ConversationTurn: Decodable, Identifiable, Equatable, Sendable {
+struct ConversationTurn: Decodable, Equatable, Sendable {
+    struct Selection: Equatable, Sendable {
+        let id: String
+        let date: String?
+    }
     enum Status: String, Decodable { case active, completed, aborted, unknown, unassigned }
     let id: String
+    var date: String?
+    var selection: Selection { Selection(id: id, date: date) }
     let model: String?
     let startMs: Int64
     let status: Status
@@ -98,8 +116,8 @@ enum ConversationText {
         return TurnFormat.number(value) + " tok/s"
     }
 
-    static func moment(_ milliseconds: Int64, date: Bool = true) -> String {
-        var style = Date.FormatStyle(locale: Localization.locale, timeZone: .autoupdatingCurrent)
+    static func moment(_ milliseconds: Int64, date: Bool = true, timeZone: TimeZone = .autoupdatingCurrent) -> String {
+        var style = Date.FormatStyle(locale: Localization.locale, timeZone: timeZone)
         if date { style = style.month(.abbreviated).day() }
         return Date(timeIntervalSince1970: Double(milliseconds) / 1000).formatted(style.hour().minute().second())
     }

@@ -1,5 +1,5 @@
 // [INPUT]: Local main-turn, parallel child and recovery events, effective priced records and completed turns.
-// [OUTPUT]: Lightweight active speed snapshots, start-ordered menu and recency-ordered dashboard lists, lifetime totals, records and measured turns.
+// [OUTPUT]: Live snapshots, session lists, lifetime totals and daily history with date-scoped Codex requests.
 // [POS]: Read-only ledger projection. Live status stays in the worker and is never synced or restored.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
@@ -109,6 +109,7 @@ pub(crate) struct Query {
     thread_client: Option<String>,
     timings_only: bool,
     turn_id: Option<String>,
+    turn_date: Option<String>,
     offset: u32,
 }
 
@@ -118,6 +119,7 @@ pub(crate) struct Report {
     revision: i64,
     total: usize,
     sessions: Vec<Summary>,
+    days: Vec<Day>,
     turns: Vec<Turn>,
     details: Vec<Detail>,
     timings: Vec<sessions::Timing>,
@@ -141,6 +143,9 @@ struct Usage {
 
 impl Usage {
     fn add(&mut self, row: &Self) {
+        if row.records == 0 {
+            return;
+        }
         self.requests = if self.records == 0 {
             row.requests
         } else {
@@ -150,6 +155,7 @@ impl Usage {
         self.tokens += row.tokens;
         self.generated += row.generated;
         self.last = self.last.max(row.last);
+        self.fast |= row.fast;
         if let Some(n) = row.cost {
             *self.cost.get_or_insert(0.) += n;
         }
@@ -157,16 +163,64 @@ impl Usage {
     }
 }
 
+#[derive(Default)]
+struct MeasuredSpeed {
+    generated: i64,
+    duration_ms: i64,
+}
+
+impl MeasuredSpeed {
+    fn add(&mut self, duration_ms: i64, generated: i64) {
+        self.duration_ms += duration_ms;
+        self.generated += generated;
+    }
+
+    fn average(&self) -> Option<f64> {
+        (self.duration_ms > 0).then(|| self.generated as f64 * 1000. / self.duration_ms as f64)
+    }
+}
+
+#[derive(Default)]
+struct DailyTotals {
+    usage: Usage,
+    speed: MeasuredSpeed,
+}
+
+type Days = BTreeMap<String, DailyTotals>;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Day {
+    date: String,
+    #[serde(flatten)]
+    usage: Usage,
+    average_speed: Option<f64>,
+}
+
+impl Day {
+    fn from_totals((date, totals): (String, DailyTotals)) -> Self {
+        Self {
+            date,
+            usage: totals.usage,
+            average_speed: totals.speed.average(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Turn {
     id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    date: String,
     start_ms: i64,
     model: Option<String>,
     status: &'static str,
     duration_ms: Option<i64>,
     reported_ms: Option<i64>,
     speed: Option<f64>,
+    #[serde(skip)]
+    measured_tokens: Option<i64>,
     #[serde(flatten)]
     usage: Usage,
 }
@@ -214,39 +268,65 @@ const OWNED: &str = " FROM usage_records r INDEXED BY usage_codex_session
 const FAST_SQL: &str = "coalesce(max(json_extract(r.body,'$.metadata.inferenceSpeed.speed')='fast'
     AND json_extract(r.body,'$.metadata.inferenceSpeed.source') IN ('reported','selected')),0)";
 
-fn usage(c: &Connection, id: &str) -> Result<BTreeMap<String, Usage>> {
+type Fragments = HashMap<String, Vec<(String, Usage)>>;
+
+fn usage(
+    c: &Connection,
+    id: &str,
+    mut fragments: Option<&mut Fragments>,
+) -> Result<BTreeMap<String, Usage>> {
+    let date = if fragments.is_some() { ",r.date" } else { "" };
     let mut stmt = c.prepare_cached(&format!(
         "SELECT coalesce(json_extract(r.body,'$.metadata.codexTurnId'),'') AS turn,
         sum(tokens),count(*),CASE WHEN count(requests)=count(*) THEN sum(requests) END,
         sum(estimated_cost),count(estimated_cost)!=count(*),sum(output+reasoning),
         CASE WHEN count(json_extract(r.body,'$.metadata.codexReportedMs'))=count(*)
-             THEN max(json_extract(r.body,'$.metadata.codexReportedMs')) ELSE 0 END, {FAST_SQL}
-        {OWNED} GROUP BY turn"
+             THEN max(json_extract(r.body,'$.metadata.codexReportedMs')) ELSE 0 END, {FAST_SQL}{date}
+        {OWNED} GROUP BY turn{date}"
     ))?;
-    let rows = stmt.query_map([id], |r| {
-        Ok((
-            r.get(0)?,
-            Usage {
-                tokens: r.get(1)?,
-                records: r.get(2)?,
-                requests: r.get(3)?,
-                cost: r.get(4)?,
-                partial: r.get(5)?,
-                generated: r.get(6)?,
-                last: r.get(7)?,
-                fast: r.get(8)?,
-            },
-        ))
-    })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let mut rows = stmt.query([id])?;
+    let mut by_turn = BTreeMap::<String, Usage>::new();
+    while let Some(r) = rows.next()? {
+        let key: String = r.get(0)?;
+        let usage = Usage {
+            tokens: r.get(1)?,
+            records: r.get(2)?,
+            requests: r.get(3)?,
+            cost: r.get(4)?,
+            partial: r.get(5)?,
+            generated: r.get(6)?,
+            last: r.get(7)?,
+            fast: r.get(8)?,
+        };
+        if let Some(parts) = fragments.as_deref_mut() {
+            let total = by_turn.entry(key.clone()).or_default();
+            // Live speed needs a report timestamp for every request, even across dates.
+            let missing = usage.last == 0 || (total.records > 0 && total.last == 0);
+            total.add(&usage);
+            if missing {
+                total.last = 0;
+            }
+            parts.entry(key).or_default().push((r.get(9)?, usage));
+        } else {
+            by_turn.insert(key, usage);
+        }
+    }
+    Ok(by_turn)
 }
 
-fn requests(c: &Connection, id: &str, turn: &str, offset: u32) -> Result<Vec<Detail>> {
+fn requests(
+    c: &Connection,
+    id: &str,
+    turn: &str,
+    date: Option<&str>,
+    offset: u32,
+) -> Result<Vec<Detail>> {
     let mut stmt=c.prepare_cached(&format!("SELECT source,batch_id,body {OWNED}
         AND coalesce(json_extract(r.body,'$.metadata.codexTurnId'),'')=?2
+        AND (?4 IS NULL OR r.date=?4)
         ORDER BY coalesce(json_extract(r.body,'$.metadata.codexReportedMs'),
                           json_extract(r.body,'$.timestampMs')) DESC, item_key LIMIT {PAGE} OFFSET ?3"))?;
-    let rows = stmt.query(params![id, turn, offset])?;
+    let rows = stmt.query(params![id, turn, offset, date])?;
     read_details(rows)
 }
 
@@ -262,31 +342,86 @@ fn read_details(mut rows: rusqlite::Rows<'_>) -> Result<Vec<Detail>> {
     Ok(result)
 }
 
+// A turn can spend on multiple archived days. Its validated timing sample is
+// indivisible and belongs to the same start date as in the speed report.
+fn daily_turns(turns: Vec<Turn>, mut fragments: Fragments) -> Vec<Turn> {
+    let mut rows = Vec::with_capacity(turns.len());
+    for mut turn in turns {
+        let Some(mut parts) = fragments.remove(&turn.id) else {
+            rows.push(turn);
+            continue;
+        };
+        parts.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let timed = if turn.status == "active" {
+            parts.len() - 1
+        } else if let Some(index) = parts.iter().position(|(date, _)| date == &turn.date) {
+            index
+        } else if turn.measured_tokens.is_some() {
+            // The first request may arrive after midnight. Keep the measured
+            // work on the original day without moving any cost.
+            parts.push((turn.date.clone(), Usage::default()));
+            parts.len() - 1
+        } else {
+            0
+        };
+        // Reuse the original row for the timed fragment. Only a cross-day
+        // turn needs extra rows, and only its latest fragment can be live.
+        (turn.date, turn.usage) = parts.swap_remove(timed);
+        turn.reported_ms = (turn.usage.last > turn.start_ms).then_some(turn.usage.last);
+        for (date, usage) in parts {
+            rows.push(Turn {
+                id: turn.id.clone(),
+                date,
+                start_ms: turn.start_ms,
+                model: turn.model.clone(),
+                status: if turn.status == "active" {
+                    "completed"
+                } else {
+                    turn.status
+                },
+                duration_ms: None,
+                reported_ms: (usage.last > turn.start_ms).then_some(usage.last),
+                speed: None,
+                measured_tokens: None,
+                usage,
+            });
+        }
+        rows.push(turn);
+    }
+    // Stable: retain the most recent start first within each day.
+    rows.sort_by(|a, b| b.date.cmp(&a.date));
+    rows
+}
+
 fn read_session(
     db: &Database,
     id: &str,
     title: Option<String>,
     last: i64,
     live: Option<(&str, &Marker)>,
+    config: &Config,
+    split: bool,
 ) -> Result<(Summary, Vec<Turn>)> {
     let c = &db.connection;
-    let mut by_turn = usage(c, id)?;
+    let mut fragments = Fragments::new();
+    let mut by_turn = usage(c, id, split.then_some(&mut fragments))?;
     let mut total = Usage::default();
     for u in by_turn.values() {
         total.add(u);
     }
     let mut stmt=c.prepare_cached(
         "SELECT s.turn_id,s.started_ms,s.model,json_extract(t.body,'$.durationMs'),
-                json_extract(t.body,'$.generatedTokens')
+                json_extract(t.body,'$.generatedTokens'),CASE WHEN ?2 THEN coalesce(t.date,s.date) END
          FROM codex_main_turn_starts s LEFT JOIN codex_turns t ON t.id=json_array(s.thread_id,s.turn_id)
          WHERE s.thread_id=?1 ORDER BY s.started_ms DESC,s.turn_id DESC")?;
-    let rows = stmt.query_map([id], |r| {
+    let rows = stmt.query_map(params![id, split], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, i64>(1)?,
             r.get::<_, Option<String>>(2)?,
             r.get::<_, Option<i64>>(3)?,
             r.get::<_, Option<i64>>(4)?,
+            r.get::<_, Option<String>>(5)?.unwrap_or_default(),
         ))
     })?;
     // Render a running continuation with its own ID and timing. Its requests
@@ -299,16 +434,26 @@ fn read_session(
             context.model.clone(),
             None,
             None,
+            String::new(),
         )))
     });
     let extra = usize::from(resumed.is_some());
     let mut turns = Vec::new();
-    let (mut duration, mut output) = (0_i64, 0_i64);
+    let mut duration = 0_i64;
+    let mut measured_speed = MeasuredSpeed::default();
     let mut current = None;
     let mut fast = false;
     let mut expires = None;
     for row in resumed.into_iter().chain(rows) {
-        let (key, start, model, completed, generated) = row?;
+        let (key, start, model, completed, generated, mut date) = row?;
+        if split && date.is_empty() && !fragments.contains_key(&key) {
+            let zone = config.timezone.parse::<chrono_tz::Tz>()?;
+            date = chrono::DateTime::from_timestamp_millis(start)
+                .ok_or_else(|| anyhow::anyhow!("invalid continuation start"))?
+                .with_timezone(&zone)
+                .format("%Y-%m-%d")
+                .to_string();
+        }
         let u = by_turn.remove(&key).unwrap_or_default();
         let reported = (u.last > start).then_some(u.last);
         let marker = db.conversations.threads.get(id).and_then(|m| m.get(&key));
@@ -324,17 +469,22 @@ fn read_session(
         };
         // The denominator freezes at the same report as the numerator. The
         // completed-turn analyzer supplies BOTH values after final validation.
-        let sample = if let Some(ms) = completed {
-            generated.map(|tokens| (ms, tokens))
-        } else if status == "active" {
+        let measured = completed
+            .zip(generated)
+            .filter(|(ms, n)| *ms > 0 && *n >= 0);
+        if let Some((ms, n)) = measured {
+            measured_speed.add(ms, n);
+        }
+        let sample = if status == "active" {
             reported
                 .filter(|end| live.is_some_and(|(_, marker)| *end <= marker.last))
                 .map(|end| (end - start, u.generated))
         } else {
-            None
+            measured
         };
-        let speed = sample.filter(|(ms, _)| *ms > 0).map(|(ms, n)| {
-            output += n;
+        let speed = sample.map(|(ms, n)| {
+            // Work time and the live row include the current turn. Session
+            // and day averages both use completed samples only.
             duration += ms;
             n as f64 * 1000. / ms as f64
         });
@@ -344,12 +494,14 @@ fn read_session(
         }
         turns.push(Turn {
             id: key,
+            date,
             start_ms: start,
             model,
             status,
             duration_ms: sample.map(|s| s.0),
             reported_ms: reported,
             speed,
+            measured_tokens: measured.map(|(_, n)| n),
             usage: u,
         });
     }
@@ -359,16 +511,18 @@ fn read_session(
     for (key, u) in by_turn {
         turns.push(Turn {
             id: key,
+            date: String::new(),
             start_ms: 0,
             model: None,
             status: "unassigned",
             duration_ms: None,
             reported_ms: (u.last > 0).then_some(u.last),
             speed: None,
+            measured_tokens: None,
             usage: u,
         });
     }
-    let average = (duration > 0).then(|| output as f64 * 1000. / duration as f64);
+    let average = measured_speed.average();
     let summary = Summary {
         fast,
         children: Vec::new(),
@@ -386,6 +540,9 @@ fn read_session(
         average_speed: average,
         usage: total,
     };
+    if split {
+        turns = daily_turns(turns, fragments);
+    }
     Ok((summary, turns))
 }
 
@@ -491,6 +648,10 @@ pub(crate) fn report(
         q.turn_id.is_none() || selected == Some("codex"),
         "request page needs a Codex conversation"
     );
+    if let Some(date) = &q.turn_date {
+        ensure!(q.turn_id.is_some(), "turnDate needs a turnId");
+        crate::usage::validate_date(date)?;
+    }
     ensure!(
         !q.timings_only || selected.is_some_and(|c| c != "codex"),
         "timings need a tool session"
@@ -500,6 +661,8 @@ pub(crate) fn report(
         revision: revision(c)?,
         ..Default::default()
     };
+    let mut days = (selected.is_some() && !q.timings_only && !q.active_only && q.turn_id.is_none())
+        .then(Days::new);
     let active = db.conversations.active(now);
     // Discover first, sort and paginate once across tools. Only compute lifetime
     // totals and retrieve record bodies for the visible selection.
@@ -579,7 +742,7 @@ pub(crate) fn report(
                     ..Default::default()
                 }
             } else {
-                sessions::summary(c, client, id, title)?
+                sessions::summary(c, client, id, title, days.as_mut())?
             };
             if let Some(marker) = marker {
                 summary.apply_live(marker);
@@ -601,7 +764,15 @@ pub(crate) fn report(
         let (mut summary, turns) = if q.speed_only {
             (codex_live::speed_summary(c, id, marker)?, Vec::new())
         } else {
-            read_session(db, &id, title, last, marker)?
+            read_session(
+                db,
+                &id,
+                title,
+                last,
+                marker,
+                config,
+                days.is_some() || q.turn_date.is_some(),
+            )?
         };
         if let Some(p) = children {
             p.apply(&mut summary);
@@ -611,7 +782,15 @@ pub(crate) fn report(
         }
         if selected.is_some() {
             if let Some(turn) = &q.turn_id {
-                result.details = requests(c, &summary.id, turn, q.offset)?;
+                result.details = requests(c, &summary.id, turn, q.turn_date.as_deref(), q.offset)?;
+            } else if let Some(days) = &mut days {
+                for turn in &turns {
+                    let day = days.entry(turn.date.clone()).or_default();
+                    day.usage.add(&turn.usage);
+                    if let (Some(ms), Some(n)) = (turn.duration_ms, turn.measured_tokens) {
+                        day.speed.add(ms, n);
+                    }
+                }
             }
             result.turns = turns;
         }
@@ -619,6 +798,9 @@ pub(crate) fn report(
     }
     if q.active_only {
         result.total = result.sessions.len();
+    }
+    if let Some(days) = days {
+        result.days = days.into_iter().rev().map(Day::from_totals).collect();
     }
     Ok(result)
 }

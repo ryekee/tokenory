@@ -1,5 +1,5 @@
 // [INPUT]: Isolated worker scans, local ledger rows and main-session progress observations.
-// [OUTPUT]: Stable menu ordering, cross-tool and resumed activity, totals, filtering, HUD speed-only parity, Fast provenance, child attribution, expiry and timing regressions.
+// [OUTPUT]: Session and archived-day totals, cross-midnight request scope, menu and HUD parity, child attribution, expiry and timing regressions.
 use super::{report, ActivityBatch, Query, TurnActivity};
 use crate::{
     collector::{collect_live_changes, collect_once, persist, DiagnosticCache},
@@ -208,6 +208,11 @@ async fn running_turn_updates_then_completion_and_cross_midnight_keep_same_sessi
     assert_eq!(initial["sessions"].as_array().unwrap().len(), 1);
     assert_eq!(initial["sessions"][0]["tokens"], 0);
     assert!(initial["sessions"][0]["speed"].is_null());
+    assert_eq!(initial["days"], json!([]));
+    let waiting = snapshot(&db, home.path(), detail(), "2026-11-21T23:59:51Z");
+    assert_eq!(waiting["days"][0]["date"], "2026-11-21");
+    assert_eq!(waiting["days"][0]["records"], 0);
+    assert_eq!(waiting["days"][0]["requests"], Value::Null);
     sample(
         &file,
         "turn-a",
@@ -220,6 +225,10 @@ async fn running_turn_updates_then_completion_and_cross_midnight_keep_same_sessi
     changes(&mut db, &config, &mut cache, vec![file.clone()]).await;
     let first = snapshot(&db, home.path(), detail(), "2026-11-21T23:59:56Z");
     assert_eq!(first["sessions"][0]["tokens"], 110);
+    assert_eq!(first["sessions"][0]["durationMs"], 5000);
+    assert_eq!(first["sessions"][0]["speed"], 2.0);
+    assert!(first["sessions"][0]["averageSpeed"].is_null());
+    assert!(first["days"][0]["averageSpeed"].is_null());
     assert_eq!(first["turns"][0]["status"], "active");
     assert_eq!(first["turns"][0]["speed"], 2.0);
     assert_eq!(first["turns"][0]["reportedMs"], ms("2026-11-21T23:59:55Z"));
@@ -239,6 +248,55 @@ async fn running_turn_updates_then_completion_and_cross_midnight_keep_same_sessi
     assert_eq!(running["turns"][0]["speed"], 2.0);
     assert_eq!(running["turns"][0]["partial"], true);
     assert!(running["turns"][0]["cost"].is_null());
+    // The request reported at midnight began on the previous day. The next
+    // request is the first one whose archived ledger date is the 22nd.
+    assert_eq!(running["days"].as_array().unwrap().len(), 1);
+    assert_eq!(running["days"][0]["date"], "2026-11-21");
+    sample(
+        &file,
+        "turn-a",
+        "2026-11-22T00:00:01Z",
+        "after-midnight",
+        (15, 2),
+        (315, 22),
+        22,
+    );
+    changes(&mut db, &config, &mut cache, vec![file.clone()]).await;
+    let split = snapshot(&db, home.path(), detail(), "2026-11-22T00:00:01Z");
+    assert_eq!(split["sessions"][0]["turnCount"], 1);
+    assert_eq!(split["sessions"][0]["tokens"], 337);
+    assert_eq!(split["sessions"][0]["speed"], 2.0);
+    assert_eq!(split["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(split["turns"][0]["id"], "turn-a");
+    assert_eq!(split["turns"][0]["date"], "2026-11-22");
+    assert_eq!(split["turns"][0]["status"], "active");
+    assert_eq!(split["turns"][0]["tokens"], 17);
+    assert_eq!(split["turns"][0]["speed"], 2.0);
+    assert_eq!(split["turns"][1]["id"], "turn-a");
+    assert_eq!(split["turns"][1]["date"], "2026-11-21");
+    assert_ne!(split["turns"][1]["status"], "active");
+    assert!(split["turns"][1]["speed"].is_null());
+    assert_eq!(
+        split["days"],
+        json!([
+            {"date":"2026-11-22","tokens":17,"cost":null,"partial":true,"requests":1,"records":1,"averageSpeed":null},
+            {"date":"2026-11-21","tokens":320,"cost":null,"partial":true,"requests":2,"records":2,"averageSpeed":null}
+        ])
+    );
+    for (day, count) in [("2026-11-21", 2), ("2026-11-22", 1)] {
+        let page = snapshot(
+            &db,
+            home.path(),
+            serde_json::from_value(json!({"threadId":MAIN,"turnId":"turn-a","turnDate":day}))
+                .unwrap(),
+            "2026-11-22T00:00:01Z",
+        );
+        assert_eq!(page["days"], json!([]));
+        assert_eq!(page["turns"], split["turns"]);
+        let records = page["details"].as_array().unwrap();
+        assert_eq!(records.len(), count);
+        assert!(records.iter().all(|record| record["date"] == day));
+    }
     let page = snapshot(
         &db,
         home.path(),
@@ -249,7 +307,9 @@ async fn running_turn_updates_then_completion_and_cross_midnight_keep_same_sessi
         },
         "2026-11-22T00:00:01Z",
     );
-    assert_eq!(page["details"].as_array().unwrap().len(), 2);
+    assert_eq!(page["details"].as_array().unwrap().len(), 3);
+    assert_eq!(page["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(page["turns"][0]["requests"], 3);
     assert!(page["details"]
         .as_array()
         .unwrap()
@@ -259,7 +319,14 @@ async fn running_turn_updates_then_completion_and_cross_midnight_keep_same_sessi
     changes(&mut db, &config, &mut cache, vec![file.clone()]).await;
     let finished = snapshot(&db, home.path(), detail(), "2026-11-22T00:00:03Z");
     assert_eq!(finished["turns"][0]["status"], "completed");
-    assert!((finished["turns"][0]["speed"].as_f64().unwrap() - 20.0 / 12.0).abs() < 1e-9);
+    assert!(finished["turns"][0]["speed"].is_null());
+    assert!(finished["days"][0]["averageSpeed"].is_null());
+    assert!((finished["turns"][1]["speed"].as_f64().unwrap() - 22.0 / 12.0).abs() < 1e-9);
+    assert_eq!(
+        finished["days"][1]["averageSpeed"],
+        finished["turns"][1]["speed"]
+    );
+    assert_eq!(finished["sessions"][0]["durationMs"], 12_000);
     assert!(
         snapshot(&db, home.path(), active(), "2026-11-22T00:00:03Z")["sessions"]
             .as_array()
@@ -273,15 +340,18 @@ async fn running_turn_updates_then_completion_and_cross_midnight_keep_same_sessi
         "2026-11-22T00:00:15Z",
         "r3",
         (50, 5),
-        (350, 25),
+        (365, 27),
         5,
     );
     changes(&mut db, &config, &mut cache, vec![file.clone()]).await;
     let next = snapshot(&db, home.path(), detail(), "2026-11-22T00:00:16Z");
-    assert_eq!(next["sessions"][0]["tokens"], 375);
+    assert_eq!(next["sessions"][0]["tokens"], 392);
     assert_eq!(next["sessions"][0]["turnCount"], 2);
     assert_eq!(next["turns"][0]["id"], "turn-b");
     assert_eq!(next["turns"][0]["speed"], 1.0);
+    assert_eq!(next["days"][0]["tokens"], 72);
+    assert_eq!(next["days"][0]["requests"], 2);
+    assert!(next["days"][0]["averageSpeed"].is_null());
     let filtered = snapshot(
         &db,
         home.path(),
@@ -296,9 +366,105 @@ async fn running_turn_updates_then_completion_and_cross_midnight_keep_same_sessi
         "2026-11-22T00:00:16Z",
     );
     assert_eq!(
-        filtered["sessions"][0]["tokens"], 375,
+        filtered["sessions"][0]["tokens"], 392,
         "date discovers the session without truncating its lifetime total"
     );
+    // Unassigned requests can also span days. They contribute to totals
+    // without inventing another human turn or a timing sample.
+    let ledger: String = db
+        .connection
+        .query_row(
+            "SELECT ledger_id FROM codex_activity_aliases WHERE thread_id=?1",
+            [MAIN],
+            |r| r.get(0),
+        )
+        .unwrap();
+    add_usage(&db, "codex", &ledger, "2026-11-21", 10, json!({}));
+    add_usage(&db, "codex", &ledger, "2026-11-22", 20, json!({}));
+    let mixed = snapshot(&db, home.path(), detail(), "2026-11-22T00:00:16Z");
+    assert_eq!(mixed["sessions"][0]["turnCount"], 2);
+    assert_eq!(mixed["days"][0]["tokens"], 92);
+    assert_eq!(mixed["days"][0]["cost"], 0.2);
+    assert_eq!(mixed["days"][0]["partial"], true);
+    assert_eq!(mixed["days"][1]["tokens"], 330);
+    assert_eq!(mixed["turns"][2]["status"], "unassigned");
+    assert_eq!(mixed["turns"][2]["date"], "2026-11-22");
+    assert_eq!(mixed["turns"][4]["date"], "2026-11-21");
+}
+
+#[tokio::test]
+async fn codex_daily_and_session_averages_exclude_the_live_clock_and_keep_the_sample_day() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let root = home.path().join(".codex/sessions");
+    fs::create_dir_all(&root).unwrap();
+    let file = rollout(&root, MAIN, json!("cli"), "user");
+    begin(&file, "done", "2026-11-21T23:59:00Z");
+    sample(
+        &file,
+        "done",
+        "2026-11-21T23:59:05Z",
+        "r1",
+        (5, 10),
+        (5, 10),
+        10,
+    );
+    end(&file, "done", "2026-11-21T23:59:10Z", 10_000);
+    begin(&file, "running", "2026-11-21T23:59:11Z");
+    sample(
+        &file,
+        "running",
+        "2026-11-21T23:59:13Z",
+        "r2",
+        (1, 40),
+        (6, 50),
+        40,
+    );
+    let config = Config {
+        home_dir: home.path().into(),
+        timezone: "UTC".into(),
+        ..Default::default()
+    };
+    let mut db = Database::open(data.path()).unwrap();
+    let batch = collect_once(&config, &mut DiagnosticCache::default())
+        .await
+        .unwrap();
+    persist(&mut db, batch).unwrap();
+    let detail = || {
+        snapshot(
+            &db,
+            home.path(),
+            Query {
+                thread_id: Some(MAIN.into()),
+                ..Default::default()
+            },
+            "2026-11-21T23:59:14Z",
+        )
+    };
+    let current = detail();
+    assert_eq!(current["days"].as_array().unwrap().len(), 1);
+    assert_eq!(current["sessions"][0]["averageSpeed"], 1.0);
+    assert_eq!(current["days"][0]["averageSpeed"], 1.0);
+    assert_eq!(current["sessions"][0]["speed"], 20.0);
+    assert_eq!(current["turns"][0]["speed"], 20.0);
+    assert_eq!(current["turns"][0]["durationMs"], 2000);
+    assert_eq!(current["sessions"][0]["durationMs"], 12_000);
+
+    // The timing archive can predate the first effective usage day.
+    db.connection
+        .execute("UPDATE codex_turns SET date='2026-11-20'", [])
+        .unwrap();
+    let separate = detail();
+    assert_eq!(separate["sessions"], current["sessions"]);
+    assert_eq!(separate["days"][0]["date"], "2026-11-21");
+    assert_eq!(separate["days"][0]["tokens"], 56);
+    assert_eq!(separate["days"][0]["requests"], 2);
+    assert!(separate["days"][0]["averageSpeed"].is_null());
+    assert_eq!(separate["days"][1]["date"], "2026-11-20");
+    assert_eq!(separate["days"][1]["records"], 0);
+    assert_eq!(separate["days"][1]["averageSpeed"], 1.0);
+    assert_eq!(separate["turns"][2]["id"], "done");
+    assert_eq!(separate["turns"][2]["speed"], 1.0);
 }
 
 #[tokio::test]
@@ -786,6 +952,74 @@ fn add_usage(db: &Database, client: &str, id: &str, day: &str, n: i64, metadata:
 }
 
 #[test]
+fn daily_history_uses_archived_dates_and_only_complete_speed_samples() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(tmp.path()).unwrap();
+    let old = "2026-11-20";
+    let today = "2026-11-21";
+    add_usage(&db, "claude", MAIN, old, 100, json!({}));
+    add_usage(&db, "claude", MAIN, today, 1, json!({}));
+    add_usage(&db, "claude", MAIN, today, 20, json!({}));
+    // Archive dates can differ from the order of timestamps after travel.
+    db.connection
+        .execute(
+            "UPDATE usage_records SET body=json_set(body,'$.timestampMs',?1) WHERE date=?2",
+            rusqlite::params![ms("2026-11-21T01:30:00Z"), old],
+        )
+        .unwrap();
+    for (key, date, duration, output) in [
+        ("old", old, 1000, Some(40)),
+        ("a", today, 1000, Some(20)),
+        ("b", today, 3000, Some(30)),
+        ("missing", today, 1000, None),
+        ("invalid", today, 0, Some(500)),
+    ] {
+        let body = json!({"sessionId": MAIN,"durationMs": duration,"generatedTokens": output});
+        db.connection.execute(
+            "INSERT INTO codex_turns(id,client,date,body,model) VALUES(?1,'claude',?2,?3,'sample')",
+            rusqlite::params![key,date,body.to_string()],
+        ).unwrap();
+    }
+    let detail = snapshot(
+        &db,
+        tmp.path(),
+        serde_json::from_value(json!({"threadId":MAIN,"threadClient":"claude"})).unwrap(),
+        "2026-11-22T01:00:00Z",
+    );
+    assert_eq!(detail["sessions"][0]["averageSpeed"], 18.0);
+    assert_eq!(detail["sessions"][0]["turnCount"], 3);
+    assert_eq!(detail["details"][0]["date"], today);
+    assert_eq!(detail["details"][2]["date"], old);
+    assert_eq!(
+        detail["days"],
+        json!([
+            {"date":today,"tokens":21,"requests":2,"records":2,"cost":0.2,"partial":true,"averageSpeed":12.5},
+            {"date":old,"tokens":100,"requests":1,"records":1,"cost":1.0,"partial":false,"averageSpeed":40.0}
+        ])
+    );
+}
+
+#[test]
+fn turn_date_requires_a_codex_turn_and_a_valid_calendar_date() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(tmp.path()).unwrap();
+    for query in [
+        json!({"threadId":MAIN,"turnDate":"2026-12-01"}),
+        json!({"threadId":MAIN,"turnId":"turn","turnDate":"2026-11-31"}),
+        json!({"threadClient":"claude","threadId":MAIN,"turnId":"turn","turnDate":"2026-12-01"}),
+    ] {
+        assert!(report(
+            &db,
+            &Config::default(),
+            &mut Default::default(),
+            serde_json::from_value(query).unwrap(),
+            0
+        )
+        .is_err());
+    }
+}
+
+#[test]
 fn progress_is_scoped_to_the_tool_and_never_uses_average_speed_as_live_speed() {
     let tmp = tempfile::tempdir().unwrap();
     let mut db = Database::open(tmp.path()).unwrap();
@@ -894,7 +1128,7 @@ fn session_identity_filters_price_coverage_and_paging_are_tool_scoped() {
     let db = Database::open(tmp.path()).unwrap();
     let day = "2026-11-20";
     let next = "2026-11-21";
-    for n in 1..=21 {
+    for n in 1..=22 {
         add_usage(
             &db,
             "claude",
@@ -904,6 +1138,13 @@ fn session_identity_filters_price_coverage_and_paging_are_tool_scoped() {
             json!({}),
         );
     }
+    db.connection
+        .execute(
+            "UPDATE usage_records SET requests=NULL,body=json_set(body,'$.requests',NULL)
+         WHERE client='claude' AND tokens=2",
+            [],
+        )
+        .unwrap();
     add_usage(
         &db,
         "claude",
@@ -971,15 +1212,31 @@ fn session_identity_filters_price_coverage_and_paging_are_tool_scoped() {
     assert_eq!(read(json!({"filter":{"source":"tokens-ci"}}))["total"], 0);
     let scoped = read(json!({"filter":{"from":day,"to":day,"client":"claude"}}));
     assert_eq!(scoped["total"], 1);
-    assert_eq!(scoped["sessions"][0]["tokens"], 231);
-    assert_eq!(scoped["sessions"][0]["records"], 21);
+    assert_eq!(scoped["sessions"][0]["tokens"], 253);
+    assert_eq!(scoped["sessions"][0]["records"], 22);
     assert_eq!(scoped["sessions"][0]["partial"], true);
-    assert!((scoped["sessions"][0]["cost"].as_f64().unwrap() - 2.30).abs() < 1e-8);
+    assert!((scoped["sessions"][0]["cost"].as_f64().unwrap() - 2.52).abs() < 1e-8);
+    assert_eq!(scoped["days"], json!([]));
     let opened =
         read(json!({"threadId":MAIN,"threadClient":"claude","filter":{"client":"copilot"}}));
     assert_eq!(opened["details"].as_array().unwrap().len(), 20);
+    assert_eq!(opened["sessions"][0]["requests"], Value::Null);
+    assert_eq!(opened["days"].as_array().unwrap().len(), 2);
+    assert_eq!(opened["days"][0]["date"], next);
+    assert_eq!(opened["days"][0]["records"], 21);
+    assert_eq!(opened["days"][0]["tokens"], 252);
+    assert!((opened["days"][0]["cost"].as_f64().unwrap() - 2.52).abs() < 1e-8);
+    assert_eq!(opened["days"][0]["requests"], Value::Null);
+    assert_eq!(opened["days"][0]["partial"], false);
+    assert_eq!(opened["days"][1]["date"], day);
+    assert_eq!(opened["days"][1]["requests"], 1);
+    assert_eq!(opened["days"][1]["partial"], true);
+    assert_eq!(opened["days"][1]["cost"], Value::Null);
     let last = read(json!({"threadId":MAIN,"threadClient":"claude","offset":20}));
-    assert_eq!(last["details"].as_array().unwrap().len(), 1);
+    assert_eq!(last["details"].as_array().unwrap().len(), 2);
+    assert_eq!(last["details"][0]["date"], next);
+    assert_eq!(last["details"][1]["date"], day);
+    assert_eq!(last["days"], opened["days"]);
     assert_eq!(
         read(json!({"threadId":CHILD,"threadClient":"antigravity"}))["total"],
         0
@@ -1038,6 +1295,11 @@ fn session_timing_uses_verified_turns_without_manufacturing_priced_matches() {
     assert_eq!(page["timings"][0]["generatedTokens"], 30);
     assert_eq!(page["details"], json!([]));
     assert_eq!(page["turns"], json!([]));
+    assert_eq!(page["days"], json!([]));
+    let history = read(json!({"threadId":MAIN,"threadClient":"gemini"}));
+    assert_eq!(history["days"][0]["averageSpeed"], 12.5);
+    assert_eq!(history["days"][0]["requests"], 1);
+    assert_eq!(history["days"][0]["tokens"], 50);
     let other = read(json!({"threadId":MAIN,"threadClient":"pi"}));
     assert_eq!(other["sessions"][0]["speed"], 140.);
     assert_eq!(other["timings"], json!([]));

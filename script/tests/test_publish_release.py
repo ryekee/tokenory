@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import json
 import pathlib
@@ -90,21 +91,25 @@ class FeedTests(unittest.TestCase):
                 ('zh-Hans', '## 新功能\n\n- 比较用量和费用。\n\n## 修复\n\n- 修复崩溃。\n'),
             ])
             self.assertTrue(all(node.get(f'{{{publish.SPARKLE}}}format') == 'markdown' for node in descriptions))
-            asset = self.asset | {'digest': 'sha256:6675ba780648c8506cb002c86621f9d33f8093e12541c690a8d3261c47c92bcc'}
+            assets = self.makeAssets(folder)
+            asset = assets[0]
             draft = {'id': 23, 'tag_name': 'v0.1.4', 'target_commitish': 'commit', 'draft': True,
                      'assets': [asset], 'body': 'Old single-language notes'}
+            complete = draft | {'assets': assets}
             with (
                 patch.object(sys, 'argv', ['publish_release.py', str(folder), '--target', 'commit']),
                 patch.object(publish.subprocess, 'run'),
                 patch.object(publish, 'gh') as github,
                 patch.object(publish, 'api', side_effect=[
-                    [draft], draft | {'draft': False, 'body': MARKDOWN}, [],
+                    [draft], complete, complete | {'draft': False, 'body': MARKDOWN}, [],
                     {'sha': 'tree'}, {'sha': 'update-commit'}, {},
                 ]) as api,
             ):
                 publish.main()
             body_file = folder.resolve() / 'release-notes.md'
             self.assertEqual(body_file.read_text(encoding='utf-8'), MARKDOWN)
+            github.assert_any_call('release', 'upload', 'v0.1.4',
+                                   *(str(folder.resolve() / a['name']) for a in assets[1:]), '--repo', publish.REPO)
             github.assert_any_call('release', 'edit', 'v0.1.4', '--notes-file', str(body_file), '--draft=false',
                                    '--latest', '--repo', publish.REPO)
             tree = next(call.args[1]['tree'] for call in api.call_args_list if call.args[0] == 'git/trees')
@@ -119,13 +124,99 @@ class FeedTests(unittest.TestCase):
                 self.assertEqual(enclosure.get('url'), asset['browser_download_url'])
                 self.assertEqual(enclosure.get(f'{{{publish.SPARKLE}}}edSignature'), 'signature')
 
+    def makeAssets(self, folder):
+        archive = folder / self.asset['name']
+        paths = [archive, archive.with_suffix('.dmg'), folder / 'appcast.xml']
+        sums = folder / 'SHA256SUMS.txt'
+        sums.write_text(''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n' for p in paths))
+        return [self.asset | {'name': p.name, 'id': 42 + i, 'size': p.stat().st_size,
+                              'digest': 'sha256:' + hashlib.sha256(p.read_bytes()).hexdigest()}
+                for i, p in enumerate([*paths, sums])]
+
+    def readyRelease(self, work):
+        folder = self.makeReleaseFolder(work)
+        tree = ET.parse(folder / 'appcast.xml')
+        item = tree.find('channel/item')
+        item.remove(item.find('description'))
+        from release_notes import descriptions_for
+        item.extend(descriptions_for(NOTES))
+        tree.write(folder / 'appcast.xml', encoding='utf-8')
+        return folder, {'id': 23, 'tag_name': 'v0.1.4', 'target_commitish': 'commit', 'draft': False,
+                        'assets': self.makeAssets(folder), 'body': MARKDOWN}
+
+    def testNewReleaseUploadsBothBinariesAndRechecksPublicDMG(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder, release = self.readyRelease(work)
+            assets = release['assets'].copy()
+            assets[1] = assets[1] | {'digest': 'sha256:wrong'}
+            with (
+                patch.object(sys, 'argv', ['publish_release.py', str(folder), '--target', 'commit']),
+                patch.object(publish.subprocess, 'run'),
+                patch.object(publish, 'gh') as github,
+                patch.object(publish, 'api', side_effect=[[], [release | {'draft': True}], release | {'assets': assets}]),
+                self.assertRaisesRegex(ValueError, 'arm64.dmg'),
+            ):
+                publish.main()
+            create = github.call_args_list[0].args
+            self.assertEqual(create[:3], ('release', 'create', 'v0.1.4'))
+            self.assertEqual(create[3:7], tuple(str(folder.resolve() / a['name']) for a in assets))
+            self.assertEqual(hashlib.sha256((folder / 'SHA256SUMS.txt').read_bytes()).hexdigest(),
+                             assets[-1]['digest'].split(':')[1])
+
+    def testPublishedRetryDoesNotModifyAssetsOrCommitIdenticalTree(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder, release = self.readyRelease(work)
+            ref = {'ref': 'refs/heads/updates', 'object': {'sha': 'parent'}}
+            with (
+                patch.object(sys, 'argv', ['publish_release.py', str(folder), '--target', 'commit']),
+                patch.object(publish.subprocess, 'run'),
+                patch.object(publish, 'gh') as github,
+                patch.object(publish, 'api', side_effect=[
+                    [release], release, [ref], {'tree': {'sha': 'same'}}, {'sha': 'same'}]),
+            ):
+                publish.main()
+            github.assert_not_called()
+
+    def testMissingPublicDMGOrMismatchedDraftDoesNotOverwriteAnything(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder, release = self.readyRelease(work)
+            assets = release['assets']
+            for state in [release | {'assets': assets[:1] + assets[2:]},
+                          release | {'draft': True, 'assets': [assets[0] | {'digest': 'bad'}]}]:
+                with (
+                    self.subTest(draft=state['draft']),
+                    patch.object(sys, 'argv', ['publish_release.py', str(folder), '--target', 'commit']),
+                    patch.object(publish.subprocess, 'run'),
+                    patch.object(publish, 'gh') as github,
+                    patch.object(publish, 'api', return_value=[state]),
+                    self.assertRaisesRegex(ValueError, 'refusing to overwrite'),
+                ):
+                    publish.main()
+                github.assert_not_called()
+
+    def testNotarizationAndManifestCheckedBeforeGithub(self):
+        for name in ['notarization.json', 'notarization-dmg.json', 'SHA256SUMS.txt']:
+            with self.subTest(file=name), tempfile.TemporaryDirectory() as work:
+                folder, _ = self.readyRelease(work)
+                (folder / name).write_text('{"status":"Rejected"}')
+                with (
+                    patch.object(sys, 'argv', ['publish_release.py', str(folder), '--target', 'commit']),
+                    patch.object(publish.subprocess, 'run'),
+                    patch.object(publish, 'gh') as github,
+                    self.assertRaisesRegex(ValueError, name),
+                ):
+                    publish.main()
+                github.assert_not_called()
+
     def makeReleaseFolder(self, directory):
         folder = pathlib.Path(directory)
         info = folder / 'Tokenory.app/Contents/Info.plist'
         info.parent.mkdir(parents=True)
         info.write_bytes(plistlib.dumps({'CFBundleShortVersionString': '0.1.4', 'CFBundleVersion': '6'}))
         (folder / 'Tokenory-0.1.4-macOS-arm64.zip').write_bytes(b'a' * 123)
+        (folder / 'Tokenory-0.1.4-macOS-arm64.dmg').write_bytes(b'disk image')
         (folder / 'notarization.json').write_text('{"status":"Accepted"}', encoding='utf-8')
+        (folder / 'notarization-dmg.json').write_text('{"status":"Accepted"}', encoding='utf-8')
         (folder / 'release-notes.json').write_text(json.dumps(NOTES), encoding='utf-8')
         (folder / 'appcast.xml').write_bytes(self.feed)
         return folder

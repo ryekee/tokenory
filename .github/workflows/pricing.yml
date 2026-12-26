@@ -26,13 +26,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Test provider parsers and publication safeguards
+      - name: Test provider parsers, model aliases and publication safeguards
         run: python3 -m unittest discover -s script/tests -p 'test_*pricing*.py'
       - uses: actions/checkout@v7
         with:
           ref: updates
           path: published
-      - name: Check official prices and compare to the first-party catalog
+      - name: Verify official prices and reviewed model aliases
         id: pricing
         shell: bash
         run: |
@@ -52,15 +52,18 @@ jobs:
           if [[ -f pricing-tiers.json ]]; then
             git add -- pricing-tiers.json
           fi
+          if [[ -f pricing-aliases.json ]]; then
+            git add -- pricing-aliases.json
+          fi
           if git diff --cached --quiet; then
             exit 0
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'chore(pricing): sync verified official token rates'
+          git commit -m 'chore(pricing): sync verified rates and model aliases'
           git push origin HEAD:refs/heads/updates
       - name: Flag exceptions without replacing unverified prices
         if: steps.pricing.outputs.review == 'true'
         run: |
-          echo '::error::One or more prices need review. See the Review lines in the provider check.'
+          echo '::error::Prices or model aliases need review. See the Review lines in the verification step.'
           exit 1

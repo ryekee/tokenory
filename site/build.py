@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the Tokenory site, privacy policy and published release pages."""
+"""Build the Tokenory site with the latest Mac installer and published release notes."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -37,13 +37,14 @@ ICONS = {
 
 
 def mac_archive(tag, assets):
-    pattern = re.compile(rf"Tokenory-{re.escape(tag[1:])}(?:-build([1-9][0-9]*))?-macOS-arm64\.zip")
+    """Prefer the DMG for manual installs, but never downgrade to an older build."""
+    pattern = re.compile(rf"Tokenory-{re.escape(tag[1:])}(?:-build([1-9][0-9]*))?-macOS-arm64\.(dmg|zip)")
     candidates = []
     for asset in assets:
         match = pattern.fullmatch(asset["name"])
         if match and asset["state"] == "uploaded":
-            candidates.append((int(match[1] or 0), asset["name"]))
-    return max(candidates)[1] if candidates else None
+            candidates.append((int(match[1] or 0), match[2] == "dmg", asset["name"]))
+    return max(candidates)[2] if candidates else None
 
 
 def refresh_releases(expect_tag):
@@ -331,6 +332,8 @@ def build():
         root = dist / base.lstrip("/")
         html = (root / "index.html").read_text(encoding="utf-8")
         badge = f"app-store-{language}.svg"
+        if html.count(f'href="{download(latest)}"') < 2:
+            raise ValueError(f"Missing Mac download in navigation or on the homepage for {language}")
         if (f'href="{APP_STORE}"' not in html or f'src="/assets/{badge}"' not in html
                 or (assets / badge).read_bytes() != (SITE / "icons" / badge).read_bytes()
                 or html.count(f'href="{base}support/"') < 2

@@ -1,5 +1,5 @@
 // [INPUT]: Visible dashboard scope, tool and session selection, shared menu and speed HUD demand and worker collection notifications.
-// [OUTPUT]: Localized recovery guidance. Independent, cancellable reads for the menu and the visible conversation, with tool-scoped selection and separate paging for records and timing.
+// [OUTPUT]: Cancellable menu and conversation reads, full-day summaries and independent paging by turn slice, records and timing.
 // [POS]: No dashboard polling. Only the inactivity deadline schedules a read without an event.
 import Foundation
 import Observation
@@ -29,7 +29,8 @@ final class ConversationStore {
     private(set) var threadID: UsageConversation.ID?
     private(set) var showingTimings = false
     private var isCodexHistory: Bool { threadID?.client == "codex" && turnID == nil }
-    private(set) var turnID: String?
+    private(set) var selectedTurn: ConversationTurn.Selection?
+    var turnID: String? { selectedTurn?.id }
     private(set) var offset = 0
     var searchText: String { search }
 
@@ -114,15 +115,15 @@ final class ConversationStore {
 
     func open(_ id: UsageConversation.ID?) {
         threadID = id
-        turnID = nil
+        selectedTurn = nil
         showingTimings = false
         requestOffset = 0
         turnOffset = 0
         navigate()
     }
 
-    func selectTurn(_ id: String?) {
-        turnID = id
+    func selectTurn(_ selection: ConversationTurn.Selection?) {
+        selectedTurn = selection
         requestOffset = 0
         navigate()
     }
@@ -182,7 +183,7 @@ final class ConversationStore {
         pageExpiry?.cancel()
         let query = ConversationQuery(filter: filter, search: threadID == nil ? search : "",
                                       threadId: threadID?.sessionId, threadClient: threadID?.client,
-                                      timingsOnly: showingTimings, turnId: turnID, offset: offset)
+                                      timingsOnly: showingTimings, turnId: turnID, turnDate: selectedTurn?.date, offset: offset)
         pageTask = Task { [weak self, load] in
             do {
                 if debounce { try await Task.sleep(for: .milliseconds(180)) }
@@ -194,7 +195,7 @@ final class ConversationStore {
                     return
                 }
                 let count: Int
-                if let turnID { count = response.turns.first(where: { $0.id == turnID })?.records ?? 0 }
+                if let selectedTurn { count = response.turns.first(where: { $0.selection == selectedTurn })?.records ?? 0 }
                 else if threadID == nil { count = response.total }
                 else if isCodexHistory { count = response.turns.count }
                 else if showingTimings { count = response.sessions.first?.turnCount ?? 0 }
@@ -203,7 +204,7 @@ final class ConversationStore {
                     page(to: max(0, (count - 1) / ConversationQuery.pageSize) * ConversationQuery.pageSize)
                     if !isCodexHistory { return }
                 }
-                if report?.sessions != response.sessions || report?.turns != response.turns ||
+                if report?.sessions != response.sessions || report?.turns != response.turns || report?.days != response.days ||
                     report?.details != response.details || report?.timings != response.timings || report?.total != response.total {
                     report = response
                 }

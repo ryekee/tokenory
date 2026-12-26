@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# [INPUT]: Provider-owned pricing pages, models.dev and the current updates branch.
-# [OUTPUT]: Validated feed changes and review exceptions; retired IDs retain historical prices.
+# [INPUT]: Provider-owned pricing pages, models.dev, reviewed tool aliases and the current updates branch.
+# [OUTPUT]: Independent standard, tiered and alias feed changes, plus review exceptions.
 # [POS]: Only the workflow commits files. The application never uploads usage to this job.
-"""Check five first-party price lists. Default to a dry run on a checkout of updates."""
+"""Check five first-party price lists and tool aliases. Dry run by default on an updates checkout."""
 import argparse
 import concurrent.futures
 import copy
@@ -16,6 +16,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from pricing_aliases import plan_aliases
 from pricing_google_anthropic import (ANTHROPIC_FETCH_URL, ANTHROPIC_URL, GOOGLE_FETCH_URL,
                                       GOOGLE_URL, anthropic, google)
 from pricing_openai import OPENAI_FETCH_URL, OPENAI_URL, openai
@@ -30,6 +31,8 @@ VENDORS = {
     "meta": (META_FETCH_URL, META_URL, meta, "muse-"),
 }
 FILES = {1: "pricing.json", 2: "pricing-tiers.json"}
+ALIAS_FILE = "pricing-aliases.json"
+ALIAS_SOURCE = Path(__file__).resolve().parents[1] / "cli" / "tokenory" / "data" / ALIAS_FILE
 REFERENCE = "https://models.dev/api.json"
 FIELDS = {"input": "input", "output": "output", "cacheRead": "cache_read", "cacheWrite": "cache_write"}
 # These are known exceptions at rollout, not family wildcards. Keep retrying them.
@@ -222,21 +225,44 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         reference = pool.submit(fetch, REFERENCE)
         jobs = {name: pool.submit(fetch, settings[0]) for name, settings in VENDORS.items()}
-        catalog = json.loads(reference.result())
+        try:
+            catalog = json.loads(reference.result())
+            require(isinstance(catalog, dict) and catalog, "invalid comparison catalog")
+        except (ValueError, OSError) as exc:
+            # Aliases can still reference previously verified rates. Never propose
+            # a rate change without a successful independent price comparison.
+            failures.append(f"comparison catalog: {exc}")
+            catalog = None
         for name, job in jobs.items():
+            if catalog is None:
+                break
             try:
                 sources[name] = VENDORS[name][2](job.result())
                 require(bool(sources[name][0]), "no usable text rates")
             except (ValueError, OSError, KeyError, IndexError) as exc:
                 sources.pop(name, None)
                 failures.append(f"{name}: {exc}")
-    outputs, errors, skipped = plan(feeds, sources, catalog, dt.datetime.now(dt.timezone.utc))
+    now = dt.datetime.now(dt.timezone.utc)
+    outputs, errors, skipped = plan(feeds, sources, catalog, now)
+    # Include prices verified in this run. All changes land in the same commit.
+    proposed = [json.loads(outputs[name]) if name in outputs else feeds[version]
+                for version, name in FILES.items()]
+    providers = {name: (source, prefix) for name, (_, source, _, prefix) in VENDORS.items()}
+    try:
+        aliases = plan_aliases(ALIAS_SOURCE, args.directory / ALIAS_FILE, proposed, providers, now)
+        if aliases is not None:
+            outputs[ALIAS_FILE] = aliases
+    except (ValueError, OSError, RecursionError) as exc:
+        errors.append(f"{ALIAS_FILE}: {exc}")
     for message in skipped:
         print("Deferred:", message)
     for name, body in outputs.items():
         data = json.loads(body)
-        changed = [e for e in data["entries"] if e not in feeds[data["schemaVersion"]]["entries"]]
-        print(name, "revision", data["revision"], "changed:", ", ".join(e["model"] for e in changed))
+        if name == ALIAS_FILE:
+            print(name, "revision", data["revision"], "mappings:", len(data["entries"]))
+        else:
+            changed = [e for e in data["entries"] if e not in feeds[data["schemaVersion"]]["entries"]]
+            print(name, "revision", data["revision"], "changed:", ", ".join(e["model"] for e in changed))
         if args.write:
             (args.directory / name).write_bytes(body)
     if not outputs:

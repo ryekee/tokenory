@@ -1,5 +1,5 @@
 // [INPUT]: The built notice, appearance-aware assets and native notice panels.
-// [OUTPUT]: Coverage of bilingual content, frame strips, nonactivating presentation, long scrolling, recovery and dismissal.
+// [OUTPUT]: Coverage of bilingual daily summary preview, frame strips, nonactivating presentation, long scrolling, recovery and dismissal.
 import AppKit
 import XCTest
 @testable import Tokenory
@@ -28,7 +28,8 @@ final class UpdateNoticeTests: XCTestCase {
             defaults.set(language, forKey: "appLanguage")
             controller.dismiss()
         }
-        for (key, name) in [("zh-Hans", NSAppearance.Name.darkAqua), ("en", .aqua)] {
+        for (key, name, width) in [("zh-Hans", NSAppearance.Name.darkAqua, 418), ("en", .aqua, 324),
+                                    ("en", .darkAqua, 418), ("zh-Hans", .aqua, 324)] {
             defaults.set(key, forKey: "appLanguage")
             let policy = NSApp.activationPolicy()
             let previousKey = NSApp.keyWindow
@@ -45,6 +46,7 @@ final class UpdateNoticeTests: XCTestCase {
                 XCTAssertEqual(panel.frame.midY, screen.visibleFrame.midY, accuracy: 1)
             }
             panel.appearance = NSAppearance(named: name)
+            panel.setContentSize(NSSize(width: CGFloat(width), height: panel.frame.height))
             try await Task.sleep(for: .milliseconds(350))
             XCTAssertTrue(panel.isVisible)
             XCTAssertTrue(panel.frame.width <= 418)
@@ -55,9 +57,8 @@ final class UpdateNoticeTests: XCTestCase {
             let views = descendants(content)
             let scroll = try XCTUnwrap(views.compactMap { $0 as? NSScrollView }.first)
             let document = try XCTUnwrap(scroll.documentView)
-            for asset in ["Physicist-builder", "Physicist-orchestrator", "Physicist-explorer"] {
-                XCTAssertNotNil(NSImage(named: asset))
-            }
+            XCTAssertNotNil(NSImage(named: "Duo-messages-square"))
+            XCTAssertNotEqual(L("notice.daily_example"), "notice.daily_example")
             let icons = views.compactMap { $0 as? NSImageView }.filter { $0.frame.width == 25 }
             let icon = try XCTUnwrap(icons.first)
             let original = try XCTUnwrap(icon.image)
@@ -73,7 +74,7 @@ final class UpdateNoticeTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(150))
                 XCTAssertGreaterThan(scroll.contentView.bounds.minY, 0)
             }
-            controller.present(.incomplete("0.5.0"))
+            controller.present(.incomplete("0.5.2"))
             XCTAssertFalse(panel.isVisible)
             let failure = try XCTUnwrap(controller.panel)
             failure.appearance = NSAppearance(named: name)

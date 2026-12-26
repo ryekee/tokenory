@@ -1,4 +1,4 @@
-// [INPUT]: 接收原生应用的 JSON 请求，读取采集和价格数据。
+// [INPUT]: 接收原生应用的 JSON 请求，读取采集数据，独立刷新价格和工具别名。
 // [OUTPUT]: 输出协议响应、HUD 与菜单栏使用的实时合计及工具分组、设置费率目录及准确切档边界、明细有效单价、分页记录、系统时区设置、分块设备快照、年度回顾、有效来源、多工具对话详情与活动变化、回合及 Agent 工时查询、扫描状态和账本更新事件。
 // [POS]: 单写者 worker 协调采集、查询与计价。年度查询在独立只读连接串行执行，按请求 ID 异步回复。更新设置时保留仍在采集范围内的文件跟踪。启动时先合并官方费率和上游目录，再为新模型补价。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -683,7 +683,7 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
          },
          result=async {match &mut price_task {Some(task)=>task.await,None=>std::future::pending().await}},if price_task.is_some()=>{
           price_task = None;
-          let (id, remote, tiers, upstream) = result?;
+          let (id, remote, tiers, aliases, upstream) = result?;
           let result = (|| -> Result<Value> {
               let before = revision(&db.connection)?;
               let service = upstream.ok().filter(|s| s.has_pricing_data());
@@ -695,7 +695,8 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
                   }
               };
               let tiers = tiers.map_err(|error| tracing::warn!(%error, "Context price feed unavailable")).ok();
-              if feed.is_none() && tiers.is_none() && service.is_none() {
+              let aliases = aliases.map_err(|error| tracing::warn!(%error, "Price alias feed unavailable")).ok();
+              if feed.is_none() && tiers.is_none() && aliases.is_none() && service.is_none() {
                   // Keep the last accepted snapshot and allow offline alias resolution.
                   if crate::price_coverage::extend_from_service(db, &cached_prices)? {
                       let after = revision(&db.connection)?;
@@ -705,7 +706,11 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
                   }
                   return Err(anyhow!("No price source available; saved prices retained"));
               }
-              let snapshot_id = remote_pricing::apply_feeds(db, service.as_ref().unwrap_or(&cached_prices), feed, tiers)?;
+              let snapshot_id = match aliases {
+                  Some(only) if feed.is_none() && tiers.is_none() && service.is_none() =>
+                      remote_pricing::apply_aliases_only(db, only)?,
+                  other => remote_pricing::apply_with_aliases(db, service.as_ref().unwrap_or(&cached_prices), feed, tiers, other)?,
+              };
               if let Some(service) = service {
                   cached_prices = service;
               }
@@ -727,12 +732,14 @@ async fn fetch_prices(id: String) -> (
     String,
     Result<remote_pricing::Feed>,
     Result<remote_pricing::Feed>,
+    Result<crate::pricing_aliases::AliasFeed>,
     Result<tokens_core::pricing::PricingService, String>,
 ) {
-    let (official, tiers, upstream) = tokio::join!(
+    let (official, tiers, aliases, upstream) = tokio::join!(
         remote_pricing::fetch(remote_pricing::Channel::Standard),
         remote_pricing::fetch(remote_pricing::Channel::Tiers),
+        remote_pricing::fetch_aliases(),
         tokens_core::pricing::PricingService::fetch_snapshot(),
     );
-    (id, official, tiers, upstream)
+    (id, official, tiers, aliases, upstream)
 }

@@ -1,5 +1,5 @@
 // [INPUT]: 使用真实计价、归档明细费率、导入和 SQLite 接口。
-// [OUTPUT]: 验证价格匹配、Antigravity 推理档位、原生请求时间、订阅等价估算、长上下文计价依据、免费路由、待计价回填与跨页筛选重估。
+// [OUTPUT]: 验证价格匹配、Antigravity 模型别名和推理档位、原生请求时间、订阅等价估算、长上下文计价依据、免费路由、待计价回填与跨页筛选重估。
 // [POS]: 隔离测试账本，验证计价规则的外部行为。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use tokenory::{
@@ -53,6 +53,129 @@ fn snapshot(input: f64, output: f64) -> PriceSnapshot {
     }])
 }
 #[test]
+fn antigravity_gemini_uses_official_rates_without_changing_log_ids() {
+    use tokenory::pricing::{active_snapshot, load_snapshot};
+    use tokenory::remote_pricing::{apply_refresh, Feed};
+    use tokens_core::pricing::PricingService;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut db = Database::open(root.path()).unwrap();
+    let service = PricingService::new(Default::default(), Default::default());
+    let feed = |revision: u64, input: f64| {
+        let data = serde_json::json!({
+            "schemaVersion": 1, "revision": revision, "effectiveAt": "2020-01-01T00:00:00Z",
+            "entries": [
+                {"provider":"google", "model":"gemini-helium",
+                 "source":"https://ai.google.dev/gemini-api/docs/pricing",
+                 "standard":{"input":input,"output":7.5,"cacheRead":0.075}},
+                {"provider":"google", "model":"gemini-4-hydrogen",
+                 "source":"https://ai.google.dev/gemini-api/docs/pricing",
+                 "standard":{"input":2,"output":8,"cacheRead":0.1}},
+                {"provider":"openai", "model":"gpt-6.2-sol",
+                 "source":"https://developers.openai.com/api/docs/pricing",
+                 "standard":{"input":9,"output":10,"cacheRead":0.1},"fast":3}
+            ]
+        });
+        Feed::parse(&serde_json::to_vec(&data).unwrap()).unwrap()
+    };
+    let initial = apply_refresh(&mut db, &service, Some(feed(6, 1.5))).unwrap();
+    let old = PriceSnapshot::new(load_snapshot(&db.connection, &initial).unwrap().entries);
+    let previous = save_snapshot(&mut db, old).unwrap();
+    db.connection.execute(
+        "INSERT INTO app_state VALUES ('officialCatalog','2026-11-24-antigravity-claude-effort-v1')", [],
+    ).unwrap();
+    let mut r = record();
+    r.client = "antigravity".into();
+    r.provider = "google".into();
+    r.model = "gemini-4-helium".into();
+    r.tokens = Tokens { input: 1000, cache_read: 2000, output: 100, reasoning: 300, ..Default::default() };
+    tokenory::db::put_record(&db.connection, "local", "", &r).unwrap();
+
+    tokenory::pricing::initialize(&mut db).unwrap();
+    let (id, active) = active_snapshot(&db.connection).unwrap().unwrap();
+    let read = |db: &Database| -> UsageRecord {
+        let body: String = db.connection.query_row(
+            "SELECT body FROM usage_records WHERE item_key='a'", [], |row| row.get(0),
+        ).unwrap();
+        serde_json::from_str(&body).unwrap()
+    };
+    let filled = read(&db);
+    assert_eq!(filled.model, r.model);
+    assert_eq!(filled.price_snapshot_id.as_ref(), Some(&id));
+    assert!((filled.estimated_cost_usd.unwrap() - 0.00465).abs() < 1e-12);
+    assert!((filled.cache_savings_usd.unwrap() - 0.00285).abs() < 1e-12);
+    let rates = active.record_pricing("local", &filled).rates.unwrap();
+    assert_eq!(rates.matched_model, "gemini-helium");
+    let gpt = active.entries.iter().find(|e| e.model == "gpt-6.2-sol").unwrap();
+    assert_eq!(gpt.remote_policy.as_ref().unwrap().fast, Some(3.));
+    assert!(estimate("local", &r, &load_snapshot(&db.connection, &previous).unwrap()).cost.is_none());
+    tokenory::pricing::initialize(&mut db).unwrap();
+    assert_eq!(active_snapshot(&db.connection).unwrap().unwrap().0, id);
+
+    let refreshed = apply_refresh(&mut db, &service, Some(feed(7, 3.))).unwrap();
+    let offline = apply_refresh(&mut db, &service, None).unwrap();
+    for snapshot_id in [refreshed, offline] {
+        let p = load_snapshot(&db.connection, &snapshot_id).unwrap();
+        let mut next = r.clone();
+        next.client = "antigravity-cli".into();
+        assert!((estimate("local", &next, &p).cost.unwrap() - 0.00615).abs() < 1e-12);
+        for alias in ["gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen-tiered-xhigh"] {
+            next.model = alias.into();
+            assert!((estimate("local", &next, &p).cost.unwrap() - 0.0054).abs() < 1e-12);
+        }
+    }
+    assert_eq!(read(&db).estimated_cost_usd, filled.estimated_cost_usd);
+    assert_eq!(read(&db).price_snapshot_id, filled.price_snapshot_id);
+    for (client, provider, model) in [
+        ("antigravity", "reseller", "gemini-4-helium"),
+        ("antigravity", "google", "gemini-4-helium-preview"),
+        ("antigravity", "google", "gemini-4-hydrogen-tiered-fast"),
+        ("other", "google", "gemini-4-helium"),
+    ] {
+        let mut other = r.clone();
+        other.provider = provider.into();
+        other.client = client.into();
+        other.model = model.into();
+        assert!(estimate("local", &other, &active).cost.is_none());
+    }
+    r.tokens.cache_write = 1;
+    assert!(estimate("local", &r, &active).cost.is_none());
+}
+
+#[test]
+fn antigravity_gemini_prefers_an_exact_price_and_never_borrows_hydrogen_for_helium() {
+    use tokenory::pricing::load_snapshot;
+    use tokenory::remote_pricing::{apply_refresh, Feed};
+    use tokens_core::pricing::PricingService;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut db = Database::open(root.path()).unwrap();
+    let service = PricingService::new(Default::default(), Default::default());
+    let price = |model: &str, input: f64| serde_json::json!({
+        "provider":"google", "model":model, "source":"https://ai.google.dev/gemini-api/docs/pricing",
+        "standard":{"input":input,"output":7.5,"cacheRead":0.075}
+    });
+    let mut r = record();
+    r.client = "antigravity".into();
+    r.provider = "google".into();
+    r.model = "gemini-4-helium".into();
+    r.tokens = Tokens { input: 1_000_000, ..Default::default() };
+    for (revision, entries, expected) in [
+        (1, vec![price("gemini-4-hydrogen", 2.)], None),
+        (2, vec![price("gemini-helium", 1.5), price("gemini-4-helium", 4.)], Some(4.)),
+    ] {
+        let data = serde_json::json!({
+            "schemaVersion":1, "revision":revision, "effectiveAt":"2020-01-01T00:00:00Z",
+            "entries":entries
+        });
+        let feed = Feed::parse(&serde_json::to_vec(&data).unwrap()).unwrap();
+        let id = apply_refresh(&mut db, &service, Some(feed)).unwrap();
+        let p = load_snapshot(&db.connection, &id).unwrap();
+        assert_eq!(estimate("local", &r, &p).cost, expected);
+    }
+}
+
+#[test]
 fn antigravity_claude_effort_uses_model_rates_and_preserves_speed_rules() {
     let snapshot = PriceSnapshot::bundled_reference();
     let mut r = record();
@@ -92,7 +215,7 @@ fn antigravity_upgrade_backfills_pending_at_the_active_opus_rate() {
     let mut old = PriceSnapshot::bundled_reference();
     old.entries.retain(|e| e.model == "claude-opus-5-5");
     old.entries[0].rates.input_cost_per_token = Some(7e-6);
-    let old_id = save_snapshot(&mut db, old).unwrap();
+    let old_id = save_snapshot(&mut db, PriceSnapshot::new(old.entries)).unwrap();
     db.connection.execute(
         "INSERT INTO app_state VALUES ('officialCatalog','2026-11-23-openclaw-request-and-routes-v1')", [],
     ).unwrap();
@@ -109,8 +232,6 @@ fn antigravity_upgrade_backfills_pending_at_the_active_opus_rate() {
 
     tokenory::pricing::initialize(&mut db).unwrap();
     let (new_id, active) = tokenory::pricing::active_snapshot(&db.connection).unwrap().unwrap();
-    let alias = active.entries.iter().find(|e| e.model == pending.model).unwrap();
-    assert_eq!(alias.matched_key, "claude-opus-5-5");
     let read = |key: &str| -> UsageRecord {
         let body: String = db.connection.query_row(
             "SELECT body FROM usage_records WHERE item_key=?1", [key], |row| row.get(0),
@@ -118,6 +239,7 @@ fn antigravity_upgrade_backfills_pending_at_the_active_opus_rate() {
         serde_json::from_str(&body).unwrap()
     };
     let filled = read(&pending.key);
+    assert_eq!(active.record_pricing("local", &filled).rates.unwrap().matched_model, "claude-opus-5-5");
     assert!((filled.estimated_cost_usd.unwrap() - 0.017).abs() < 1e-12);
     assert_eq!(filled.price_snapshot_id, Some(new_id.clone()));
     assert_eq!(filled.model, pending.model);

@@ -1,6 +1,6 @@
 // [INPUT]: The signed app's bilingual notice and the result of the Sparkle installation.
 // [OUTPUT]: An independent, nonactivating introduction or persistent recovery with retry and download.
-// [POS]: The preview uses a static montage of recap portraits. No usage subscriptions or remote content.
+// [POS]: The preview uses a sample daily conversation summary. No usage subscriptions or remote content.
 import AppKit
 import SwiftUI
 
@@ -276,27 +276,35 @@ private struct NoticeCloseButton: View {
 }
 
 private struct NoticeHero: View {
-    static let portraits = ["Physicist-builder", "Physicist-orchestrator", "Physicist-explorer"]
-
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [Color(red: 0.09, green: 0.05, blue: 0.05),
-                                    Color(red: 0.64, green: 0.22, blue: 0.08), .black],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            HStack(spacing: -8) {
-                ForEach(Array(Self.portraits.enumerated()), id: \.element) { index, asset in
-                    Image(asset).resizable().scaledToFill()
-                        .frame(width: 90, height: 90).clipped()
-                        .padding(4).padding(.bottom, 6)
-                        .background(Color(red: 1, green: 0.95, blue: 0.86))
-                        .shadow(color: .black.opacity(0.4), radius: 6, y: 3)
-                        .rotationEffect(.degrees(Double(index - 1) * 10))
-                        .offset(y: index == 1 ? 0 : 12)
-                        .zIndex(index == 1 ? 1 : 0)
-                }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 7) {
+                Image("Duo-messages-square").resizable().frame(width: 21, height: 21)
+                Text(L("range.today")).font(.headline)
+                Text(LF("conversation.requests", Int64(12))).font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Text(L("notice.daily_example")).font(.caption).foregroundStyle(.secondary)
+            }
+            Divider()
+            HStack {
+                metric(L("usage.tokens"), compactTokens(243441))
+                Spacer()
+                metric(L("menubar.cost"), usd(0.44))
+                Spacer()
+                metric(L("turns.average_speed"), ConversationText.speed(28.8))
             }
         }
-        .frame(height: 132)
-        .clipShape(RoundedRectangle(cornerRadius: 16)).allowsHitTesting(false).accessibilityHidden(true)
+        .padding(14)
+        .background(.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func metric(_ title: String, _ reading: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(reading).font(.system(size: 17, weight: .semibold, design: .rounded)).monospacedDigit()
+        }
+        .lineLimit(1).minimumScaleFactor(0.8)
     }
 }

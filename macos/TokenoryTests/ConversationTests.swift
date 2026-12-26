@@ -1,5 +1,5 @@
 // [INPUT]: Isolated Codex and Claude logs, the bundled engine, real AppKit views and controlled asynchronous replies.
-// [OUTPUT]: Tool-scoped live menu and dashboard navigation, start-ordered activity rows, aligned columns, paging, pricing and lifecycle regressions.
+// [OUTPUT]: Live navigation, full-day headers across pages, midnight drill-down, aligned readings and lifecycle regressions.
 import AppKit
 import XCTest
 @testable import Tokenory
@@ -307,6 +307,7 @@ final class ConversationTests: XCTestCase {
         try JSONEncoder().encode(EngineSettings(homeDir: home.path, intervalSeconds: 86400, timezone: TimeZone.current.identifier,
                                                extraScanPaths: [:])).write(to: data.appending(path: "settings.json"))
         let stamp = Date.now.addingTimeInterval(-150)
+        let midnight = Int(Calendar.current.startOfDay(for: stamp).timeIntervalSince(stamp).rounded(.up))
         func time(_ seconds: Int) -> String { stamp.addingTimeInterval(Double(seconds)).ISO8601Format() }
         func sample(_ turn: String, _ sec: Int, _ input: Int, _ output: Int, _ totalIn: Int, _ totalOut: Int, turnOutput: Int? = nil) -> String {
             """
@@ -334,7 +335,8 @@ final class ConversationTests: XCTestCase {
         try Data(index.joined(separator: "\n").utf8).write(to: home.appending(path: ".codex/session_index.jsonl"))
         let files = ids.map { dir.appending(path: "rollout-2026-11-21T23-59-00-" + $0 + ".jsonl") }
         for (i, file) in files.enumerated() {
-            var text = "{\"timestamp\":\"\(time(i == 0 ? -3600 : 0))\",\"type\":\"session_meta\",\"payload\":{\"id\":\"\(ids[i])\",\"source\":\"cli\",\"thread_source\":\"user\",\"model_provider\":\"openai\"}}\n"
+            let sessionStart = i == 1 ? midnight - 15 : (i == 0 ? -3600 : 0)
+            var text = "{\"timestamp\":\"\(time(sessionStart))\",\"type\":\"session_meta\",\"payload\":{\"id\":\"\(ids[i])\",\"source\":\"cli\",\"thread_source\":\"user\",\"model_provider\":\"openai\"}}\n"
             switch i {
             case 0:
                 // Exercise both hour and minute durations and different request count widths.
@@ -349,8 +351,14 @@ final class ConversationTests: XCTestCase {
                 """ + "\n"
                 text += start("second", 50) + sample("second", 130, 212000, 2700, 314400, 3620)
             case 1:
+                // The second request ends at midnight. Only the third started on the new ledger day.
+                text += start("split", midnight - 10)
+                text += sample("split", midnight - 6, 100000, 120, 100000, 120)
+                text += sample("split", midnight, 120000, 120, 220000, 240, turnOutput: 240)
+                text += sample("split", midnight + 1, 140000, 120, 360000, 360, turnOutput: 360)
+                text += finish("split", midnight + 2, 12000)
                 // End this independent session at "now" so the Today strip has a sample even at midnight.
-                text += start("first", 118) + sample("first", 150, 102401, 920, 102401, 920)
+                text += start("first", 118) + sample("first", 150, 102401, 920, 462401, 1280)
                 text += finish("first", 150, 32000)
             default:
                 text += start("third", 11) + sample("third", 103, 7500000, 9460, 7500000, 9460)
@@ -363,10 +371,11 @@ final class ConversationTests: XCTestCase {
         var transcript = """
         {"type":"custom-title","sessionId":"\(ids[0])","customTitle":"Plan the December release"}
         """ + "\n"
+        let shift = Calendar.current.isDate(stamp, inSameDayAs: stamp.addingTimeInterval(41)) ? 0 : -60
         for i in 0..<21 {
             transcript += """
-            {"type":"user","uuid":"u\(i)","sessionId":"\(ids[0])","timestamp":"\(time(2*i))","message":{"content":"input"}}
-            {"type":"assistant","sessionId":"\(ids[0])","timestamp":"\(time(2*i+1))","requestRef":"req-\(i)","message":{"id":"r\(i)","model":"claude-sonnet-4","usage":{"input_tokens":100,"output_tokens":40},"stop_reason":"end_turn"}}
+            {"type":"user","uuid":"u\(i)","sessionId":"\(ids[0])","timestamp":"\(time(shift+2*i))","message":{"content":"input"}}
+            {"type":"assistant","sessionId":"\(ids[0])","timestamp":"\(time(shift+2*i+1))","requestRef":"req-\(i)","message":{"id":"r\(i)","model":"claude-sonnet-4","usage":{"input_tokens":100,"output_tokens":40},"stop_reason":"end_turn"}}
             """ + "\n"
         }
         try Data(transcript.utf8).write(to: claude.appending(path: ids[0] + ".jsonl"))
@@ -496,6 +505,21 @@ final class ConversationTests: XCTestCase {
             XCTAssertEqual(store.conversations.report?.sessions.first?.tokens, 2940)
             XCTAssertEqual(store.conversations.report?.details.count, 20)
             XCTAssertEqual(store.conversations.report?.details.first?.client, "claude")
+            let day = try XCTUnwrap(store.conversations.report?.days?.first)
+            XCTAssertEqual(day.requests, 21)
+            XCTAssertEqual(day.tokens, 2940)
+            XCTAssertEqual(day.averageSpeed, 40)
+            func verifyHeader(_ day: ConversationDay) throws {
+                let header = try XCTUnwrap(views(dashboard).first { $0.identifier?.rawValue == "conversation-day-" + day.date })
+                let fields = header.subviews.compactMap { $0 as? NSTextField }
+                let readings = fields.map(\.stringValue)
+                XCTAssertTrue(readings.contains(LF("conversation.requests", try XCTUnwrap(day.requests))))
+                XCTAssertTrue(readings.contains(compactTokens(day.tokens)))
+                XCTAssertTrue(readings.contains(ConversationText.price(day.cost, partial: day.partial)))
+                XCTAssertTrue(readings.contains(ConversationText.speed(day.averageSpeed)))
+                for field in fields { XCTAssertLessThanOrEqual(field.intrinsicContentSize.width, field.bounds.width + 1) }
+            }
+            try verifyHeader(day)
             try await Task.sleep(for: .milliseconds(200))
             try snapshot(dashboard, "claude-" + language)
             let page = try XCTUnwrap(views(dashboard).compactMap { $0 as? ConversationsView }.first)
@@ -515,6 +539,8 @@ final class ConversationTests: XCTestCase {
             XCTAssertEqual(viewport.contentView.bounds.minY, 56, accuracy: 1)
             try XCTUnwrap(action("conversation-action.next")).performClick(nil)
             try await waitFor { store.conversations.report?.details.count == 1 }
+            XCTAssertEqual(store.conversations.report?.days, [day])
+            try verifyHeader(day)
             try XCTUnwrap(action("conversation-timings")).performClick(nil)
             try await waitFor { store.conversations.report?.timings.count == 20 }
             XCTAssertEqual(store.conversations.report?.timings.first?.speed, 40)
@@ -528,6 +554,28 @@ final class ConversationTests: XCTestCase {
             try XCTUnwrap(action("conversation-back")).performClick(nil)
             try await waitFor { store.conversations.report?.details.count == 1 }
             try XCTUnwrap(action("conversation-back")).performClick(nil)
+            try await waitFor { action("conversation-open-" + ids[0]) != nil }
+            try XCTUnwrap(action("conversation-row-" + ids[1])).invoke()
+            try await waitFor { action("conversation-row-split") != nil }
+            let days = try XCTUnwrap(store.conversations.report?.days)
+            XCTAssertEqual(days.map(\.tokens), [243441, 220240])
+            XCTAssertEqual(days.map(\.requests), [2, 2])
+            XCTAssertEqual(store.conversations.report?.sessions.first?.turnCount, 2)
+            try days.forEach(verifyHeader)
+            try await Task.sleep(for: .milliseconds(220))
+            try snapshot(dashboard, "days-" + language)
+            for (day, count) in zip(days, [1, 2]) {
+                let row = try XCTUnwrap(views(dashboard).compactMap { $0 as? NSButton }.first {
+                    $0.identifier?.rawValue == day.date + ":split"
+                })
+                row.performClick(nil)
+                try await waitFor { store.conversations.report?.details.count == count }
+                XCTAssertEqual(store.conversations.selectedTurn?.date, day.date)
+                XCTAssertTrue(store.conversations.report?.details.allSatisfy { $0.date == day.date } == true)
+                try XCTUnwrap(action("conversation-back")).invoke()
+                try await waitFor { action("conversation-row-split") != nil }
+            }
+            try XCTUnwrap(action("conversation-back")).invoke()
             try await waitFor { action("conversation-open-" + ids[0]) != nil }
             let open = try XCTUnwrap(action("conversation-open-" + ids[0]))
             XCTAssertTrue(open.bounds.width > 300)

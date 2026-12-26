@@ -55,7 +55,7 @@ COPY = {
         "questions": [
             (
                 "What do I need to run Tokenory?",
-                "An Apple silicon Mac with macOS 15 or later. Unzip the download, move Tokenory to Applications, and open it. You'll find it in your menu bar.",
+                "An Apple silicon Mac with macOS 15 or later. Open the downloaded file and drag Tokenory to Applications. Open Tokenory from Applications to see it in your menu bar.",
             ),
             (
                 "Which coding tools are supported?",
@@ -136,7 +136,7 @@ COPY = {
         "questions": [
             (
                 "什么样的 Mac 可以使用 Tokenory？",
-                "需要搭载 Apple 芯片、运行 macOS 15 或更高版本的 Mac。下载后解压，将 Tokenory 拖入「应用程序」并打开，就可以从菜单栏使用。",
+                "需要搭载 Apple 芯片、运行 macOS 15 或更高版本的 Mac。双击下载的文件，将 Tokenory 拖入「应用程序」。从「应用程序」打开 Tokenory 后，就能在菜单栏查看用量。",
             ),
             (
                 "支持哪些编程工具？",

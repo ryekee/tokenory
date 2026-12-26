@@ -1,5 +1,5 @@
-// [INPUT]: Tool-scoped live throughput and recent conversations, effective records, completed timing samples and Codex turn links.
-// [OUTPUT]: Centered first-load recovery, retained conversations with sidebar retry, aligned conversation and turn columns, inline elapsed time and a summary with an animated copy confirmation for the session ID.
+// [INPUT]: Tool-scoped lifetime and full-day totals, paged usage, completed samples and dated Codex turns.
+// [OUTPUT]: Conversation history grouped by archive date, date-scoped drill-down, live clocks and independent timing pages.
 // [POS]: The visible page changes when its data arrives. Only elapsed time ticks between samples.
 import AppKit
 import Observation
@@ -20,7 +20,7 @@ private final class ConversationHairline: NSView {
 final class ConversationsView: TopView {
     private struct Page: Equatable {
         let thread: UsageConversation.ID?
-        let turn: String?
+        let turn: ConversationTurn.Selection?
         let timings: Bool
         let offset: Int
         var depth: Int { thread == nil ? 0 : turn == nil && !timings ? 1 : 2 }
@@ -217,7 +217,7 @@ final class ConversationsView: TopView {
             return
         }
         finishWaiting()
-        let page = Page(thread: state.threadID, turn: state.turnID, timings: state.showingTimings, offset: state.offset)
+        let page = Page(thread: state.threadID, turn: state.selectedTurn, timings: state.showingTimings, offset: state.offset)
         let origin = state.report == nil && state.error == nil ? .zero : enter(page)
         let focused = (window?.firstResponder as? ConversationButton)?.identifier
         body.subviews = []
@@ -233,8 +233,10 @@ final class ConversationsView: TopView {
             } else if let thread = report.sessions.first, state.threadID != nil {
                 if state.showingTimings {
                     timingPage(thread, report: report)
-                } else if let turnID = state.turnID, let turn = report.turns.first(where: { $0.id == turnID }) {
-                    requestPage(thread, turn: turn, report: report)
+                } else if let selection = state.selectedTurn {
+                    if let turn = report.turns.first(where: { $0.selection == selection }) {
+                        requestPage(thread, turn: turn, report: report)
+                    } else { message(L("conversation.unavailable")) }
                 } else {
                     history(thread, report: report)
                 }
@@ -318,7 +320,7 @@ final class ConversationsView: TopView {
             if thread.active && thread.records == 0 {
                 message(L("conversation.waiting"))
             } else {
-                records(report.details, heading: L("conversation.usage_rows"))
+                records(report.details, heading: L("conversation.usage_rows"), days: report.days)
             }
             pagination(thread.records)
             return
@@ -326,7 +328,7 @@ final class ConversationsView: TopView {
         let page = report.turns.dropFirst(state.offset).prefix(ConversationQuery.pageSize)
         let items = page.map { turn in
             let live = turn.status == .active
-            let title = live ? L("conversation.current") : turnTitle(turn)
+            let title = live ? L("conversation.current") : turnTitle(turn, grouped: report.days?.isEmpty == false)
             let status: String? = switch turn.status {
             case .active: updated(turn)
             case .aborted, .unknown: L("conversation." + turn.status.rawValue)
@@ -335,20 +337,25 @@ final class ConversationsView: TopView {
             let duration = live ? nil : (turn.durationMs.map(TurnFormat.clockDuration) ?? "—")
             let metadata = Metadata(model: turn.model, requests: turn.requests,
                                     detail: .turn(fixedDuration: duration, status: status))
-            return Row(id: turn.id, title: title, metadata: metadata,
+            return Row(id: turn.id, date: turn.date, title: title, metadata: metadata,
                        values: [turn.records == 0 ? "—" : compactTokens(turn.tokens), turn.costText, turn.speedText],
-                       active: live, action: { [weak self] in self?.state.selectTurn(turn.id) })
+                       active: live, action: { [weak self] in self?.state.selectTurn(turn.selection) })
         }
-        let clock = rows(items, heading: L("conversation.turn_list"),
-                         columns: [L("usage.tokens"), L("menubar.cost"), L("menubar.speed")])
-        if let current = report.turns.first, current.status == .active {
+        let clock = historyRows(items, days: report.days, heading: L("conversation.turn_list"),
+                                columns: [L("usage.tokens"), L("menubar.cost"), L("menubar.speed")])
+        if let current = report.turns.first(where: { $0.status == .active }) {
             tick(current, clock: clock, work: work, completed: thread.durationMs - (current.durationMs ?? 0))
         }
         pagination(report.turns.count)
     }
 
-    private func turnTitle(_ turn: ConversationTurn) -> String {
-        turn.startMs > 0 ? ConversationText.moment(turn.startMs) : L("conversation.unassigned")
+    private func turnTitle(_ turn: ConversationTurn, grouped: Bool = false) -> String {
+        guard turn.startMs > 0 else { return L("conversation.unassigned") }
+        let start = Date(timeIntervalSince1970: Double(turn.startMs) / 1000)
+        if grouped, turn.date != Localization.dayKey(start) {
+            return LF("conversation.started_at", ConversationText.moment(turn.startMs))
+        }
+        return ConversationText.moment(turn.startMs, date: !grouped)
     }
 
     private func updated(_ turn: ConversationTurn) -> String {
@@ -378,18 +385,44 @@ final class ConversationsView: TopView {
                             cost: turn.costText, speed: turn.speedText, turn: true)
         if active { tick(turn, clock: clock) }
         else { clock.stringValue = turn.durationMs.map(TurnFormat.clockDuration) ?? "" }
-        records(report.details, heading: L("conversation.request_list"))
+        let heading = [turn.date.map { Localization.day($0) }, L("conversation.request_list")].compactMap { $0 }
+        records(report.details, heading: heading.joined(separator: "  ·  "))
         pagination(turn.records)
     }
 
-    private func records(_ details: [UsageDetail], heading: String) {
+    private func records(_ details: [UsageDetail], heading: String, days: [ConversationDay]? = nil) {
         if details.isEmpty { message(L("conversation.no_requests")); return }
-        rows(details.map { detail in
-            let time = (detail.metadata["codexReportedMs"].int ?? detail.timestampMs).map { ConversationText.moment($0) }
-            return Row(id: detail.id, title: detail.model, subtitle: time ?? detail.date,
+        let grouped = days?.isEmpty == false || state.selectedTurn?.date != nil
+        let items = details.map { detail in
+            let zone = detail.timezone.flatMap(TimeZone.init(identifier:)) ?? .autoupdatingCurrent
+            let time = (detail.metadata["codexReportedMs"].int ?? detail.timestampMs).map {
+                let instant = Date(timeIntervalSince1970: Double($0) / 1000)
+                let showDate = !grouped || Localization.dayKey(instant, timeZone: zone) != detail.date
+                return ConversationText.moment($0, date: showDate, timeZone: zone)
+            }
+            return Row(id: detail.id, date: detail.date, title: detail.model, subtitle: time ?? detail.date,
                        values: [compactTokens(detail.total), ConversationText.price(detail.estimatedCostUsd, partial: false)],
                        hint: detail.total.formatted() + " Tokens", action: { [weak self] in self?.inspect(detail) })
-        }, heading: heading, columns: [L("usage.tokens"), L("menubar.cost")])
+        }
+        historyRows(items, days: days, heading: heading, columns: [L("usage.tokens"), L("menubar.cost")])
+    }
+
+    // Only group the visible page. The worker totals include the rest of the day on adjacent pages.
+    @discardableResult
+    private func historyRows(_ items: [Row], days: [ConversationDay]?, heading: String, columns: [String]) -> NSTextField? {
+        guard let days, !days.isEmpty else { return rows(items, heading: heading, columns: columns) }
+        var groups = Dictionary(grouping: items, by: \.date)
+        var clock: NSTextField?
+        for day in days {
+            if let group = groups.removeValue(forKey: day.date) {
+                clock = rows(group, heading: heading, columns: columns, day: day) ?? clock
+                if groups.isEmpty { break }
+            }
+        }
+        if !groups.isEmpty {
+            clock = rows(items.filter { groups[$0.date] != nil }, heading: heading, columns: columns) ?? clock
+        }
+        return clock
     }
 
     private func timingPage(_ thread: ConversationSummary, report: ConversationReport) {
@@ -449,7 +482,7 @@ final class ConversationsView: TopView {
         let metrics = [(L("usage.tokens"), tokens.map { compactTokens($0) } ?? "—", tokens?.formatted()),
                        (L("menubar.cost"), cost, cost.hasPrefix("≈") ? L("conversation.partial") : nil),
                        (L(turn ? "conversation.turn_speed" : "turns.average_speed"), speed,
-                        L(thread.client == "codex" ? "conversation.speed_help" : "conversation.measured_help"))]
+                        L(turn ? "conversation.speed_help" : "conversation.average_help"))]
         let w = floor((contentWidth - 36) / 3)
         for (index, metric) in metrics.enumerated() {
             let x = 18 + CGFloat(index) * w
@@ -542,6 +575,7 @@ final class ConversationsView: TopView {
 
     private struct Row {
         let id: String
+        var date: String? = nil
         let title: String
         var subtitle = ""
         var metadata: Metadata?
@@ -614,21 +648,10 @@ final class ConversationsView: TopView {
         }
     }
 
-    // One set of column edges for section headings, active readings and history.
-    @discardableResult
-    private func rows(_ items: [Row], heading: String, columns: [String], reusable: Bool = false, liveHeading: Bool = false) -> NSTextField? {
-        guard !items.isEmpty else { return nil }
-        let height: CGFloat = 54
-        let cardHeight = CGFloat(items.count) * height + 12
-        let widths: [CGFloat] = contentWidth < 640 ? [70, 76, 100] : [106, 106, 120]
-        let start = contentWidth - 42 - widths.prefix(columns.count).reduce(0, +)
-        let metadataColumns = items.first?.metadata.map { MetadataColumns($0.detail, availableLeadingWidth: start - 12) }
-        let leading = metadataColumns?.model.minX ?? 12
-        // In a narrow window, give the caption the whole second line under the readings.
-        let stackReadings = (metadataColumns?.trailing ?? 0) > start - 12
+    private func sectionHeader(_ heading: String, live: Bool, columns: [String], start: CGFloat, widths: [CGFloat]) -> NSView {
         var edge = start
         let header = TopView(frame: .zero)
-        if liveHeading {
+        if live {
             let dot = NSView(frame: NSRect(x: 0, y: 12, width: 6, height: 6))
             dot.wantsLayer = true
             dot.layer?.cornerRadius = 3
@@ -640,11 +663,10 @@ final class ConversationsView: TopView {
             dot.setAccessibilityElement(false)
             header.addSubview(dot)
         }
-        let nameX: CGFloat = liveHeading ? 12 : 0
+        let nameX: CGFloat = live ? 12 : 0
         let name = UI.label(heading, 13, .semibold, WorkspaceStyle.text)
         name.frame = NSRect(x: nameX, y: 6, width: max(0, start - nameX), height: 18)
         header.addSubview(name)
-        var frames: [NSRect] = []
         for (index, column) in columns.enumerated() {
             let width = widths[index]
             let label = UI.label(column, 11, .medium, WorkspaceStyle.subtext)
@@ -652,10 +674,78 @@ final class ConversationsView: TopView {
             label.frame = NSRect(x: edge, y: 8, width: width, height: 16)
             label.toolTip = index == 2 ? L("conversation.speed_help") : nil
             header.addSubview(label)
-            frames.append(NSRect(x: edge - 6, y: stackReadings ? 9 : 17, width: width, height: 20))
             edge += width
         }
-        add(header, height: 24, spacing: 6)
+        return header
+    }
+
+    private func dayHeader(_ day: ConversationDay, widths: [CGFloat], turnRows: Bool) -> NSView {
+        let header = TopView(frame: .zero)
+        header.identifier = .init("conversation-day-" + day.date)
+        let left = contentWidth - 42 - widths.reduce(0, +)
+        let date = Localization.day(day.date)
+        let today = day.date == Localization.dayKey(.now)
+        let title = UI.label(today ? L("range.today") + "  ·  " + date : date, 14, .semibold, WorkspaceStyle.text)
+        title.frame = NSRect(x: 0, y: 3, width: max(0, left - 6), height: 20)
+        if title.intrinsicContentSize.width > title.frame.width && today { title.stringValue = L("range.today") }
+        title.toolTip = date
+        header.addSubview(title)
+        let count = day.requests.map { LF("conversation.requests", $0) } ?? L("overview.requests") + " —"
+        let requests = UI.label(count, 12, .regular, WorkspaceStyle.subtext)
+        requests.frame = NSRect(x: 0, y: 24, width: title.frame.width, height: 17)
+        header.addSubview(requests)
+
+        let values = [day.records == 0 ? "—" : compactTokens(day.tokens),
+                      ConversationText.price(day.cost, partial: day.partial), ConversationText.speed(day.averageSpeed)]
+        let labels = [L("usage.tokens"), L("menubar.cost"), L("turns.average_speed")]
+        let tips = [day.records > 0 ? day.tokens.formatted() + " Tokens" : nil,
+                    day.partial ? L("conversation.partial") : nil, L("conversation.day_speed_help")]
+        // Request rows have no speed column. Keep their tokens and cost aligned at the right edge.
+        var x = left
+        for i in turnRows ? [0, 1, 2] : [2, 0, 1] {
+            let label = UI.label(labels[i], 11, .medium, WorkspaceStyle.subtext)
+            label.frame = NSRect(x: x, y: 3, width: widths[i], height: 16)
+            let reading = UI.label(values[i], 14, .semibold, values[i] == "—" ? WorkspaceStyle.subtext : WorkspaceStyle.text)
+            reading.frame = NSRect(x: x, y: 20, width: widths[i], height: 21)
+            var size: CGFloat = 14
+            repeat {
+                reading.font = .monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+                size -= 1
+            } while reading.intrinsicContentSize.width > widths[i] - 3 && size >= 11
+            for field in [label, reading] {
+                field.alignment = .right
+                field.toolTip = tips[i]
+                header.addSubview(field)
+            }
+            reading.setAccessibilityLabel(labels[i] + " " + values[i])
+            x += widths[i]
+        }
+        return header
+    }
+
+    // One set of column edges for section headings, active readings and history.
+    @discardableResult
+    private func rows(_ items: [Row], heading: String, columns: [String], reusable: Bool = false,
+                      liveHeading: Bool = false, day: ConversationDay? = nil) -> NSTextField? {
+        guard !items.isEmpty else { return nil }
+        let height: CGFloat = 54
+        let cardHeight = CGFloat(items.count) * height + 12
+        let widths: [CGFloat] = contentWidth < 640 ? [70, 76, 100] : [106, 106, 120]
+        let start = contentWidth - 42 - widths.prefix(columns.count).reduce(0, +)
+        let metadataColumns = items.first?.metadata.map { MetadataColumns($0.detail, availableLeadingWidth: start - 12) }
+        let leading = metadataColumns?.model.minX ?? 12
+        // In a narrow window, give the caption the whole second line under the readings.
+        let stackReadings = (metadataColumns?.trailing ?? 0) > start - 12
+        if let day {
+            add(dayHeader(day, widths: widths, turnRows: columns.count == 3), height: 44, spacing: 6)
+        } else {
+            add(sectionHeader(heading, live: liveHeading, columns: columns, start: start, widths: widths), height: 24, spacing: 6)
+        }
+        var edge = start
+        let frames = widths.prefix(columns.count).map { width in
+            defer { edge += width }
+            return NSRect(x: edge - 6, y: stackReadings ? 9 : 17, width: width, height: 20)
+        }
         if reusable, let old = savedRows, old.width == contentWidth, old.header == heading,
            items.elementsEqual(old.content, by: {
                $0.id == $1.id && $0.metadata == $1.metadata && $0.title == $1.title && $0.subtitle == $1.subtitle
@@ -683,7 +773,8 @@ final class ConversationsView: TopView {
                 button.setAccessibilityIdentifier((item.active ? "conversation-open-" : "conversation-row-") + item.id)
                 let context = item.metadata?.spoken ?? [item.subtitle]
                 let readings = zip(columns, item.values).map { $0 + " " + $1 }
-                button.setAccessibilityLabel(([item.title] + context + readings + [item.hint].compactMap { $0 }).joined(separator: ", "))
+                let titles = [item.date, item.title].compactMap { $0 }
+                button.setAccessibilityLabel((titles + context + readings + [item.hint].compactMap { $0 }).joined(separator: ", "))
                 let arrow = DesktopLineSymbol(.chevronRight, size: 13)
                 arrow.frame.origin = NSPoint(x: contentWidth - 34, y: 21)
                 button.addSubview(arrow)
@@ -691,7 +782,7 @@ final class ConversationsView: TopView {
             } else {
                 row = TopView(frame: .zero)
             }
-            row.identifier = .init(item.id)
+            row.identifier = .init((item.date.map { $0 + ":" } ?? "") + item.id)
             row.frame = NSRect(x: 6, y: 6 + CGFloat(index) * height, width: contentWidth - 12, height: height)
             card.addSubview(row)
             let textWidth = max(0, start - leading - 12)

@@ -1,8 +1,8 @@
-// [INPUT]: 读取 updates 分支的标准价格、分档价格及各自最近一次接受的目录。
+// [INPUT]: 读取 updates 分支的标准价格、分档价格、工具别名及各自最近一次接受的目录。
 // [OUTPUT]: 校验带版本的官方费率，生成可追溯的模型价格条目。
 // [POS]: Tokenory 官方费率的网络与持久化边界。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
-use crate::pricing::PriceEntry;
+use crate::{pricing::PriceEntry, pricing_aliases::AliasFeed};
 use anyhow::{ensure, Result};
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, OptionalExtension};
@@ -13,7 +13,9 @@ use tokens_core::pricing::ModelPricing;
 const URL: &str = "https://raw.githubusercontent.com/ryekee/tokenory/updates/pricing.json";
 const TIER_URL: &str =
     "https://raw.githubusercontent.com/ryekee/tokenory/updates/pricing-tiers.json";
-const MAX_BYTES: usize = 1024 * 1024;
+const ALIAS_URL: &str =
+    "https://raw.githubusercontent.com/ryekee/tokenory/updates/pricing-aliases.json";
+pub(crate) const MAX_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -104,6 +106,20 @@ impl Channel {
         }
     }
 }
+pub(crate) fn official_source(provider: &str, source: &str) -> bool {
+    reqwest::Url::parse(source).is_ok_and(|url| {
+        url.scheme() == "https"
+            && matches!(
+                (provider, url.host_str().unwrap_or("")),
+                ("openai", "developers.openai.com")
+                    | ("anthropic", "platform.claude.com")
+                    | ("google", "ai.google.dev" | "aistudio.google.com")
+                    | ("xai", "docs.x.ai" | "docs.grok.com")
+                    | ("meta", "dev.meta.ai")
+            )
+    })
+}
+
 impl Feed {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         ensure!(bytes.len() <= MAX_BYTES, "price feed exceeds size limit");
@@ -148,19 +164,8 @@ impl Feed {
             if feed.schema_version == 2 {
                 ensure!(e.long_context_from.is_some_and(|v| v > 0) && e.long_context.is_some(),
                     "tier entry requires a positive inclusive prompt threshold and long-context rates");
-                let host = reqwest::Url::parse(&e.source)?
-                    .host_str()
-                    .unwrap_or("")
-                    .to_owned();
                 ensure!(
-                    matches!(
-                        (e.provider.as_str(), host.as_str()),
-                        ("openai", "developers.openai.com")
-                            | ("anthropic", "platform.claude.com")
-                            | ("google", "ai.google.dev" | "aistudio.google.com")
-                            | ("xai", "docs.x.ai" | "docs.grok.com")
-                            | ("meta", "dev.meta.ai")
-                    ),
+                    official_source(&e.provider, &e.source),
                     "tier source does not match official provider"
                 );
             } else {
@@ -285,18 +290,11 @@ pub(crate) fn cached(db: &Connection, channel: Channel) -> Result<Option<Feed>> 
     }))
 }
 
-pub(crate) async fn fetch(channel: Channel) -> Result<Feed> {
+async fn download(url: &str) -> Result<Vec<u8>> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()?;
-    let mut response = client
-        .get(match channel {
-            Channel::Standard => URL,
-            Channel::Tiers => TIER_URL,
-        })
-        .send()
-        .await?
-        .error_for_status()?;
+    let mut response = client.get(url).send().await?.error_for_status()?;
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         ensure!(
@@ -305,7 +303,19 @@ pub(crate) async fn fetch(channel: Channel) -> Result<Feed> {
         );
         body.extend_from_slice(&chunk);
     }
-    let feed = Feed::parse(&body)?;
+    Ok(body)
+}
+
+pub(crate) async fn fetch_aliases() -> Result<AliasFeed> {
+    AliasFeed::parse(&download(ALIAS_URL).await?)
+}
+
+pub(crate) async fn fetch(channel: Channel) -> Result<Feed> {
+    let url = match channel {
+        Channel::Standard => URL,
+        Channel::Tiers => TIER_URL,
+    };
+    let feed = Feed::parse(&download(url).await?)?;
     ensure!(
         feed.schema_version == channel.schema(),
         "unexpected pricing schema for channel"
@@ -327,6 +337,29 @@ pub fn apply_feeds(
     upstream: &tokens_core::pricing::PricingService,
     standard: Option<Feed>,
     tiers: Option<Feed>,
+) -> Result<String> {
+    apply_with_aliases(db, upstream, standard, tiers, None)
+}
+
+/// No rate source responded. A cached upstream catalog may be older than the
+/// active snapshot, so overlay the new aliases directly and retain every rate.
+pub fn apply_aliases_only(db: &mut crate::db::Database, aliases: AliasFeed) -> Result<String> {
+    let (id, mut current) = crate::pricing::active_snapshot(&db.connection)?
+        .ok_or_else(|| anyhow::anyhow!("no active price snapshot"))?;
+    if !aliases.newer_than(&AliasFeed::cached_or_bundled(&db.connection)?) {
+        return Ok(id);
+    }
+    current.aliases = Some(aliases.clone());
+    current.created_at = Utc::now().to_rfc3339();
+    crate::pricing::save_snapshot_with_feeds(db, current, &[], Some(&aliases))
+}
+
+pub fn apply_with_aliases(
+    db: &mut crate::db::Database,
+    upstream: &tokens_core::pricing::PricingService,
+    standard: Option<Feed>,
+    tiers: Option<Feed>,
+    aliases: Option<AliasFeed>,
 ) -> Result<String> {
     let channels = [Channel::Standard, Channel::Tiers];
     let saved = [
@@ -355,6 +388,10 @@ pub fn apply_feeds(
             active.push(prior);
         }
     }
-    let snapshot = crate::pricing::snapshot_with_feeds(db, upstream, active)?;
-    crate::pricing::save_snapshot_with_feeds(db, snapshot, &changed)
+    let saved_aliases = AliasFeed::cached_or_bundled(&db.connection)?;
+    let updated = aliases.as_ref().filter(|feed| feed.newer_than(&saved_aliases));
+    let snapshot = crate::pricing::snapshot_with_feeds(
+        db, upstream, active, updated.unwrap_or(&saved_aliases),
+    )?;
+    crate::pricing::save_snapshot_with_feeds(db, snapshot, &changed, updated)
 }

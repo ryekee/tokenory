@@ -1,9 +1,10 @@
-// [INPUT]: 读取 UsageRecord、官方费率和 SQLite 账本。
-// [OUTPUT]: 提供价格快照、逐请求及订阅等价估算、明细有效单价、按模型归档的上下文分档和缓存净节省。Antigravity 的 Claude 5.5 推理档位沿用对应模型的费率；首次补价前备份。
+// [INPUT]: 读取 UsageRecord、官方费率、按工具区分的模型别名和 SQLite 账本。
+// [OUTPUT]: 提供价格快照、逐请求及订阅等价估算、明细有效单价、按模型归档的上下文分档和缓存净节省。别名按快照保留原始 ID 和官方定价规则，首次补价前备份。
 // [POS]: 保存可追溯的计价依据。重估预览依次读取筛选后的原始记录，仅在用户确认后写入账本。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     db::{advance_revision, put_record, Database},
+    pricing_aliases::AliasFeed,
     queries::Filter,
     usage::UsageRecord,
 };
@@ -41,6 +42,10 @@ pub struct PriceEntry {
 pub struct PriceSnapshot {
     pub created_at: String,
     pub entries: Vec<PriceEntry>,
+    // Older snapshots contain materialized aliases. New snapshots keep the tool
+    // scope and revision, so replacing a feed never changes an archived quote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) aliases: Option<AliasFeed>,
     // Official source and canonical model identify a rule across verified aliases.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) context_tiers: std::collections::BTreeMap<String,
@@ -51,6 +56,7 @@ impl PriceSnapshot {
         Self {
             created_at: chrono::Utc::now().to_rfc3339(),
             entries,
+            aliases: None,
             context_tiers: Default::default(),
         }
     }
@@ -76,7 +82,7 @@ impl PriceSnapshot {
     }
     pub fn bundled_reference() -> Self {
         let mut snapshot = Self::bundled_base();
-        snapshot.add_antigravity_effort_prices();
+        snapshot.aliases = Some(AliasFeed::bundled().clone());
         snapshot
     }
     fn bundled_base() -> Self {
@@ -191,25 +197,6 @@ impl PriceSnapshot {
         });
         p
     }
-    fn add_antigravity_effort_prices(&mut self) {
-        // https://antigravity.google/docs/enterprise documents these two models and four levels.
-        for model in ["claude-opus-5-5", "claude-sonnet-5-5"] {
-            let Some(base) = self.entries.iter()
-                .find(|e| e.provider == "anthropic" && e.model == model).cloned()
-            else { continue };
-            for effort in ["low", "medium", "high", "max"] {
-                let alias = format!("{model}-{effort}");
-                if self.entries.iter().any(|e| e.provider == base.provider && e.model == alias) {
-                    continue;
-                }
-                self.entries.push(PriceEntry {
-                    model: alias,
-                    assumption: format!("{}; Antigravity {effort} effort at {model} API rates", base.assumption),
-                    ..base.clone()
-                });
-            }
-        }
-    }
     fn openclaw_references() -> Vec<PriceEntry> {
         let mut entries = Vec::new();
         for (model, source, input, output, cache, terms) in [
@@ -317,6 +304,15 @@ struct AppliedCharges<'a> {
     multiplier: f64,
 }
 
+fn official_entry(e: &PriceEntry) -> bool {
+    e.model == e.matched_key && !e.explicit_free
+        && crate::remote_pricing::official_source(&e.provider, &e.source)
+}
+
+fn legacy_antigravity_alias(e: &PriceEntry) -> bool {
+    e.model != e.matched_key && e.assumption.contains("; Antigravity ")
+}
+
 fn quote<'a>(
     source: &str,
     r: &UsageRecord,
@@ -338,19 +334,33 @@ fn quote<'a>(
     // Keep historical exact entries eligible. A spelling of an official free route can
     // be resolved even before the next scan adds the observed spelling to the catalog.
     let lookup_model = normalize_route(&r.provider, &r.model);
-    let matches_model = |e: &PriceEntry| {
-        e.model == r.model || (e.explicit_free && e.model == lookup_model)
-    };
-    let Some(e) = p.entries.iter().find(|e| {
+    let exact = p.entries.iter().find(|e| {
         if e.source == TOKENS_CI_REFERENCE {
             return e.model == r.model
                 && r.client == "codex"
                 && (review_export || (source == "local" && e.provider == r.provider));
         }
-        matches_model(e)
-            && e.provider == r.provider
-            && (e.source != COMPACTOR_REFERENCE || r.client == "devin-cli")
-    }) else {
+        let matches_model = e.model == r.model || (e.explicit_free && e.model == lookup_model);
+        if !matches_model || e.provider != r.provider {
+            return false;
+        }
+        // The previous Gemini implementation scoped synthetic rows to Antigravity.
+        if e.provider == "google" && legacy_antigravity_alias(e) {
+            return matches!(r.client.as_str(), "antigravity" | "antigravity-cli");
+        }
+        e.source != COMPACTOR_REFERENCE || r.client == "devin-cli"
+    });
+    let alias = p.aliases.as_ref().and_then(|feed| {
+        let target = feed.target(&r.client, &r.provider, &r.model)?;
+        (!exact.is_some_and(official_entry)).then_some((feed.revision, target))
+    });
+    let selected = match alias {
+        Some((_, target)) => p.entries.iter().find(|e| {
+            e.provider == r.provider && e.model == target && official_entry(e)
+        }),
+        None => exact,
+    };
+    let Some(e) = selected else {
         return unknown("no verified price for this provider/model");
     };
     if review_export && e.source == TOKENS_CI_REFERENCE {
@@ -534,7 +544,7 @@ fn quote<'a>(
     } else {
         None
     };
-    let estimate = Estimate {
+    let mut estimate = Estimate {
         cost: Some(cost),
         cache_savings_usd,
         basis: format!(
@@ -552,6 +562,11 @@ fn quote<'a>(
         ),
         reason: None,
     };
+    if let Some((revision, target)) = alias {
+        estimate.basis.push_str(&format!(
+            "; {} {} at {target} API rates (alias revision {revision})", r.client, r.model,
+        ));
+    }
     costs.cache_write += surcharge;
     (estimate, Some(AppliedCharges { entry: e, costs, multiplier: factor * speed_factor }))
 }
@@ -639,13 +654,14 @@ fn deepseek_factor(r: &UsageRecord, timestamp: Option<i64>) -> Result<(f64, &'st
     Ok((1., "peak; Asia/Shanghai"))
 }
 pub fn save_snapshot(db: &mut Database, p: PriceSnapshot) -> Result<String> {
-    save_snapshot_with_feeds(db, p, &[])
+    save_snapshot_with_feeds(db, p, &[], None)
 }
 
 pub(crate) fn save_snapshot_with_feeds(
     db: &mut Database,
     p: PriceSnapshot,
     feeds: &[(crate::remote_pricing::Channel, &crate::remote_pricing::Feed)],
+    aliases: Option<&AliasFeed>,
 ) -> Result<String> {
     p.validate()?;
     let body = serde_json::to_string(&p)?;
@@ -664,6 +680,10 @@ pub(crate) fn save_snapshot_with_feeds(
     for (channel, feed) in feeds {
         tx.execute("INSERT INTO app_state(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![channel.key(), serde_json::to_string(feed)?])?;
+    }
+    if let Some(aliases) = aliases {
+        tx.execute("INSERT INTO app_state(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![crate::pricing_aliases::CACHE_KEY, serde_json::to_string(aliases)?])?;
     }
     for (source, batch, record) in &changes {
         put_record(&tx, source, batch, record)?;
@@ -695,7 +715,7 @@ pub fn active_snapshot(c: &rusqlite::Connection) -> Result<Option<(String, Price
         .transpose()
 }
 pub fn initialize(db: &mut Database) -> Result<()> {
-    const VERSION: &str = "2026-11-24-antigravity-claude-effort-v1";
+    const CATALOG_PREFIX: &str = "2026-12-26-pricing-aliases-v";
     let installed: Option<String> = db
         .connection
         .query_row(
@@ -704,13 +724,21 @@ pub fn initialize(db: &mut Database) -> Result<()> {
             |r| r.get(0),
         )
         .optional()?;
-    if installed.as_deref() != Some(VERSION) {
+    // A future build can upgrade the bundled aliases while fully offline.
+    let installed_seed = installed.as_deref()
+        .and_then(|value| value.strip_prefix(CATALOG_PREFIX))
+        .and_then(|revision| revision.parse::<u64>().ok());
+    let seed_revision = AliasFeed::bundled().revision;
+    if installed_seed.is_none_or(|revision| revision < seed_revision) {
         let mut current = active_snapshot(&db.connection)?
             .map(|(_, p)| p)
             .unwrap_or_else(|| PriceSnapshot::new(vec![]));
         // Apply only missing upgrades so newer downloaded base rates stay active.
         let additions = match installed.as_deref() {
-            Some("2026-11-23-openclaw-request-and-routes-v1") => Vec::new(),
+            _ if installed_seed.is_some() => Vec::new(),
+            Some("2026-12-26-antigravity-gemini-v1"
+                | "2026-11-24-antigravity-claude-effort-v1"
+                | "2026-11-23-openclaw-request-and-routes-v1") => Vec::new(),
             Some("2026-11-20-codex-review-reference-v1") => PriceSnapshot::openclaw_references(),
             _ => PriceSnapshot::bundled_base().entries,
         };
@@ -720,10 +748,13 @@ pub fn initialize(db: &mut Database) -> Result<()> {
                 .retain(|e| e.provider != entry.provider || e.model != entry.model);
             current.entries.push(entry);
         }
-        current.add_antigravity_effort_prices();
+        // Drop only the old synthesized rows from the new snapshot. A deleted
+        // alias must not leak back through a global provider/model match.
+        current.entries.retain(|e| !legacy_antigravity_alias(e));
+        current.aliases = Some(AliasFeed::cached_or_bundled(&db.connection)?);
         current.created_at = chrono::Utc::now().to_rfc3339();
         save_snapshot(db, current)?;
-        db.connection.execute("INSERT INTO app_state(key,value) VALUES ('officialCatalog',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [VERSION])?;
+        db.connection.execute("INSERT INTO app_state(key,value) VALUES ('officialCatalog',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [format!("{CATALOG_PREFIX}{seed_revision}")])?;
     }
     Ok(())
 }
@@ -738,13 +769,15 @@ pub fn snapshot_from_service(db: &Database, service: &PricingService) -> Result<
     use crate::remote_pricing::{cached, Channel};
     let standard = cached(&db.connection, Channel::Standard)?;
     let tiers = cached(&db.connection, Channel::Tiers)?;
-    snapshot_with_feeds(db, service, standard.iter().chain(&tiers))
+    let aliases = AliasFeed::cached_or_bundled(&db.connection)?;
+    snapshot_with_feeds(db, service, standard.iter().chain(&tiers), &aliases)
 }
 
 pub(crate) fn snapshot_with_feeds<'a>(
     db: &Database,
     service: &PricingService,
     feeds: impl IntoIterator<Item = &'a crate::remote_pricing::Feed>,
+    aliases: &AliasFeed,
 ) -> Result<PriceSnapshot> {
     let mut bundled = PriceSnapshot::bundled_base();
     for feed in feeds {
@@ -757,8 +790,8 @@ pub(crate) fn snapshot_with_feeds<'a>(
             bundled.entries.push(entry);
         }
     }
-    bundled.add_antigravity_effort_prices();
     let mut p = bundled.clone();
+    p.aliases = Some(aliases.clone());
     let rows = {
         let mut stmt=db.connection.prepare("SELECT provider,model,sum(input),sum(output),sum(cache_read),sum(cache_write),sum(reasoning) FROM usage_records GROUP BY provider,model")?;
         let rows = stmt

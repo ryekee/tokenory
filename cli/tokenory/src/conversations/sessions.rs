@@ -1,7 +1,7 @@
 // [INPUT]: Non-Codex local session IDs, coverage choices, agent ownership and completed timing samples.
-// [OUTPUT]: Session discovery, lifetime totals (also before first usage), records and measured turns.
+// [OUTPUT]: Session discovery, lifetime and archived-day totals, paged usage and measured turns.
 // [POS]: Tool and session ID are inseparable. Never assign prices to a turn by proximity in time.
-use super::{read_details, Detail, Query, Summary, Usage, PAGE};
+use super::{read_details, Days, Detail, MeasuredSpeed, Query, Summary, Usage, PAGE};
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -30,7 +30,8 @@ const LOCAL: &str = " FROM usage_records r INDEXED BY usage_other_session
 
 const SESSION: &str = " AND r.client=?1 AND json_extract(r.body,'$.sessionId')=?2";
 const SAMPLES: &str = " FROM codex_turns WHERE client!='codex' AND client=?1
-    AND json_extract(body,'$.sessionId')=?2 AND json_extract(body,'$.durationMs')>0";
+    AND json_extract(body,'$.sessionId')=?2 AND json_extract(body,'$.durationMs')>0
+    AND json_extract(body,'$.generatedTokens')>=0";
 
 pub(super) fn usable(client: &str, id: &str) -> bool {
     let id = id.trim();
@@ -108,38 +109,61 @@ pub(super) fn summary(
     client: String,
     id: String,
     title: Option<String>,
+    mut days: Option<&mut Days>,
 ) -> Result<Summary> {
+    // On history pages fold the same indexed session query by date, independent
+    // of the visible page. The menu and lists keep their single aggregate row.
+    let (date, group) = if days.is_some() {
+        (",date", " GROUP BY date")
+    } else {
+        ("", "")
+    };
     let mut stmt = c.prepare_cached(&format!(
         "SELECT coalesce(sum(tokens),0),count(*),CASE WHEN count(requests)=count(*) THEN sum(requests) END,
                 sum(estimated_cost),count(estimated_cost)!=count(*),
-                max(json_extract(body,'$.timestampMs')),model {LOCAL} {SESSION}"
+                max(json_extract(body,'$.timestampMs')),model{date} {LOCAL} {SESSION}{group}"
     ))?;
     // With a single max(), SQLite takes the bare model from the most recent row.
-    let (usage, model) = stmt.query_row(params![client, id], |row| {
-        Ok((
-            Usage {
-                tokens: row.get(0)?,
-                records: row.get(1)?,
-                requests: row.get(2)?,
-                cost: row.get(3)?,
-                partial: row.get(4)?,
-                last: row.get::<_, Option<i64>>(5)?.unwrap_or_default(),
-                ..Usage::default()
-            },
-            row.get(6)?,
-        ))
-    })?;
+    let mut usage = Usage::default();
+    let mut model = None;
+    let mut rows = stmt.query(params![client, id])?;
+    while let Some(row) = rows.next()? {
+        let part = Usage {
+            tokens: row.get(0)?,
+            records: row.get(1)?,
+            requests: row.get(2)?,
+            cost: row.get(3)?,
+            partial: row.get(4)?,
+            last: row.get::<_, Option<i64>>(5)?.unwrap_or_default(),
+            ..Usage::default()
+        };
+        if model.is_none() || part.last > usage.last {
+            model = row.get(6)?;
+        }
+        usage.add(&part);
+        if let Some(days) = days.as_deref_mut() {
+            days.entry(row.get(7)?).or_default().usage = part;
+        }
+    }
     let mut stats = c.prepare_cached(&format!(
         "SELECT count(*),coalesce(sum(json_extract(body,'$.durationMs')),0),
-          sum(json_extract(body,'$.generatedTokens')) {SAMPLES}"
+          coalesce(sum(json_extract(body,'$.generatedTokens')),0){date} {SAMPLES}{group}"
     ))?;
-    let (turn_count, duration_ms, output): (usize, i64, Option<i64>) = stats
-        .query_row(params![client, id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?;
-    let speed = output
-        .filter(|_| duration_ms > 0)
-        .map(|n| n as f64 * 1000. / duration_ms as f64);
+    let mut turn_count = 0;
+    let mut measured = MeasuredSpeed::default();
+    let mut rows = stats.query(params![client, id])?;
+    while let Some(row) = rows.next()? {
+        let duration = row.get::<_, i64>(1)?;
+        let generated = row.get::<_, i64>(2)?;
+        turn_count += row.get::<_, usize>(0)?;
+        measured.add(duration, generated);
+        if let Some(days) = days.as_deref_mut() {
+            if let Some(day) = days.get_mut(&row.get::<_, String>(3)?) {
+                day.speed.add(duration, generated);
+            }
+        }
+    }
+    let speed = measured.average();
     Ok(Summary {
         client,
         id,
@@ -148,7 +172,7 @@ pub(super) fn summary(
         last_ms: usage.last,
         expires_ms: None,
         turn_count,
-        duration_ms,
+        duration_ms: measured.duration_ms,
         speed,
         average_speed: speed,
         fast: false,
@@ -160,7 +184,7 @@ pub(super) fn summary(
 pub(super) fn records(c: &Connection, s: &Summary, offset: u32) -> Result<Vec<Detail>> {
     let mut stmt = c.prepare_cached(&format!(
         "SELECT r.source,r.batch_id,r.body {LOCAL} {SESSION}
-         ORDER BY json_extract(r.body,'$.timestampMs') DESC,r.item_key LIMIT {PAGE} OFFSET ?3"
+         ORDER BY r.date DESC,json_extract(r.body,'$.timestampMs') DESC,r.item_key LIMIT {PAGE} OFFSET ?3"
     ))?;
     let rows = stmt.query(params![s.client, s.id, offset])?;
     read_details(rows)

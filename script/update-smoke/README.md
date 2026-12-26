@@ -11,6 +11,7 @@ clang -fobjc-arc -F "$SPARKLE_DIR" -c script/update-smoke/Driver.m -o .build/upd
 swiftc -parse-as-library -swift-version 6 -import-objc-header script/update-smoke/Driver.h \
   -F "$SPARKLE_DIR" -framework Sparkle -Xlinker -rpath -Xlinker "$SPARKLE_DIR" \
   macos/Tokenory/Services/UpdateChecker.swift macos/Tokenory/Services/UpdateOutcome.swift \
+  macos/Tokenory/Views/UpdateOffer.swift macos/Tokenory/Views/DisplayNumberFont.swift \
   macos/Tokenory/Support/Localization.swift script/update-smoke/main.swift \
   .build/update-smoke/Driver.o -o .build/update-smoke/smoke
 ```

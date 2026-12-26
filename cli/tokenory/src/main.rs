@@ -1,5 +1,5 @@
 // [INPUT]: CLI 参数和本地账本目录。
-// [OUTPUT]: 单写者保护的账本命令、离线费率目录校验。worker 和 restore 遇到写入锁争用时返回 75。
+// [OUTPUT]: 单写者保护的账本命令、离线费率及别名目录校验。worker 和 restore 遇到写入锁争用时返回 75。
 // [POS]: 命令行入口。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use anyhow::{Context, Result};
@@ -31,6 +31,8 @@ enum GroupBy {
 enum Command {
     /// Validate a pricing feed without opening the local ledger.
     ValidatePricing { file: PathBuf },
+    /// Validate the independent alias feed without opening the local ledger.
+    ValidatePricingAliases { file: PathBuf },
     /// Remove expired previews, rotate automatic backups and return free pages to disk.
     Compact,
     Restore {
@@ -103,6 +105,11 @@ fn main() -> Result<ExitCode> {
         println!("Pricing feed is valid");
         return Ok(ExitCode::SUCCESS);
     }
+    if let Command::ValidatePricingAliases { file } = &args.command {
+        tokenory::pricing_aliases::AliasFeed::parse(&std::fs::read(file)?)?;
+        println!("Pricing aliases are valid");
+        return Ok(ExitCode::SUCCESS);
+    }
     let directory = args.data_dir.unwrap_or_else(|| {
         dirs::home_dir()
             .expect("home directory")
@@ -147,7 +154,7 @@ fn main() -> Result<ExitCode> {
         tokenory::pricing::initialize(&mut db)?;
     }
     let value = match args.command {
-        Command::ValidatePricing { .. } => unreachable!(),
+        Command::ValidatePricing { .. } | Command::ValidatePricingAliases { .. } => unreachable!(),
         Command::Compact => {
             db.backup_before("storage-maintenance")?;
             // VACUUM can renumber rowids. Only an unfinished history projection uses that cursor.
