@@ -3,24 +3,18 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.5.1</title>
-            <pubDate>Sat, 26 Dec 2026 21:58:34 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.5.1</link>
-            <sparkle:version>47</sparkle:version>
-            <sparkle:shortVersionString>0.5.1</sparkle:shortVersionString>
+            <title>0.5.2</title>
+            <pubDate>Mon, 28 Dec 2026 23:00:57 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.5.2</link>
+            <sparkle:version>48</sparkle:version>
+            <sparkle:shortVersionString>0.5.2</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.5.1/Tokenory-0.5.1-macOS-arm64.zip" length="28626000" type="application/octet-stream" sparkle:edSignature="rcsT76sAFU2KADllBQ+yHYxeygh/Gcw65d3ku2zSycPeBGL6KaE/96iiI06l9b8XtgT2k92QvnQzboI8oOUXDQ==" />
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.5.2/Tokenory-0.5.2-macOS-arm64.zip" length="28939922" type="application/octet-stream" sparkle:edSignature="Z9lLMivNePTIjwsuvAjhvMq9SGSWEXHnhFVPTNLi2vj3JbLt14dmvgjXmCS/2TzaIN39f2V948ZSCreV0epjAw==" />
         <description xml:lang="en" sparkle:format="markdown">## New Features
 
-- See daily requests, tokens, estimated cost and average speed in each conversation. Open a turn that spans midnight to inspect either day.
-- Model aliases now update with prices, so verified names can fill in missing estimates.
-- Install from a DMG and see features and fixes grouped in the new update window.
-- Annual Recap uses your strongest usage trait to match a physicist and opens with a new animation.
-
-## Fixes
-
-- Fixed missing estimates for some Gemini Helium and Hydrogen usage in Antigravity.
+- Tokenory uses less memory after you close the dashboard. Double-click the odometer to return to where you left off.
+- In Shortcuts, use tokenory://overview to open the usage overview or tokenory://settings to jump to Settings.
 </description></item>
     </channel>
 </rss>
