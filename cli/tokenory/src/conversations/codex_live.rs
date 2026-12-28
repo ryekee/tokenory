@@ -1,6 +1,6 @@
 // [INPUT]: Post-commit child boundaries and indexed local Codex requests.
 // [OUTPUT]: Active descendants grouped once by verified root, without changing ledger totals.
-// [POS]: Ephemeral worker state. Never persisted or exposed as independent conversations.
+// [POS]: Check aborted roots in the ordered turn list. Ephemeral worker state. Never persisted or exposed as independent conversations.
 use super::{Database, Parallel, ThreadActivity, FAST_SQL, INACTIVE_MS, OWNED};
 use crate::codex_subagents::ChildTurn;
 use anyhow::Result;
@@ -132,8 +132,8 @@ pub(super) fn collect(
         };
         if db.conversations.threads.get(&root).is_some_and(|turns| {
             turns
-                .values()
-                .any(|m| m.outcome == Some("aborted") && m.last >= *last)
+                .iter()
+                .any(|(_, m)| m.outcome == Some("aborted") && m.last >= *last)
         }) {
             continue;
         }

@@ -1,5 +1,5 @@
 // [INPUT]: Bundled helper and a temporary ledger with an independently held writer.lock.
-// [OUTPUT]: Check centered recovery in both appearances, startup retry, newer ledger guidance, date navigation restoration, delayed guidance, automatic reopening, retry and cancellation at quit.
+// [OUTPUT]: Check centered recovery in both appearances, hidden HUD recovery, startup retry, newer ledger guidance, date navigation restoration, delayed guidance, automatic reopening, retry and cancellation at quit.
 import AppKit
 import XCTest
 @testable import Tokenory
@@ -107,6 +107,22 @@ final class WriterRecoveryTests: XCTestCase {
         XCTAssertNil(store.reportLoadError)
     }
 
+    func testHiddenRecoveryRestoresLiveUsageBeforeDashboardIsOpened() async throws {
+        let (store, owner) = try fixture()
+        store.dashboardIsVisible = false
+        store.start()
+        try await waitFor { store.writerBlocked }
+        try owner.close()
+        try await waitFor { store.connected && store.today != nil }
+        XCTAssertFalse(store.writerBlocked)
+        XCTAssertNil(store.report)
+        XCTAssertNil(store.activity)
+        store.dashboardIsVisible = true
+        await store.refresh()
+        XCTAssertNotNil(store.report)
+        XCTAssertNil(store.reportLoadError)
+    }
+
     func testManualRetryAndQuitWhileBlocked() async throws {
         let (store, owner) = try fixture()
         store.start()
@@ -135,8 +151,9 @@ final class WriterRecoveryTests: XCTestCase {
         let language = UserDefaults.standard.object(forKey: "appLanguage")
         defer { UserDefaults.standard.set(language, forKey: "appLanguage") }
         func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let previousVisibility = store.dashboardIsVisible
         store.dashboardIsVisible = true
-        defer { store.dashboardIsVisible = false }
+        defer { store.dashboardIsVisible = previousVisibility }
         for (locale, width, appearance) in [("zh-Hans", 1080, NSAppearance.Name.darkAqua), ("en", 800, .aqua)] {
             UserDefaults.standard.set(locale, forKey: "appLanguage")
             let window = NSWindow(contentRect: .init(x: 0, y: 0, width: width, height: 640),

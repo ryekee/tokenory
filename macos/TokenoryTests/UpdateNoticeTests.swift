@@ -1,11 +1,17 @@
 // [INPUT]: The built notice, appearance-aware assets and native notice panels.
-// [OUTPUT]: Coverage of bilingual daily summary preview, frame strips, nonactivating presentation, long scrolling, recovery and dismissal.
+// [OUTPUT]: Coverage of the Overview link example, frame strips, nonactivating presentation, long scrolling, recovery and dismissal.
 import AppKit
 import XCTest
 @testable import Tokenory
 
 @MainActor
 final class UpdateNoticeTests: XCTestCase {
+    func testNoticeExampleOpensOverview() throws {
+        let url = try XCTUnwrap(URL(string: UpdateNotice.overviewExample))
+        XCTAssertEqual(TokenoryLink(url)?.action, .overview)
+        XCTAssertNotNil(NSImage(named: "Duo-layout-dashboard"))
+    }
+
     func testShippedItemsHaveBothLanguagesAndPlayableIcons() throws {
         let notice = try XCTUnwrap(UpdateNotice.load())
         XCTAssertFalse(notice.items.isEmpty)
@@ -57,8 +63,7 @@ final class UpdateNoticeTests: XCTestCase {
             let views = descendants(content)
             let scroll = try XCTUnwrap(views.compactMap { $0 as? NSScrollView }.first)
             let document = try XCTUnwrap(scroll.documentView)
-            XCTAssertNotNil(NSImage(named: "Duo-messages-square"))
-            XCTAssertNotEqual(L("notice.daily_example"), "notice.daily_example")
+            XCTAssertEqual(L("nav.overview"), key == "zh-Hans" ? "总览" : "Overview")
             let icons = views.compactMap { $0 as? NSImageView }.filter { $0.frame.width == 25 }
             let icon = try XCTUnwrap(icons.first)
             let original = try XCTUnwrap(icon.image)
@@ -74,7 +79,7 @@ final class UpdateNoticeTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(150))
                 XCTAssertGreaterThan(scroll.contentView.bounds.minY, 0)
             }
-            controller.present(.incomplete("0.5.2"))
+            controller.present(.incomplete("0.5.3"))
             XCTAssertFalse(panel.isVisible)
             let failure = try XCTUnwrap(controller.panel)
             failure.appearance = NSAppearance(named: name)

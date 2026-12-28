@@ -1,6 +1,6 @@
 // [INPUT]: Local sessions, live descendants, archived usage days and completed timing samples.
 // [OUTPUT]: Conversation totals, full-day summaries and date-scoped Codex request selection.
-// [POS]: Conversation IPC contract and formatting shared by the menu and Conversations.
+// [POS]: Conversation IPC contract and formatting. Only the turn key travels with dashboard navigation.
 import Foundation
 
 struct ConversationQuery: Encodable, Sendable, Equatable {
@@ -82,7 +82,7 @@ struct ConversationSummary: Decodable, Equatable, Sendable {
 }
 
 struct ConversationTurn: Decodable, Equatable, Sendable {
-    struct Selection: Equatable, Sendable {
+    struct Selection: Codable, Equatable, Sendable {
         let id: String
         let date: String?
     }

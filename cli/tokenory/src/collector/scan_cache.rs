@@ -1,13 +1,14 @@
 // [INPUT]: Discovered client files, their dependencies and committed scan results.
 // [OUTPUT]: Clients that can skip parsing and a scan limited to the remaining inputs.
-// [POS]: The worker's coarse cache. Adapters with unknown dependencies use tokens-core's file cache.
+// [POS]: Reuse committed client scans and proven Codex appends. Unknown dependencies stay with tokens-core.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use super::{DiagnosticCache, SourceStatus};
 use crate::{clients::source_paths, config::Config};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 use tokens_core::{scanner::ScanResult, ClientId};
@@ -16,7 +17,7 @@ type Stamp = (PathBuf, u64, SystemTime);
 
 #[derive(PartialEq)]
 pub(super) struct Inputs {
-    primary: Vec<Stamp>,
+    primary: Arc<Vec<Stamp>>,
     related: Vec<Stamp>,
     claude_parents: Vec<PathBuf>,
 }
@@ -24,6 +25,123 @@ pub(super) struct Inputs {
 pub(super) struct CachedClientScan {
     pub files: Inputs,
     pub status: SourceStatus,
+}
+
+/// A targeted pass can advance the last full inventory only if the same
+/// physical files grew, each re-emitted its committed session prefix and all
+/// remaining event keys were new to SQLite. In particular, do not promote a
+/// copied archive or a pass that has not checked OpenClaw mirrors.
+pub(super) struct LiveAppend {
+    changed: Vec<(usize, Stamp)>,
+    pending: HashSet<String>,
+    added: usize,
+}
+
+impl LiveAppend {
+    pub fn begin(cache: &DiagnosticCache, config: &Config, scan: &ScanResult) -> Option<Self> {
+        use tokens_core::sessions::codex::rollout_stem;
+        use ClientId::{Codex, OpenClaw};
+        let paths = scan.get(Codex);
+        if paths.is_empty()
+            || cache.full_scan_home != config.home_dir
+            || cache.full_scan_timezone.as_deref() != Some(&config.timezone)
+            || cache.full_scan_extra_paths != config.extra_scan_paths
+        {
+            return None;
+        }
+        let codex = cache.full_scan_clients.get(&Codex)?;
+        let claw = cache.full_scan_clients.get(&OpenClaw)?;
+        // OpenClaw discovery also includes all Codex files. Any additional
+        // inputs (or OpenClaw-owned usage) require joint reconciliation.
+        if claw.status.records != 0 || claw.files != codex.files {
+            return None;
+        }
+        let files = &codex.files.primary;
+        let mut pending = HashSet::new();
+        let mut changed = Vec::new();
+        for path in paths {
+            if path.extension()?.to_str()? != "jsonl" {
+                return None;
+            }
+            let index = files.binary_search_by(|s| s.0.cmp(path)).ok()?;
+            let now = stamp(path).ok()?;
+            let old = &files[index];
+            if now != *old && now.1 <= old.1 {
+                return None;
+            }
+            if !pending.insert(rollout_stem(path)?.to_owned()) {
+                return None;
+            }
+            changed.push((index, now));
+        }
+        // A text rollout and its .zst copy share the same ledger alias.
+        if files
+            .iter()
+            .filter(|s| rollout_stem(&s.0).is_some_and(|id| pending.contains(id)))
+            .count()
+            != pending.len()
+        {
+            return None;
+        }
+        Some(Self {
+            changed,
+            pending,
+            added: 0,
+        })
+    }
+
+    pub fn accept(&mut self, alias: &str, added: usize) -> bool {
+        self.added += added;
+        self.pending.remove(alias)
+    }
+
+    fn verified(&self, sources: &[SourceStatus]) -> bool {
+        self.pending.is_empty()
+            && sources
+                .iter()
+                .any(|s| s.client == "codex" && s.status == "ok")
+            && !sources.iter().any(|s| s.client == "openclaw")
+            && self
+                .changed
+                .iter()
+                .all(|(_, data)| stamp(&data.0).ok().as_ref() == Some(data))
+    }
+}
+
+// OpenClaw can consume the same discovery results as Codex. Share only
+// equal file lists and keep the client-specific status and dependencies.
+pub(super) fn share_inventory(cache: &mut DiagnosticCache) {
+    use ClientId::{Codex, OpenClaw};
+    if let [Some(codex), Some(claw)] = cache.full_scan_clients.get_disjoint_mut([&Codex, &OpenClaw]) {
+        if codex.files.primary == claw.files.primary {
+            claw.files.primary = Arc::clone(&codex.files.primary);
+        }
+    }
+}
+
+pub(super) fn commit_live(
+    cache: &mut DiagnosticCache,
+    append: Option<LiveAppend>,
+    sources: &[SourceStatus],
+) {
+    use ClientId::{Codex, OpenClaw};
+    let Some(append) = append.filter(|delta| delta.verified(sources)) else {
+        // The new session digest no longer describes the last complete
+        // inventory. A later live pass must not silently bridge that gap.
+        cache.full_scan_clients.remove(&Codex);
+        cache.full_scan_clients.remove(&OpenClaw);
+        return;
+    };
+    // LiveAppend::begin established that the inventories match.
+    if let [Some(codex), Some(claw)] = cache.full_scan_clients.get_disjoint_mut([&Codex, &OpenClaw]) {
+        claw.files.primary = Arc::default();
+        let files = Arc::make_mut(&mut codex.files.primary);
+        for (index, stamp) in append.changed {
+            files[index] = stamp;
+        }
+        claw.files.primary = Arc::clone(&codex.files.primary);
+        codex.status.records += append.added;
+    }
 }
 
 fn stamp(path: &Path) -> io::Result<Stamp> {
@@ -97,7 +215,7 @@ pub(super) fn inputs(
     // Reuse its candidate paths while the transcripts are unchanged, including
     // missing parents so that creating one invalidates the scan.
     let claude_parents = if client == Claude {
-        match previous.filter(|old| old.primary == primary) {
+        match previous.filter(|old| *old.primary == primary) {
             Some(old) => old.claude_parents.clone(),
             None => paths
                 .iter()
@@ -127,7 +245,7 @@ pub(super) fn inputs(
     related.sort_unstable();
     related.dedup();
     Some(Inputs {
-        primary,
+        primary: Arc::new(primary),
         related,
         claude_parents,
     })

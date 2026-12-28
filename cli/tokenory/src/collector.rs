@@ -1,6 +1,6 @@
 // [INPUT]: 读取各客户端日志和当前价格快照。
 // [OUTPUT]: 全量或按变更来源采集，生成规范化用量、主回合和子代理活动、完成回合、代理归因与诊断。
-// [POS]: 采集与账本边界；同轮解析关联来源，按已确认的事件消除 Devin 重复项，并在写入成功后缓存输入。
+// [POS]: 采集与账本边界；同轮解析关联来源，按已确认的事件消除 Devin 重复项，并在写入成功后缓存输入与有界会话摘要。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     clients::{source_paths, CLIENTS},
@@ -28,7 +28,88 @@ use scan_cache::CachedClientScan;
 pub(crate) struct PersistedRecordCache {
     revision: i64,
     snapshot_id: Option<String>,
+    // Codex is append-heavy. One committed prefix per session replaces a
+    // long event key for every usage record. Other clients retain a small
+    // exact-key working set. Eviction always falls back to SQLite.
+    codex: HashMap<String, (usize, u64)>,
     fingerprints: HashMap<String, u64>,
+}
+
+impl PersistedRecordCache {
+    const MAX_SESSIONS: usize = 8192;
+    const MAX_KEYS: usize = 2048;
+    const MAX_KEY_BYTES: usize = 256;
+
+    // A price refresh without backfill changes no usage rows. Archived
+    // estimates are immutable, and the next new row still uses the new quote.
+    pub(crate) fn prices_refreshed(&mut self, id: &str) {
+        self.snapshot_id = Some(id.to_owned());
+    }
+
+    fn remember(&mut self, key: String, fingerprint: u64) {
+        if key.capacity() > Self::MAX_KEY_BYTES {
+            self.fingerprints.remove(&key);
+            return;
+        }
+        if self.fingerprints.len() >= Self::MAX_KEYS {
+            self.fingerprints.clear();
+        }
+        self.fingerprints.insert(key, fingerprint);
+    }
+
+    /// The collector sorts by client and session, and Codex already deduplicates
+    /// event keys across files. A prefix is reusable only in that same order.
+    /// A late insert, a change of owner or a correction takes the ordinary path.
+    fn reuse_codex(
+        &mut self,
+        records: &mut Vec<UsageRecord>,
+        live: &mut Option<scan_cache::LiveAppend>,
+    ) -> usize {
+        let mut skipped = Vec::new();
+        let mut offset = 0;
+        for group in records.chunk_by(|a, b| a.client == b.client && a.session_id == b.session_id) {
+            let first = &group[0];
+            let start = offset;
+            offset += group.len();
+            if first.client != "codex" { continue; }
+            let Some(alias) = first.session_id.as_deref().filter(|s| s.len() <= Self::MAX_KEY_BYTES) else {
+                *live = None;
+                continue;
+            };
+            let prior = self.codex.get(alias).copied();
+            let mut digest = std::collections::hash_map::DefaultHasher::new();
+            let mut matched = 0;
+            for (index, record) in group.iter().enumerate() {
+                record_fingerprint(record).hash(&mut digest);
+                if prior == Some((index + 1, digest.finish())) {
+                    matched = index + 1;
+                }
+            }
+            if matched > 0 {
+                skipped.push(start..start + matched);
+            }
+            if let Some(append) = live {
+                if matched == 0 || !append.accept(alias, group.len() - matched) {
+                    *live = None;
+                }
+            }
+            if self.codex.len() >= Self::MAX_SESSIONS && prior.is_none() {
+                self.codex.clear();
+            }
+            self.codex.insert(alias.to_owned(), (group.len(), digest.finish()));
+        }
+        if skipped.is_empty() { return 0; }
+        let original = records.len();
+        let mut ranges = skipped.into_iter().peekable();
+        let mut position = 0;
+        records.retain(|_| {
+            let skip = ranges.peek().is_some_and(|r| r.contains(&position));
+            position += 1;
+            if ranges.peek().is_some_and(|r| r.end == position) { ranges.next(); }
+            !skip
+        });
+        original - records.len()
+    }
 }
 
 fn record_fingerprint(record: &UsageRecord) -> u64 {
@@ -55,7 +136,8 @@ fn record_fingerprint(record: &UsageRecord) -> u64 {
 
 #[derive(Default)]
 pub struct DiagnosticCache {
-    files: HashMap<PathBuf, (u64, SystemTime, Vec<String>)>,
+    recent: HashMap<PathBuf, SystemTime>,
+    diagnostics: crate::rollout_cache::RolloutCache,
     persistent: bool,
     turns: crate::codex_turns::Cache,
     codex_activity: crate::codex_subagents::Cache,
@@ -66,12 +148,16 @@ pub struct DiagnosticCache {
     full_scan_clients: HashMap<tokens_core::ClientId, CachedClientScan>,
 }
 impl DiagnosticCache {
-    pub fn recent_files(&self) -> Vec<PathBuf> {
-        self.files
-            .iter()
-            .filter(|(_, (_, modified, _))| modified.elapsed().unwrap_or_default().as_secs() < 120)
-            .map(|(path, _)| path.clone())
-            .collect()
+    pub fn recent_files(&mut self) -> Vec<PathBuf> {
+        self.recent.retain(|_, modified| modified.elapsed().unwrap_or_default().as_secs() < 120);
+        self.recent.keys().cloned().collect()
+    }
+    fn track_recent(&mut self, path: &Path, modified: SystemTime) {
+        if modified.elapsed().unwrap_or_default().as_secs() < 120 {
+            self.recent.insert(path.into(), modified);
+        } else {
+            self.recent.remove(path);
+        }
     }
     pub fn persistent() -> Self {
         Self {
@@ -122,6 +208,7 @@ pub struct ScanBatch {
     pub timezone: String,
     pub is_live: bool,
     pending_client_scans: Vec<(tokens_core::ClientId, CachedClientScan)>,
+    live_append: Option<scan_cache::LiveAppend>,
     pub result: ScanResult,
 }
 fn diagnose(
@@ -173,27 +260,25 @@ fn diagnose_file(path: &Path, cache: &mut DiagnosticCache) -> Result<Vec<String>
         )?;
         db.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))?;
         if let Ok(m) = std::fs::metadata(path) {
-            let mut size = m.len();
             let mut modified = m.modified().unwrap_or(SystemTime::UNIX_EPOCH);
             if let Ok(wal) = std::fs::metadata(format!("{}-wal", path.display())) {
-                size = size.saturating_add(wal.len());
                 if let Ok(wal_mod) = wal.modified() {
                     if wal_mod > modified {
                         modified = wal_mod;
                     }
                 }
             }
-            cache.files.insert(path.into(), (size, modified, vec![]));
+            cache.track_recent(path, modified);
         }
         return Ok(vec![]);
     }
     let m = std::fs::metadata(path)?;
     let modified = m.modified()?;
-    if let Some((size, time, errors)) = cache.files.get(path) {
-        if *size == m.len() && *time == modified {
-            return Ok(errors.clone());
-        }
-    }
+    cache.track_recent(path, modified);
+    cache.diagnostics.read(path, || read_diagnostics(path, extension))
+}
+
+fn read_diagnostics(path: &Path, extension: &str) -> Result<Vec<String>> {
     let file = File::open(path)?;
     let mut errors = Vec::new();
     if matches!(extension, "jsonl" | "ndjson") {
@@ -216,9 +301,6 @@ fn diagnose_file(path: &Path, cache: &mut DiagnosticCache) -> Result<Vec<String>
     {
         errors.push(format!("{}: invalid or incomplete JSON", path.display()));
     }
-    cache
-        .files
-        .insert(path.into(), (m.len(), modified, errors.clone()));
     Ok(errors)
 }
 pub async fn collect_once(config: &Config, cache: &mut DiagnosticCache) -> Result<ScanBatch> {
@@ -468,6 +550,8 @@ async fn collect(
     };
     let mut scan = discover();
     let is_live = live_scan.is_some();
+    let live_append = live_scan.as_ref()
+        .and_then(|s| scan_cache::LiveAppend::begin(cache, config, s));
     let scan_cache::Plan {
         active: active_selected,
         skipped: mut skipped_statuses,
@@ -496,6 +580,7 @@ async fn collect(
             timezone: config.timezone.clone(),
             is_live,
             pending_client_scans: Vec::new(),
+            live_append: None,
             result: ScanResult {
                 started_at,
                 duration_ms: start.elapsed().as_millis() as u64,
@@ -905,6 +990,7 @@ async fn collect(
         timezone: config.timezone.clone(),
         is_live,
         pending_client_scans,
+        live_append,
         result: ScanResult {
             started_at,
             duration_ms: start.elapsed().as_millis() as u64,
@@ -953,16 +1039,21 @@ fn pi_legacy_event(key: &str) -> Option<String> {
 
 pub fn persist_with_cache(
     db: &mut Database,
-    mut batch: ScanBatch,
+    batch: ScanBatch,
     cache: &mut DiagnosticCache,
 ) -> Result<ScanResult> {
-    let pending = std::mem::take(&mut batch.pending_client_scans);
-    let result = persist(db, batch)?;
-    cache.full_scan_clients.extend(pending);
-    Ok(result)
+    persist_batch(db, batch, Some(cache))
 }
 
-pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
+pub fn persist(db: &mut Database, batch: ScanBatch) -> Result<ScanResult> {
+    persist_batch(db, batch, None)
+}
+
+fn persist_batch(
+    db: &mut Database,
+    mut batch: ScanBatch,
+    scan_cache: Option<&mut DiagnosticCache>,
+) -> Result<ScanResult> {
     let snapshot = crate::pricing::active_snapshot(&db.connection)?;
     let snapshot_id = snapshot.as_ref().map(|(id, _)| id.clone());
     let mut persisted_cache = db.persisted_records.take();
@@ -977,9 +1068,10 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
         PersistedRecordCache {
             revision: current_rev,
             snapshot_id,
-            fingerprints: HashMap::new(),
+            ..Default::default()
         }
     };
+    batch.result.unchanged += record_cache.reuse_codex(&mut batch.records, &mut batch.live_append);
     hermes::reconcile(&tx, &mut batch.records)?;
     let sessions: HashSet<_> = batch
         .records
@@ -994,7 +1086,10 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
         .filter_map(|r| r.session_id.as_deref())
         .collect();
     let has_antigravity = sessions.iter().any(|(client, _)| client == "antigravity");
-    let incoming: HashSet<_> = batch.records.iter().map(|r| r.key.as_str()).collect();
+    // Snapshot withdrawals never target Codex or Claude event keys.
+    let incoming: HashSet<_> = batch.records.iter()
+        .filter(|r| r.metadata["collectionMode"] == "sessionSnapshot")
+        .map(|r| r.key.as_str()).collect();
     let mut pi_candidates = HashMap::<&str, Vec<&UsageRecord>>::new();
     for record in &batch.records {
         if let Some(previous) = batch.pi_legacy_keys.get(&record.key) {
@@ -1202,11 +1297,10 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
                 .session_id
                 .as_ref()
                 .is_some_and(|id| batch.incomplete_copilot_sdk_sessions.contains(id));
-        let raw_fingerprint = record_fingerprint(&record);
-        if !has_hermes_allocation
-            && !is_incomplete_copilot
-            && !obsolete_set.contains(record.key.as_str())
-            && record_cache.fingerprints.get(&record.key) == Some(&raw_fingerprint)
+        let fingerprint = (record.client != "codex" && !has_hermes_allocation && !is_incomplete_copilot)
+            .then(|| record_fingerprint(&record));
+        if !obsolete_set.contains(record.key.as_str())
+            && fingerprint.is_some_and(|raw| record_cache.fingerprints.get(&record.key) == Some(&raw))
         {
             batch.result.unchanged += 1;
             continue;
@@ -1267,6 +1361,14 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
                 }
             }
             if record.client == "codex" {
+                // A non-prefix row already in SQLite may be a copy or a
+                // correction. Its owner must be reconciled by the full scan.
+                batch.live_append = None;
+                if old.session_id != record.session_id {
+                    if let Some(owner) = &old.session_id {
+                        record_cache.codex.remove(owner);
+                    }
+                }
                 // Read the original SQLite value: JSON round-tripping can lose one ULP.
                 old.estimated_cost_usd = prior_estimate;
                 // Turn attribution and report time add no pricing evidence.
@@ -1348,8 +1450,8 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
             batch.result.unchanged += 1;
         }
         tx.execute("INSERT OR IGNORE INTO coverage_choices(date,client,source,batch_id) VALUES (?1,?2,'local','')",params![record.date,record.client])?;
-        if !has_hermes_allocation && !is_incomplete_copilot {
-            record_cache.fingerprints.insert(record.key, raw_fingerprint);
+        if let Some(raw) = fingerprint {
+            record_cache.remember(record.key, raw);
         }
     }
     drop(read_prior);
@@ -1398,5 +1500,14 @@ pub fn persist(db: &mut Database, mut batch: ScanBatch) -> Result<ScanResult> {
         .record_other(batch.other_activity, batch.is_live, &batch.result.sources);
     record_cache.revision = batch.result.revision;
     db.persisted_records = Some(record_cache);
+    if let Some(cache) = scan_cache {
+        cache.full_scan_clients.extend(batch.pending_client_scans);
+        if !batch.is_live {
+            scan_cache::share_inventory(cache);
+        }
+        if batch.is_live && batch.result.sources.iter().any(|s| s.client == "codex") {
+            scan_cache::commit_live(cache, batch.live_append, &batch.result.sources);
+        }
+    }
     Ok(batch.result)
 }

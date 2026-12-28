@@ -717,7 +717,7 @@ final class HUDTests: XCTestCase {
                              reasoningTokens: nil, requests: 1, toolCalls: 0, toolWaitMs: 0)
         let turns = TurnPresentation(report: TurnReport(revision: 1, models: [], turns: [turn]))
         func check(_ summary: UsageSummary?, _ measurement: TurnPresentation?, expectedNotesHeight: CGFloat) throws -> CGFloat {
-            let view = MenuBarSummary(summary: summary, turns: measurement)
+            let view = MenuBarSummary(summary: summary, averageSpeed: measurement?.averageSpeed)
             XCTAssertEqual(view.columnWidths, [112, 112, 112])
             let columns = try XCTUnwrap(view.subviews.first)
             let titles = columns.subviews.compactMap { $0 as? NSTextField }.filter { $0.frame.minY == 0 }

@@ -1,6 +1,6 @@
 // [INPUT]: 接收引擎报告、目录和设置协议。
 // [OUTPUT]: 标记自动采集新增量供仪表发声。日期支持按原跨度回到今天，账本占用时等待释放并自动恢复，启动超时则结束尚未就绪的 worker。菜单与时速表按需共享对话活动流。当日实时刷新只读取用量和工具分组。复用后台设备快照投影，按设备读取洞察、活动日历与历史趋势，区分所选维度的全年读取、空态与重试；后台整理回合与价格目录，按设置分区取数。
-// [POS]: 原生界面与 worker 的状态边界。
+// [POS]: 独立统计页使用主进程已核对修订的首屏，不启动采集或同步。仅保留可直接重开的总览所需的小型日历。原生界面与 worker 的状态边界。启动时预取首屏。隐藏时更新实时读数、同步与状态，仅保留当前筛选的一份报告。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
 import Observation
@@ -55,7 +55,7 @@ final class UsageStore {
     @ObservationIgnored private(set) var collectedRevision: Int64?
     @ObservationIgnored private var awaitingInitialScan = true
     private(set) var todayUsageError: String?
-    var todayTurns: TurnPresentation?
+    var todaySpeed: Double?
     var todaySpeedError: String?
     private var todayGeneration = 0
     private(set) var todayDay: String?
@@ -178,8 +178,85 @@ final class UsageStore {
     var turnClient: String?
     var turnsLoading = false
     var turnsError: String?
+    // Keep one current selection across a long hide. Do not retain a second
+    // copy of an unbounded range or its entire subagent drill-down.
+    @ObservationIgnored private var initialReport: (UsageFilter, UsageReport)?
+    private(set) var dashboardNeedsRefresh = false
+    @ObservationIgnored private var refreshingDashboard = false
     var dashboardIsVisible = true {
-        didSet { if !dashboardIsVisible { pauseAgentTurns() } }
+        didSet {
+            guard oldValue != dashboardIsVisible else { return }
+            cloud.setDashboardVisible(dashboardIsVisible)
+            if dashboardIsVisible {
+                if report == nil, let (selection, cached) = initialReport,
+                   selection == reportSelection, cached.revision == today?.revision,
+                   cached.revision == status?.revision {
+                    publishReport(cached, for: selection)
+                }
+                initialReport = nil
+                return
+            }
+            pauseAgentTurns()
+            conversations.pause()
+            prefetchTask?.cancel()
+            prefetchTask = nil
+            if refreshingDashboard || requestedReportFilter != nil || requestedActivityFilter != nil {
+                dashboardNeedsRefresh = true
+            }
+            // Replies may already be in the pipe. Do not let them repopulate a dormant window.
+            refreshGeneration += 1
+            refreshingDashboard = false
+            reportGeneration += 1
+            requestedReportFilter = nil
+            loading = false
+            activityGeneration += 1
+            requestedActivityFilter = nil
+        }
+    }
+
+    private func rememberFirstPage(_ value: UsageReport, for selection: UsageFilter) {
+        guard value.daily.count <= 31, value.details.count <= 50, selection.conversation == nil,
+              [value.codexSubagents, value.claudeSubagents, value.sharedClaudeSubagents,
+               value.antigravitySubagents, value.sharedAntigravitySubagents].allSatisfy({
+                  ($0?.conversations.count ?? 0) <= 100
+              }) else { return }
+        initialReport = (selection, value)
+    }
+
+    // Warm just the default selection after the live display is ready. This
+    // keeps first-open latency independent of a cold SQLite daily rollup.
+    private func prepareFirstPage() async {
+        guard connected, !dashboardIsVisible, report == nil else { return }
+        let selection = reportSelection
+        let generation = refreshGeneration
+        if let selected = try? await engine.request("overview", payload: .encode(selection), as: UsageReport.self),
+           generation == refreshGeneration, !dashboardIsVisible {
+            rememberFirstPage(selected, for: selection)
+        }
+    }
+
+    func releaseHiddenDashboard(keepingCalendar: Bool = false) {
+        guard !dashboardIsVisible else { return }
+        if let report, let reportFilter, !reportIsProvisional { rememberFirstPage(report, for: reportFilter) }
+        dashboardNeedsRefresh = true
+        reportCache = [:]
+        reportCacheRevision = nil
+        requestedProjectionCatchUp = nil
+        historyCache = [:]
+        report = nil
+        reportFilter = nil
+        reportIsProvisional = false
+        if !keepingCalendar {
+            activity = nil
+            activityFilter = nil
+            activityCalendar = nil
+        }
+        catalog = nil
+        turnReportNeedsRefresh = true
+        turnAnalytics = nil
+        turnsQuery = nil
+        conversations.releasePage()
+        cloud.releaseDashboardProjections()
     }
     private var requestedTurnQuery: TurnQuery?
     private var turnReportNeedsRefresh = false
@@ -234,7 +311,7 @@ final class UsageStore {
         self.conversations = conversations ?? ConversationStore { [engine = self.engine] query in
             try await engine.request("conversationReport", payload: .encode(query), as: ConversationReport.self)
         }
-        self.cloud = cloud ?? DeviceSyncStore(engine: self.engine, usesDefaultLedger: directory.standardizedFileURL.path == primaryLedger.standardizedFileURL.path)
+        self.cloud = cloud ?? DeviceSyncStore(engine: self.engine, usesDefaultLedger: !DashboardConnection.isChild && directory.standardizedFileURL.path == primaryLedger.standardizedFileURL.path)
         self.cloud.localProjectionChanged = { [weak self] in self?.alignReportWithLocalProjection() }
         updateDateRange()
     }
@@ -251,6 +328,25 @@ final class UsageStore {
     func retryWriter() {
         olderApp?.requestQuit()
         start()
+    }
+
+    var dashboardPage: DashboardPage? {
+        guard let (selection, value) = initialReport, value.revision == today?.revision,
+              value.revision == status?.revision else { return nil }
+        return DashboardPage(filter: selection, report: value)
+    }
+
+    func startDashboard(page: DashboardPage?) {
+        guard eventTask == nil else { return }
+        connected = true
+        if let page, page.filter == reportSelection {
+            publishReport(page.report, for: page.filter)
+        }
+        eventTask = Task { [weak self, engine] in
+            for await event in engine.events { guard let self else { return }; await consume(event) }
+        }
+        scheduleDayRefresh()
+        Task { await refresh() }
     }
 
     func start() {
@@ -435,10 +531,25 @@ final class UsageStore {
         let generation = refreshGeneration
         let localDay = LocalUsageDay(now: now)
         let quickGeneration = beginTodayRefresh(window: localDay)
+        let visible = dashboardIsVisible
+        dashboardNeedsRefresh = !visible
+        refreshingDashboard = visible
+        defer { if generation == refreshGeneration { refreshingDashboard = false } }
+        async let quick: Void = loadToday(window: localDay, generation: quickGeneration)
+        guard visible else {
+            do {
+                let newStatus = try await engine.request("status", as: EngineStatus.self)
+                if generation == refreshGeneration {
+                    status = newStatus; scanning = newStatus.scanning; connected = true
+                    resolveFailure(previous, for: .status)
+                }
+            } catch { if generation == refreshGeneration { fail(error, recovery: .status) } }
+            _ = await quick
+            return
+        }
         await refreshReport(reportSelection, now: now, force: true)
         guard generation == refreshGeneration else { return }
         async let history: Void = refreshActivity(for: filter, now: now, force: true)
-        async let quick: Void = loadToday(window: localDay, generation: quickGeneration)
         do {
             async let all = engine.request("overview", as: UsageReport.self)
             async let engineStatus = engine.request("status", as: EngineStatus.self)
@@ -463,7 +574,7 @@ final class UsageStore {
     }
     private func prefetchPresetRanges(now: Date) {
         prefetchTask?.cancel()
-        guard connected, let expectedRevision = reportCacheRevision else { return }
+        guard dashboardIsVisible, connected, let expectedRevision = reportCacheRevision else { return }
         let calendar = Localization.reportingCalendar
         let today = calendar.startOfDay(for: now)
         let base = filter
@@ -493,13 +604,18 @@ final class UsageStore {
     }
     func refreshSelection(_ selection: UsageFilter, now: Date = Date(), forceReport: Bool = false,
                           allowsProvisional: Bool = true) async {
-        guard selection == reportSelection else { return }
+        guard dashboardIsVisible, selection == reportSelection else { return }
+        if dashboardNeedsRefresh {
+            await refresh(now: now)
+            return
+        }
         await refreshReport(selection, now: now, force: forceReport, allowsProvisional: allowsProvisional)
         guard selection == reportSelection, reportFilter == selection else { return }
         await refreshActivity(for: selection, now: now, force: false)
     }
     private func refreshReport(_ selection: UsageFilter, now: Date, force: Bool,
                                allowsProvisional: Bool = false) async {
+        guard dashboardIsVisible else { return }
         if !force, reportFilter == selection, !reportIsProvisional {
             if let pending = requestedReportFilter, pending != selection {
                 reportGeneration += 1
@@ -588,7 +704,7 @@ final class UsageStore {
         if !provisional { cloud.retainMatchingLocalReport(selected, for: selection) }
     }
     private func alignReportWithLocalProjection() {
-        guard connected, !recordsAreActive, requestedReportFilter == nil,
+        guard dashboardIsVisible, connected, !recordsAreActive, requestedReportFilter == nil,
               let report, !reportIsProvisional, let filter = reportFilter, filter == reportSelection,
               let revision = cloud.localRevision(for: filter), report.revision != revision else { return }
         if report.revision > revision {
@@ -615,6 +731,7 @@ final class UsageStore {
         return (day(calendar.date(byAdding: .day, value: 1, to: start)!), day(now))
     }
     private func refreshActivity(for selection: UsageFilter, now: Date, force: Bool) async {
+        guard dashboardIsVisible else { return }
         let (from, to) = Self.reportingYear(ending: now)
         let annual = annualFilter(for: selection, from: from, to: to)
         guard force || (requestedActivityFilter != annual && activityFilter != annual) else { return }
@@ -664,7 +781,7 @@ final class UsageStore {
     private func beginTodayRefresh(window: LocalUsageDay) -> Int {
         todayGeneration += 1
         if todayDay != window.day || todayTimeZone != window.timeZone {
-            today = nil; todayTurns = nil; todaySpeedError = nil; todayUsageError = nil
+            today = nil; todaySpeed = nil; todaySpeedError = nil; todayUsageError = nil
             todayDay = window.day; todayTimeZone = window.timeZone
         }
         return todayGeneration
@@ -672,7 +789,7 @@ final class UsageStore {
     private func loadToday(window: LocalUsageDay, generation: Int, collectionRevision: Int64? = nil) async {
         let previous = failure
         async let usage = engine.request("liveUsage", payload: .encode(UsageFilter(from: window.day, to: window.day, timestampFromMs: window.startMs, timestampToMs: window.endMs)), as: LiveUsage.self)
-        async let turns = engine.request("turnAnalytics", payload: .encode(TurnQuery(from: window.day, to: window.day, timestampFromMs: window.startMs, timestampToMs: window.endMs)), as: TurnReport.self)
+        async let speed = engine.request("turnSpeed", payload: .encode(SpeedWindow(timestampFromMs: window.startMs, timestampToMs: window.endMs)), as: DailySpeed.self)
         do {
             let data = try await usage
             if generation == todayGeneration {
@@ -688,14 +805,12 @@ final class UsageStore {
             }
         }
         do {
-            let report = try await turns
+            let data = try await speed
             guard generation == todayGeneration else { return }
-            let data = await Self.makeTurnPresentation(report)
-            guard generation == todayGeneration else { return }
-            todayTurns = data; todaySpeedError = nil
+            todaySpeed = data.averageSpeed; todaySpeedError = nil
         } catch {
             guard generation == todayGeneration else { return }
-            todayTurns = nil; todaySpeedError = UserFacingError.message(error)
+            todaySpeed = nil; todaySpeedError = UserFacingError.message(error)
         }
     }
     func restore(from file: URL) async throws {
@@ -721,6 +836,7 @@ final class UsageStore {
         conversations.reset()
         prefetchTask?.cancel()
         prefetchTask = nil
+        initialReport = nil
         reportCache.removeAll(keepingCapacity: true)
         reportCacheRevision = nil
         requestedProjectionCatchUp = nil
@@ -752,7 +868,7 @@ final class UsageStore {
         sourcesError = nil
         todayGeneration += 1
         today = nil
-        todayTurns = nil
+        todaySpeed = nil
         todayUsageError = nil
         todaySpeedError = nil
         turnReportNeedsRefresh = true
@@ -906,7 +1022,10 @@ final class UsageStore {
             if needsConnection { dismissError() }
             if needsRefresh {
                 cloud.start()
-                Task { await refresh() }
+                Task {
+                    await refresh()
+                    await prepareFirstPage()
+                }
             }
         case "scanStarted": scanning = true
         case "conversationChanged": conversations.changed(revision: event.revision)
@@ -953,6 +1072,7 @@ final class UsageStore {
             scanning = false
             recordFailure(UserFacingError.recovery(for: event.message ?? "", operation: "scan"), recovery: .scan, action: action)
         case "stopped":
+            initialReport = nil
             cancelStartup()
             conversations.reset()
             connected = false

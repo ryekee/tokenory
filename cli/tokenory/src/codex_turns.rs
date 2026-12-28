@@ -1,6 +1,6 @@
 // [INPUT]: Local Codex plain and compressed JSONL events, independently of priced usage records.
 // [OUTPUT]: Completed main turns, OpenClaw rollout activity including resumed tasks, inference speed and scoped reports.
-// [POS]: External-event validation, unchanged-file cache and private-text-free storage.
+// [POS]: External-event validation, temporary unchanged-file cache and private-text-free storage.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     codex_subagents::{human_input_turn, legacy_human_input, resumes_main_task},
@@ -15,8 +15,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::BufRead,
-    path::{Path, PathBuf},
-    time::SystemTime,
+    path::Path,
 };
 use tokens_core::speed::InferenceSpeed;
 
@@ -453,26 +452,11 @@ pub(crate) fn parse_client(
 }
 
 #[derive(Default)]
-pub struct Cache {
-    files: HashMap<PathBuf, (u64, SystemTime, Vec<CodexTurn>)>,
-}
+pub struct Cache(crate::rollout_cache::RolloutCache);
+
 impl Cache {
     pub fn read(&mut self, path: &Path) -> Result<Vec<CodexTurn>> {
-        let m = std::fs::metadata(path)?;
-        let modified = m.modified()?;
-        if let Some((size, time, turns)) = self.files.get(path) {
-            if *size == m.len() && *time == modified {
-                return Ok(turns.clone());
-            }
-        }
-        let turns = tokens_core::sessions::codex::read_rollout(path, |reader| parse(reader))?;
-        // A growing log must be read again on the next scan.
-        let after = std::fs::metadata(path)?;
-        if after.len() == m.len() && after.modified()? == modified {
-            self.files
-                .insert(path.into(), (m.len(), modified, turns.clone()));
-        }
-        Ok(turns)
+        self.0.read(path, || tokens_core::sessions::codex::read_rollout(path, |reader| parse(reader)))
     }
 }
 pub fn persist(c: &Connection, turns: &[CodexTurn], timezone: &str) -> Result<usize> {

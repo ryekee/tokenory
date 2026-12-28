@@ -1,6 +1,6 @@
 // [INPUT]: Tool-scoped lifetime and full-day totals, paged usage, completed samples and dated Codex turns.
 // [OUTPUT]: Conversation history grouped by archive date, date-scoped drill-down, live clocks and independent timing pages.
-// [POS]: The visible page changes when its data arrives. Only elapsed time ticks between samples.
+// [POS]: Restore per-depth scroll positions after a process restart when the matching conversation page arrives.
 import AppKit
 import Observation
 import QuartzCore
@@ -18,12 +18,27 @@ private final class ConversationHairline: NSView {
 }
 
 final class ConversationsView: TopView {
-    private struct Page: Equatable {
+    fileprivate struct Page: Equatable, Codable {
         let thread: UsageConversation.ID?
         let turn: ConversationTurn.Selection?
         let timings: Bool
         let offset: Int
         var depth: Int { thread == nil ? 0 : turn == nil && !timings ? 1 : 2 }
+    }
+
+    fileprivate struct ReturnPosition: Codable {
+        let page: Page
+        let origin: NSPoint
+    }
+
+    struct Restoration: Codable {
+        fileprivate let page: Page?
+        fileprivate let origin: NSPoint
+        fileprivate let returns: [Int: ReturnPosition]
+    }
+    private var restoring: Restoration?
+    func restoration() -> Restoration {
+        restoring ?? Restoration(page: displayed, origin: viewport.contentView.bounds.origin, returns: returnPositions)
     }
 
     private let store: UsageStore
@@ -42,14 +57,16 @@ final class ConversationsView: TopView {
     private var cursor: CGFloat = 0
     private var elapsed: Task<Void, Never>?
     private var displayed: Page?
-    private var returnPositions: [Int: (page: Page, origin: NSPoint)] = [:]
+    private var returnPositions: [Int: ReturnPosition] = [:]
     private let progress = UI.spinner()
     private var pending: Task<Void, Never>?
     private var sheet: NSWindow?
     private var savedRows: (width: CGFloat, header: String, content: [Row], card: NativeCard)?
 
-    init(store: UsageStore) {
+    init(store: UsageStore, restoring saved: Restoration? = nil) {
         self.store = store
+        restoring = saved
+        returnPositions = saved?.returns ?? [:]
         super.init(frame: .zero)
         search.stringValue = state.searchText
         search.didChange = { [weak self] in self?.state.find($0) }
@@ -176,10 +193,13 @@ final class ConversationsView: TopView {
     private func enter(_ page: Page) -> NSPoint {
         let origin = viewport.contentView.bounds.origin
         defer { displayed = page }
-        guard let old = displayed else { return .zero }
+        guard let old = displayed else {
+            defer { restoring = nil }
+            return restoring?.page == page ? restoring?.origin ?? .zero : .zero
+        }
         guard page != old else { return origin }
         let direction = page.depth - old.depth
-        if direction > 0 { returnPositions[old.depth] = (old, origin) }
+        if direction > 0 { returnPositions[old.depth] = ReturnPosition(page: old, origin: origin) }
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             UI.fade(viewport, duration: DashboardMotion.paginationDuration)
             if direction != 0 {

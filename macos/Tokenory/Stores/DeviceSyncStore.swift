@@ -1,6 +1,6 @@
 // [INPUT]: A local worker, the signed private CloudKit store and the selected reporting period.
 // [OUTPUT]: Named annual sources with ordinary snapshot fallback, revision-matched annual uploads, range-scoped insight inputs, named device scopes, per-device filter catalogs and reports, background-built reports and localized iCloud recovery guidance.
-// [POS]: Keeps remote summaries outside the local ledger, HUD, records and speed queries.
+// [POS]: Sync continues without building dashboard projections while the window is hidden.
 import CloudKit
 import Foundation
 import Observation
@@ -204,6 +204,20 @@ final class DeviceSyncStore {
 
     @ObservationIgnored private var projectionCache: [UsageFilter: DeviceProjection] = [:]
     @ObservationIgnored private var projectionCacheVersion = -1
+    @ObservationIgnored private var dashboardVisible = true
+
+    func setDashboardVisible(_ visible: Bool) {
+        dashboardVisible = visible
+        if visible, projection?.snapshotVersion != snapshotVersion { updateDashboardProjection() }
+    }
+
+    func releaseDashboardProjections() {
+        guard !dashboardVisible else { return }
+        year = nil
+        projectionCache = [:]
+        projection = nil
+        retainedLocalReport = nil
+    }
 
     /// Publish the matching local report and device breakdown in a single main-actor turn.
     func select(_ filter: UsageFilter, from: String, to: String,
@@ -213,7 +227,7 @@ final class DeviceSyncStore {
         annualFilter.to = to
         annualFilter.offset = 0
         annualFilter.limit = UsageFilter().limit
-        while whileCurrent() {
+        while dashboardVisible, whileCurrent() {
             let version = snapshotVersion
             if projectionCacheVersion != version {
                 projectionCache.removeAll(keepingCapacity: true)
@@ -249,7 +263,7 @@ final class DeviceSyncStore {
             } else {
                 next = nil
             }
-            guard whileCurrent() else { return }
+            guard dashboardVisible, whileCurrent() else { return }
             guard version == snapshotVersion else { continue }
             if let next {
                 if projectionCache.count >= 16 { projectionCache.removeAll(keepingCapacity: true) }
@@ -616,7 +630,11 @@ final class DeviceSyncStore {
 
     private func snapshotsChanged() {
         snapshotVersion += 1
-        guard let year else { return }
+        updateDashboardProjection()
+    }
+
+    private func updateDashboardProjection() {
+        guard dashboardVisible, let year else { return }
         guard !sources.isEmpty else {
             if projection != nil { annualVersion += 1 }
             projection = nil

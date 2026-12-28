@@ -1,5 +1,5 @@
 // [INPUT]: Today's ledger and collection origin, cached live speeds, persisted HUD preferences, panel visibility and native pointer events.
-// [OUTPUT]: Standard and Compact nonactivating counters with a compact button tray aligned to the readout with partial pricing in help and VoiceOver, rebounding metric and sound keys and immediate double-click navigation and a shared context menu. Compact glass abbreviates Tokens while keeping exact values for speech and synchronizing ticks to visible steps.
+// [OUTPUT]: Standard and Compact nonactivating counters with a compact button tray aligned to the readout with partial pricing in help and VoiceOver, rebounding metric and sound keys and optional first-press warmup for double-click navigation and a shared context menu. Compact glass abbreviates Tokens while keeping exact values for speech and synchronizing ticks to visible steps.
 // [POS]: Owns the AppKit HUD surface. The controller positions the panel, Shared controls host rolling drums, split flaps, glowing cathodes or glass digits.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -447,6 +447,9 @@ final class MechanicalHUDView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         pressedKey = keys.first { $0.frame.contains(point) }
         pressedKey?.highlight(true)
+        if pressedKey == nil && event.clickCount == 1 && bounds.insetBy(dx: 5, dy: 5).contains(point) {
+            (NSApp.delegate as? AppDelegate)?.prepareDashboardForClick()
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {

@@ -1,6 +1,6 @@
 // [INPUT]: Whole-range turn presentation, active query, bucket, ordering and selected ID.
 // [OUTPUT]: Centered first-load recovery, compact speed estimates, timeline, compact search and sort control with a moving chevron, and turn titles with a trailing Fast symbol.
-// [POS]: The page owns cancellation and selection. Filtering and sorting stay in TurnListOrdering.
+// [POS]: Restore selection and ordering by ID after relaunch without retaining previous reports or chart layers.
 import AppKit
 
 final class AgentCoveragePopover: OVBox {
@@ -138,6 +138,21 @@ extension OVBox {
 }
 
 final class TurnsView: TopView {
+    struct Restoration: Codable {
+        let query: TurnQuery?
+        let order: TurnSort
+        let search: String
+        let page: Int
+        let selectedID: String?
+        let chartID: String?
+        let bucket: Date?
+        let offset: NSPoint
+    }
+    private var restoring: Restoration?
+    func restoration() -> Restoration {
+        restoring ?? Restoration(query: displayed, order: order, search: search, page: page, selectedID: selectedID,
+                                 chartID: chartSelection?.id, bucket: bucketStart, offset: scroll.contentView.bounds.origin)
+    }
     private let store: UsageStore
     private let openDatePicker: () -> Void
     private let scroll = NSScrollView()
@@ -169,8 +184,9 @@ final class TurnsView: TopView {
     private var rowViews: [OVBox] = []
     private var query: TurnQuery { Self.selectedQuery(in: store) }
 
-    init(store: UsageStore, openDatePicker: @escaping () -> Void) {
+    init(store: UsageStore, restoring saved: Restoration? = nil, openDatePicker: @escaping () -> Void) {
         self.store = store
+        restoring = saved
         self.openDatePicker = openDatePicker
         super.init(frame: .zero)
         scroll.documentView = doc
@@ -240,6 +256,18 @@ final class TurnsView: TopView {
             }
             if let next {
                 ordering.discardPreviousReport(next)
+                if let saved = restoring {
+                    order = saved.order
+                    search = saved.search
+                    if saved.query == store.turnsQuery {
+                        page = saved.page
+                        selectedID = saved.selectedID
+                        if let id = saved.chartID { chartSelection = next.points.first { $0.id == id } }
+                        if let date = saved.bucket, next.speedTimeline?.bucket(at: date) != nil { bucketStart = date }
+                    } else {
+                        restoring = nil
+                    }
+                }
                 if let turn = chartSelection { chartSelection = next.points.first { $0.id == turn.id } }
             }
             if !phase.isEmpty && state != phase { UI.fade(doc) }
@@ -543,6 +571,11 @@ final class TurnsView: TopView {
             inspector.frame.size.height = 0
             if let chosen { showDetail(chosen, data: data) }
             fitResultsHeight()
+        }
+        if resolve, let saved = restoring {
+            restoring = nil
+            scroll.contentView.scroll(to: saved.offset)
+            scroll.reflectScrolledClipView(scroll.contentView)
         }
     }
     private func updateSearch(_ value: String) {

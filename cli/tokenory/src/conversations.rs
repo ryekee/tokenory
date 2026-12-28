@@ -1,6 +1,6 @@
 // [INPUT]: Local main-turn, parallel child and recovery events, effective priced records and completed turns.
 // [OUTPUT]: Live snapshots, session lists, lifetime totals and daily history with date-scoped Codex requests.
-// [POS]: Read-only ledger projection. Live status stays in the worker and is never synced or restored.
+// [POS]: Keep ordered, compact per-thread markers. Read-only ledger projection. Live status stays in the worker and is never synced or restored.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     claude_subagents::CustomTitleCache,
@@ -30,7 +30,7 @@ struct Marker {
     start: i64,
     last: i64,
     outcome: Option<&'static str>,
-    continuation: Option<Continuation>,
+    continuation: Option<Box<Continuation>>,
 }
 
 #[derive(PartialEq)]
@@ -43,7 +43,9 @@ struct Continuation {
 pub(crate) struct Activity {
     children: HashMap<&'static str, HashMap<(String, String), TurnActivity>>,
     codex_children: codex_live::Children,
-    threads: HashMap<String, HashMap<String, Marker>>,
+    // Most threads have very few turns. Store the parser's ordered markers
+    // inline in one vector per thread, retaining terminal evidence on replay.
+    threads: HashMap<String, Vec<(String, Marker)>>,
     other: HashMap<&'static str, HashMap<String, TurnActivity>>,
     pub(crate) version: u64,
 }
@@ -59,26 +61,31 @@ impl Activity {
             if thread.main_turns.is_empty() {
                 continue;
             }
-            let turns = self.threads.entry(thread.id.clone()).or_default();
+            let turns = self.threads.entry(thread.id.clone())
+                .or_insert_with(|| Vec::with_capacity(thread.main_turns.len()));
             for turn in &thread.main_turns {
                 let marker = Marker {
                     start: turn.started_ms,
                     last: turn.last_ms,
-                    outcome: turn.outcome,
-                    continuation: turn.continuation.then(|| Continuation {
+                    outcome: turn.outcome.map(|value| value.as_str()),
+                    continuation: turn.continuation.then(|| Box::new(Continuation {
                         model: turn.model.clone(),
                         provider: thread.provider.clone(),
-                    }),
+                    })),
                 };
-                if let Some(old) = turns.get(&turn.id) {
+                let slot = turns.binary_search_by(|(id, _)| id.cmp(&turn.id));
+                if let Ok(index) = slot {
+                    let old = &turns[index].1;
                     if marker == *old
                         || matches!(old.outcome, Some("completed" | "aborted"))
                         || (marker.outcome.is_none() && marker.last <= old.last)
                     {
                         continue;
                     }
+                    turns[index].1 = marker;
+                } else if let Err(index) = slot {
+                    turns.insert(index, (turn.id.clone(), marker));
                 }
-                turns.insert(turn.id.clone(), marker);
                 self.version += 1;
             }
         }
@@ -87,7 +94,9 @@ impl Activity {
         self.threads
             .iter()
             .filter_map(|(id, turns)| {
-                let (key, marker) = turns.iter().max_by_key(|(key, t)| (t.start, *key))?;
+                let (key, marker) = turns.iter().max_by(|(a, left), (b, right)| {
+                    (left.start, a).cmp(&(right.start, b))
+                })?;
                 (marker.outcome.is_none()
                     && marker.start <= now
                     && marker.last <= now + 5_000
@@ -456,7 +465,10 @@ fn read_session(
         }
         let u = by_turn.remove(&key).unwrap_or_default();
         let reported = (u.last > start).then_some(u.last);
-        let marker = db.conversations.threads.get(id).and_then(|m| m.get(&key));
+        let marker = db.conversations.threads.get(id).and_then(|turns| {
+            let i = turns.binary_search_by(|(id, _)| id.cmp(&key)).ok()?;
+            Some(&turns[i].1)
+        });
         let status = if completed.is_some() {
             "completed"
         } else if let Some(outcome) = marker.and_then(|m| m.outcome) {

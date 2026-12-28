@@ -1,6 +1,6 @@
 // [INPUT]: Daily client and model aggregates for the selected scope and annual range.
 // [OUTPUT]: Native stacked model history, pinned dates and delayed readouts.
-// [POS]: Annual overview chart. Paths are built on demand and reused during inspection.
+// [POS]: Layer-backed card. Annual overview chart. Paths are built on demand and reused during inspection.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 
@@ -20,7 +20,7 @@ final class UsageHistoryChart: OVSection {
     private let scope: OverviewDeviceScope
     private var loaded = false
     private lazy var clients = Array(Set(report.modelDays.map(\.client))).sorted()
-    private let panel = OVBox()
+    private let panel = OVCardSurface()
     private let footer = OVBox()
     private var plot: OVHistoryPlot?
     private var legend: [HistorySeries] = []
@@ -33,9 +33,6 @@ final class UsageHistoryChart: OVSection {
         self.scope = scope
         super.init(frame: .init(x: 0, y: 0, width: width, height: report.modelDays.isEmpty ? 150 : 462))
         title("history.title", glyph: .usageHistory, note: L("activity.year"), trailing: true)
-        panel.surface = WorkspaceStyle.surface
-        panel.canDrawSubviewsIntoLayer = true
-        panel.bordered = true
         place(panel, 0, 36, width, frame.height - 36)
     }
     required init?(coder: NSCoder) { nil }

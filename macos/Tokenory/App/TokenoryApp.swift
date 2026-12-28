@@ -1,7 +1,9 @@
-// [INPUT]: AppKit window controllers and native window lifecycle events.
-// [OUTPUT]: Single-copy launch handoff, nonactivating upgrade feedback, dashboard access, HUD navigation to Conversations or a single thread and direct access to HUD settings.
+// [INPUT]: AppKit window controllers, confirmed dashboard reopens and tokenory:// navigation.
+// URL navigation waits for the foreground destination. Third-party returns require an explicit click.
+// [OUTPUT]: Receive dashboard commands during AppKit startup, single-copy launch handoff, nonactivating upgrade feedback, dashboard suspension on app hide, restoration before presentation and HUD navigation.
 import AppKit
 import Combine
+import QuartzCore
 
 /// macOS can post the midnight notification on a background queue.
 @MainActor
@@ -90,11 +92,23 @@ final class DashboardCloseDelegate: NSObject, NSWindowDelegate {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dashboardCloseDelegate: DashboardCloseDelegate?
+    private lazy var statistics = DashboardProcess(delegate: self)
+    private var host: DashboardConnection?
+    private var pendingCommands: DashboardInbox?
+    private var workspaceReady = false
+    private var drainingCommands = false
+    private var startupActivity: NSObjectProtocol?
+    private var useDashboardProcess: Bool {
+        dashboard == nil && !DashboardConnection.isChild && UserDefaults.standard.bool(forKey: "separateDashboard")
+    }
     private var menuBar: MenuBarController?
     private var dashboard: NSWindow?
     private var preferences: NSWindow?
     private var updateSubscription: AnyCancellable?
     private var clockObserver: SystemClockObserver?
+    private var navigation = TokenoryNavigation()
+    private var linkTimeout: Task<Void, Never>?
+    private var windowCheck: Task<Void, Never>?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         #if DEBUG
@@ -107,6 +121,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard ProcessInfo.processInfo.environment["TOKENORY_TESTING"] != "1" else { return }
+        if DashboardConnection.isChild {
+            guard host != nil else { NSApp.terminate(nil); return }
+            installWorkspaceObservers()
+            workspaceReady = true
+            drainHostCommands()
+            return
+        }
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(reopenDashboard(_:)), name: LaunchCoordinator.reopenNotification,
             object: String(getpid()), suspensionBehavior: .deliverImmediately)
@@ -121,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func finishLaunch(loginLaunch: Bool) {
+    private func installWorkspaceObservers() {
         NotificationCenter.default.addObserver(
             self, selector: #selector(workspaceOpened(_:)), name: NSWindow.didBecomeMainNotification, object: nil)
         NotificationCenter.default.addObserver(
@@ -133,14 +154,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self, selector: #selector(dashboardMinimizationChanged(_:)), name: NSWindow.didDeminiaturizeNotification,
             object: nil)
         installMenus()
-        menuBar = MenuBarController(store: .shared)
         NotificationCenter.default.addObserver(
             self, selector: #selector(languageChanged), name: .init("TokenoryLanguageChanged"), object: nil)
+        clockObserver = SystemClockObserver { UsageStore.shared.systemClockChanged() }
+    }
+
+    private func finishLaunch(loginLaunch: Bool) {
+        installWorkspaceObservers()
+        menuBar = MenuBarController(store: .shared)
         // A restored dashboard can become main before the launch notification.
         let dashboard = NSApp.windows.first { $0.identifier?.rawValue == "dashboard" }
         if let dashboard { prepareDashboard(dashboard) }
         UsageStore.shared.dashboardIsVisible = dashboard?.isVisible == true && dashboard?.isMiniaturized == false
-        clockObserver = SystemClockObserver { UsageStore.shared.systemClockChanged() }
         UsageStore.shared.start()
         HUDController.shared.start()
         let arguments = ProcessInfo.processInfo.arguments
@@ -153,7 +178,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if let outcome {
             UpdateNoticeController.shared.present(outcome)
         }
-        if arguments.contains("--show-dashboard")
+        if navigation.pending != nil {
+            startLink()
+        } else if arguments.contains("--show-dashboard")
             || (!previewOffer && outcome == nil && MenuBarIconStyle.current() == .hidden && !loginLaunch) {
             showDashboard()
         }
@@ -176,10 +203,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let delegate = DashboardCloseDelegate(original: window.delegate) { [weak self] window in
             UsageStore.shared.dashboardIsVisible = false
             self?.updateActivationPolicy(excluding: window)
+            self?.host?.send(.closed((window.contentView as? DashboardView)?.processState()))
         }
         dashboardCloseDelegate = delegate
         window.delegate = delegate
     }
+    func applicationDidHide(_ notification: Notification) {
+        if dashboard != nil { UsageStore.shared.dashboardIsVisible = false }
+    }
+
+    func applicationDidUnhide(_ notification: Notification) {
+        guard let dashboard, dashboard.isVisible, !dashboard.isMiniaturized,
+              dashboardCloseDelegate?.hiddenWindow !== dashboard else { return }
+        (dashboard.contentView as? DashboardView)?.prepareForDisplay()
+    }
+
     @objc private func dashboardMinimizationChanged(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window.identifier?.rawValue == "dashboard" else { return }
         UsageStore.shared.dashboardIsVisible = notification.name == NSWindow.didDeminiaturizeNotification
@@ -202,6 +240,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard menuBar != nil else { return .terminateNow }
+        if useDashboardProcess { statistics.stop() }
         UsageStore.shared.cancelStartup()
         HUDController.shared.stop()
         Task {
@@ -212,21 +251,117 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
-    @objc func showDashboard() {
-        if dashboard == nil {
-            let window = makeWindow(
-                title: "Tokenory", identifier: "dashboard", size: .init(width: 1034, height: 907),
-                minimum: .init(width: 800, height: 560))
-            dashboard = window
-            window.contentView = DashboardView(store: .shared)
-            prepareDashboard(window)
+    // Start the socket before NSApplication.shared. No AppKit calls are made
+    // from the reader. The first press and the open can arrive during launch.
+    fileprivate func startDashboardChild() {
+        guard DashboardConnection.inheritedSocketIsValid else { return }
+        let link = DashboardConnection(socket: .standardInput)
+        let inbox = DashboardInbox()
+        host = link
+        pendingCommands = inbox
+        startupActivity = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiatedAllowingIdleSystemSleep, reason: "Prepare statistics window")
+        let engine = UsageStore.shared.engine
+        Task.detached(priority: .userInitiated) { [weak self] in
+            await engine.useHost(link)
+            link.read({ [weak self] frame in
+                if frame.first == 33 {
+                    guard let message = try? JSONDecoder().decode(DashboardCommand.self, from: frame.dropFirst()) else {
+                        link.disconnect()
+                        return
+                    }
+                    if inbox.append(message) {
+                        DispatchQueue.main.async { [weak self] in self?.drainHostCommands() }
+                    }
+                } else {
+                    await engine.receiveFromHost(frame)
+                }
+            }, ended: { [weak self] in
+                await MainActor.run {
+                    self?.host = nil
+                    if self?.workspaceReady == true { NSApp.terminate(nil) }
+                }
+            })
         }
+    }
+
+    private func drainHostCommands() {
+        guard workspaceReady, !drainingCommands, let pendingCommands else { return }
+        // A nested AppKit run loop must not present a partly constructed window.
+        drainingCommands = true
+        defer { drainingCommands = false }
+        // A second press received while the view is being created is handled
+        // before returning to the run loop for any background report updates.
+        while let command = pendingCommands.next() { handleHost(command) }
+    }
+
+    private func handleHost(_ command: DashboardCommand) {
+        switch command {
+        case .prepare(let navigation, let page) where dashboard == nil:
+            createDashboard(navigation: navigation, page: page)
+            // Only a speculative press can benefit from drawing a hidden window.
+            guard pendingCommands?.hasPresentation == false else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let window = self.dashboard, !window.isVisible,
+                      self.startupActivity != nil, self.pendingCommands?.hasPresentation == false else { return }
+                window.contentView?.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+            }
+        case .languageChanged:
+            languageChanged()
+        case .show, .conversation, .navigate:
+            presentLocally(command)
+        default: host?.disconnect()
+        }
+    }
+
+    private func createDashboard(navigation: Data? = nil, page: DashboardPage? = nil) {
+        let window = makeWindow(
+            title: "Tokenory", identifier: "dashboard", size: .init(width: 1034, height: 907),
+            minimum: .init(width: 800, height: 560))
+        dashboard = window
+        let view = DashboardView(store: .shared, restoring: navigation)
+        if host != nil { UsageStore.shared.startDashboard(page: page) }
+        window.contentView = view
+        prepareDashboard(window)
+    }
+
+    func dashboardHoverChanged(_ inside: Bool) {
+        if useDashboardProcess { statistics.hoverChanged(inside) }
+    }
+
+    func prepareDashboardForClick() {
+        if useDashboardProcess { _ = statistics.open(nil) }
+    }
+
+    func presentLocally(_ command: DashboardCommand) {
+        if dashboard == nil { createDashboard() }
         if let dashboard { bringForward(dashboard) }
+        let view = dashboard?.contentView as? DashboardView
+        if case .conversation(let id) = command {
+            view?.openConversation(id)
+        } else if case .navigate(let id, let overview) = command {
+            if overview && dashboard?.attachedSheet == nil { view?.show(.overview) }
+            confirmWindow(dashboard, for: id, overview: overview)
+        }
+        if let startupActivity {
+            // Commit the new process's first window before queued report updates
+            // can delay its presentation. bringForward handles retained windows.
+            CATransaction.flush()
+            ProcessInfo.processInfo.endActivity(startupActivity)
+            self.startupActivity = nil
+        }
+        host?.send(.visible)
+    }
+
+    @objc func showDashboard() {
+        if useDashboardProcess && statistics.open(.show) { return }
+        presentLocally(.show)
     }
 
     func showConversation(_ id: UsageConversation.ID?) {
-        showDashboard()
-        (dashboard?.contentView as? DashboardView)?.openConversation(id)
+        if useDashboardProcess && statistics.open(.conversation(id)) { return }
+        presentLocally(.conversation(id))
     }
 
     func showHUDSettings() {
@@ -235,6 +370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showAnnualRecap(year: Int? = nil) {
+        if let host { host.send(.recap(year)); return }
         AnnualRecapWindowController.shared.present(year: year)
     }
 
@@ -243,6 +379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func showSettings() {
+        if let host { host.send(.settings); return }
         if preferences == nil {
             let window = makeWindow(
                 title: L("settings.window"), identifier: "settings", size: .init(width: 880, height: 610),
@@ -279,23 +416,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func bringForward(_ window: NSWindow) {
+        let reopening = window === dashboard && dashboardCloseDelegate?.hiddenWindow === window
         if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
+        // A confirmed reopen can request focus while the retained window resumes.
+        // Single presses and drags never change application activation.
+        if reopening { NSApp.activate(ignoringOtherApps: true) }
         if window === dashboard {
+            (window.contentView as? DashboardView)?.prepareForDisplay()
             _ = bringDashboardForward(in: [window], includeClosed: true)
-            UsageStore.shared.dashboardIsVisible = true
         } else {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         }
-        NSApp.activate(ignoringOtherApps: true)
+        if reopening {
+            CATransaction.flush()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     @objc private func languageChanged() {
+        if useDashboardProcess { statistics.languageChanged() }
         installMenus()
         (dashboard?.contentView as? DashboardView)?.changeLanguage()
     }
 
-    @objc private func update() { UpdateChecker.shared.check() }
+    @objc private func update() {
+        if let host { host.send(.update) } else { UpdateChecker.shared.check() }
+    }
+
+    @objc private func quitFromDashboard() { host?.send(.quit) }
+
     private func installMenus() {
         let bar = NSMenu()
         func menu(_ title: String) -> NSMenu {
@@ -312,7 +463,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let check = main.addItem(withTitle: L("update.check"), action: #selector(update), keyEquivalent: "")
         check.target = self
         main.autoenablesItems = false
-        updateSubscription = UpdateChecker.shared.$canCheckForUpdates.sink { [weak check] in check?.isEnabled = $0 }
+        if host == nil {
+            updateSubscription = UpdateChecker.shared.$canCheckForUpdates.sink { [weak check] in check?.isEnabled = $0 }
+        }
         main.addItem(.separator())
         main.addItem(withTitle: L("settings.title") + "…", action: #selector(showSettings), keyEquivalent: ",").target = self
         main.addItem(.separator())
@@ -323,7 +476,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.addItem(
             withTitle: L("appMenu.show"), action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         main.addItem(.separator())
-        main.addItem(withTitle: L("appMenu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quit = main.addItem(withTitle: L("appMenu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        if host != nil {
+            quit.action = #selector(quitFromDashboard)
+            quit.target = self
+        }
         let file = menu(L("appMenu.file"))
         file.addItem(withTitle: L("action.open_stats"), action: #selector(showDashboard), keyEquivalent: "o").target = self
         file.addItem(
@@ -354,9 +511,102 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct TokenoryApp {
     @MainActor static func main() {
-        let app = NSApplication.shared
         let delegate = AppDelegate()
+        if DashboardConnection.isChild { delegate.startDashboardChild() }
+        let app = NSApplication.shared
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
+    }
+}
+
+// MARK: - External navigation
+
+extension AppDelegate {
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard !DashboardConnection.isChild, navigation.confirmation == nil, urls.count == 1,
+              let url = urls.first, let link = TokenoryLink(url) else { return }
+        reply(navigation.begin(link))
+        startLink()
+    }
+
+    private func startLink() {
+        guard let link = navigation.startIfReady(menuBar != nil) else { return }
+        linkTimeout?.cancel()
+        windowCheck?.cancel()
+        guard let action = link.action else {
+            reply(navigation.finish(link.id, .unsupported))
+            return
+        }
+        guard NSApp.modalWindow == nil else {
+            finishLink(link.id, .unavailable)
+            return
+        }
+        if action == .settings {
+            showSettings()
+            confirmWindow(preferences, for: link.id, overview: false)
+            return
+        }
+
+        let command = DashboardCommand.navigate(link.id, overview: action == .overview)
+        if useDashboardProcess && statistics.open(command) {
+            // A successful socket write alone does not mean the child showed the window.
+            linkTimeout = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                self?.finishLink(link.id, .unavailable)
+            }
+        } else {
+            presentLocally(command)
+        }
+    }
+
+    private func confirmWindow(_ window: NSWindow?, for id: UUID, overview: Bool) {
+        windowCheck?.cancel()
+        windowCheck = Task { [weak self, weak window] in
+            // Activation and deminiaturization can finish after makeKeyAndOrderFront.
+            // No observers or polling remain once the window is ready.
+            for _ in 0..<50 {
+                guard !Task.isCancelled, let window, window.attachedSheet == nil else { break }
+                if (window.delegate as? DashboardCloseDelegate)?.hiddenWindow === window {
+                    // Only windowShouldClose sets hiddenWindow. A delay is not a cancellation.
+                    self?.finishLink(id, .cancelled)
+                    return
+                }
+                if window.isVisible && window.isKeyWindow && !window.isMiniaturized && NSApp.isActive {
+                    let selected = (window.contentView as? DashboardView)?.section == .overview
+                    self?.finishLink(id, !overview || selected ? .shown : .unavailable)
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+            }
+            if !Task.isCancelled { self?.finishLink(id, .unavailable) }
+        }
+    }
+
+    func finishLink(_ id: UUID, _ result: TokenoryLink.Result) {
+        if let host {
+            host.send(.navigationResult(id, result))
+            return
+        }
+        guard navigation.pending?.id == id else { return }
+        linkTimeout?.cancel()
+        linkTimeout = nil
+        reply(navigation.finish(id, result))
+    }
+
+    private func reply(_ url: URL?) {
+        if let url {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        guard let prompt = navigation.confirmation else { return }
+        let alert = NSAlert()
+        alert.messageText = LF("link.confirm.title", prompt.scheme)
+        alert.informativeText = prompt.address
+        alert.addButton(withTitle: L("action.cancel"))
+        alert.addButton(withTitle: L("link.confirm.open"))
+        let accepted = alert.runModal() == .alertSecondButtonReturn
+        if let destination = navigation.answer(prompt.id, open: accepted) {
+            NSWorkspace.shared.open(destination)
+        }
     }
 }

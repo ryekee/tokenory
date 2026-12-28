@@ -1,6 +1,6 @@
 // [INPUT]: 使用真实 helper、临时源日志和 UsageStore。
 // [OUTPUT]: 验证采集增量发声、日期跨度回到今天、账本状态更新、筛选请求、客户端目录、费率刷新与预览的独立结果、扫描失败重试、超时恢复及还原后重连失败。
-// [POS]: 跨 Rust 和 Swift 的集成测试边界。
+// [POS]: 跨 Rust 和 Swift 的集成测试边界，包含窗口隐藏时的请求、弹窗、页面资源生命周期和进程间导航恢复。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import XCTest
@@ -418,14 +418,12 @@ final class UsageStoreTests: XCTestCase {
             // Menu speed uses the whole reporting day, even when the page selects one agent/model.
             store.turnClient = "codex"; store.turnModel = "missing"
             await store.refreshToday(now: turnDay.addingTimeInterval(2 * 3600))
-            XCTAssertEqual(store.todayTurns?.averageSpeed, 5)
-            XCTAssertEqual(store.todayTurns?.points.count, 2)
-            XCTAssertTrue(store.todayTurns?.containsEstimates == true)
+            XCTAssertEqual(store.todaySpeed, 5)
             XCTAssertNil(store.todaySpeedError)
             XCTAssertEqual(store.turnAnalytics?.points.map(\.client), ["claude"])
             await store.refreshToday(now: nextTurnDay)
-            XCTAssertNil(store.todayTurns?.averageSpeed)
-            XCTAssertTrue(store.todayTurns?.points.isEmpty == true)
+            XCTAssertNil(store.todaySpeed)
+            XCTAssertNil(store.todaySpeedError)
             store.turnClient = nil; store.turnModel = nil
             await store.loadSources()
             XCTAssertEqual(store.clients.count, 43)
@@ -658,6 +656,215 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertNil(store.error)
     }
 
+    func testHiddenRefreshKeepsLiveReadingsWithoutRequestingDashboardReports() async throws {
+        let (store, root) = try await makeScanRecoveryStore()
+        store.dashboardIsVisible = false
+        await store.refresh()
+        await store.consume(EngineEnvelope(version: 1, id: nil, result: nil, error: nil,
+                                            event: "usageChanged", payload: nil, message: nil, revision: 1))
+        await store.refreshSelection(store.reportSelection)
+        let log = try String(contentsOf: root.appending(path: "operations"), encoding: .utf8)
+        XCTAssertTrue(log.contains("liveUsage"))
+        XCTAssertTrue(log.contains("status"))
+        XCTAssertFalse(log.contains("overview"))
+        XCTAssertFalse(log.contains("activity"))
+        XCTAssertNotNil(store.today)
+        XCTAssertNotNil(store.status)
+        XCTAssertNil(store.report)
+        XCTAssertNil(store.catalog)
+        XCTAssertTrue(store.dashboardNeedsRefresh)
+        store.dashboardIsVisible = true
+        await store.refreshSelection(store.reportSelection)
+        XCTAssertNotNil(store.report)
+        XCTAssertNotNil(store.catalog)
+        XCTAssertFalse(store.dashboardNeedsRefresh)
+    }
+
+    func testOnlyTheRetainedOverviewKeepsItsCalendarUntilRefresh() {
+        let store = UsageStore()
+        store.activity = ActivityReport(revision: 42, from: "2026-01-01", to: "2026-12-31", daily: [], modelDays: [])
+        store.dashboardIsVisible = false
+        store.releaseHiddenDashboard(keepingCalendar: true)
+        XCTAssertEqual(store.activity?.revision, 42)
+        XCTAssertTrue(store.dashboardNeedsRefresh)
+        store.releaseHiddenDashboard()
+        XCTAssertNil(store.activity)
+    }
+
+    func testDismissedPopupCannotRetainItsContentOrClearItsReplacement() throws {
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 220, height: 90),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let button = ActionButton("Filter") {}
+        button.frame = .init(x: 20, y: 20, width: 90, height: 28)
+        try XCTUnwrap(window.contentView).addSubview(button)
+        window.orderBack(nil)
+        let panel = NSRect(x: 0, y: 0, width: 115, height: 80)
+        let previous = button.present(NSView(frame: panel), size: panel.size)
+        previous.animates = false
+        previous.close()
+        XCTAssertNil(button.popup)
+        let current = button.present(NSView(frame: panel), size: panel.size)
+        current.animates = false
+        NotificationCenter.default.post(name: NSPopover.didCloseNotification, object: previous)
+        XCTAssertTrue(button.popup === current)
+        current.close()
+        XCTAssertNil(button.popup)
+    }
+
+    func testConversationNavigationRestoresEachPageWithoutLoading() throws {
+        let store = ConversationStore { _ in
+            XCTFail("Restoring navigation must not query the ledger")
+            throw CancellationError()
+        }
+        let id = UsageConversation.ID(client: "codex", sessionId: "session")
+        store.find("project")
+        store.page(to: 20)
+        store.open(id)
+        store.page(to: 40)
+        store.selectTurn(.init(id: "turn", date: "2026-12-26"))
+        store.page(to: 60)
+        let data = try JSONEncoder().encode(store.navigation)
+        store.open(nil)
+        store.find("")
+        store.restoreNavigation(try JSONDecoder().decode(ConversationStore.Navigation.self, from: data))
+        XCTAssertEqual(store.searchText, "project")
+        XCTAssertEqual(store.threadID, id)
+        XCTAssertEqual(store.selectedTurn, .init(id: "turn", date: "2026-12-26"))
+        XCTAssertEqual(store.offset, 60)
+        store.selectTurn(nil)
+        XCTAssertEqual(store.offset, 40)
+        store.open(nil)
+        XCTAssertEqual(store.offset, 20)
+        XCTAssertNil(store.report)
+    }
+
+    func testDashboardProcessStateRestoresSelectionWithoutReports() throws {
+        let store = UsageStore()
+        store.dashboardIsVisible = false
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 890, height: 580),
+                              styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        let dashboard = DashboardView(store: store)
+        window.contentView = dashboard
+        dashboard.show(.details)
+        let thread = UsageConversation.ID(client: "codex", sessionId: "selected")
+        store.selectConversation(.init(id: thread, title: "Title", lastDate: "2026-12-23", model: nil, lastTimestampMs: nil))
+        store.dateRange = .custom
+        store.filter = UsageFilter(from: "2026-12-21", to: "2026-12-24", client: "codex", model: "a", offset: 100)
+        store.turnClient = "codex"
+        store.turnModel = "b"
+        store.conversations.open(thread)
+        store.activity = ActivityReport(revision: 42, from: "2026-01-01", to: "2026-12-31", daily: [], modelDays: [])
+        let data = try XCTUnwrap(dashboard.processState())
+        XCTAssertLessThan(data.count, 4096)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("revision"))
+        let next = UsageStore()
+        let restored = DashboardView(store: next, restoring: data)
+        XCTAssertTrue(next.recordsAreActive)
+        XCTAssertEqual(next.dateRange, .custom)
+        XCTAssertEqual(next.reportSelection, store.reportSelection)
+        XCTAssertEqual(next.recordConversation?.title, "Title")
+        XCTAssertEqual(next.turnClient, store.turnClient)
+        XCTAssertEqual(next.turnModel, store.turnModel)
+        XCTAssertEqual(next.conversations.navigation, store.conversations.navigation)
+        XCTAssertNil(next.activity)
+        XCTAssertNotNil(restored.processState())
+    }
+
+    func testDashboardProcessStateAdvancesRelativeDatesAndIgnoresInvalidInput() throws {
+        let store = UsageStore()
+        store.selectDateRange(.today, now: Date(timeIntervalSince1970: 0))
+        store.filter.offset = 50
+        let data = try XCTUnwrap(DashboardView(store: store).processState())
+        let restored = UsageStore()
+        _ = DashboardView(store: restored, restoring: data)
+        XCTAssertEqual(restored.dateRange, .today)
+        XCTAssertEqual(restored.filter.from, UsageStore.day(.now))
+        XCTAssertEqual(restored.filter.to, restored.filter.from)
+        XCTAssertEqual(restored.filter.offset, 0)
+        let fallback = UsageStore()
+        let previous = fallback.filter
+        _ = DashboardView(store: fallback, restoring: Data("invalid".utf8))
+        XCTAssertEqual(fallback.filter, previous)
+    }
+
+    func testDashboardPagePositionsAndSelectionsSurviveEncoding() throws {
+        func roundTrip<T: Codable>(_ state: T) throws -> T {
+            try JSONDecoder().decode(T.self, from: JSONEncoder().encode(state))
+        }
+        let filter = UsageFilter(from: "2026-12-24", to: "2026-12-24")
+        let date = Date(timeIntervalSinceReferenceDate: 123456)
+        let overview = try roundTrip(OverviewView.Restoration(
+            filter: filter, scope: .remote("mac"), offset: 520, pinned: date, metric: .cost, expanded: ["codex"],
+            history: .init(pinned: "2026-12-24", metric: .cost, average: false, client: "codex", expanded: true),
+            previousRange: .init(range: "week", from: "2026-12-18", to: "2026-12-24"), inspected: "2026-12-24"))
+        XCTAssertEqual(overview.scope, .remote("mac"))
+        XCTAssertEqual(overview.offset, 520)
+        XCTAssertEqual(overview.pinned, date)
+        XCTAssertEqual(overview.history.client, "codex")
+        XCTAssertEqual(overview.previousRange?.range, "week")
+        let position = NSPoint(x: 42, y: 123)
+        let records = try roundTrip(RecordWorkspace.Restoration(filter: filter, position: position, selectedID: "record"))
+        XCTAssertEqual(records.position, position)
+        XCTAssertEqual(records.selectedID, "record")
+        let turns = try roundTrip(TurnsView.Restoration(
+            query: .init(from: filter.from, to: filter.to), order: .duration, search: "review", page: 2,
+            selectedID: "turn", chartID: "mark", bucket: date, offset: position))
+        XCTAssertEqual(turns.order, .duration)
+        XCTAssertEqual(turns.offset, position)
+        XCTAssertEqual(turns.bucket, date)
+        XCTAssertEqual(turns.selectedID, "turn")
+    }
+
+    func testDashboardHotReopenRetainsPagesThenEvictsAndRestoresAfterLongHide() async throws {
+        let (store, _) = try await makeScanRecoveryStore()
+        await store.refresh()
+        XCTAssertEqual(store.todaySpeed, 12.5)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 890, height: 580),
+                              styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { store.dashboardIsVisible = false; window.contentView = nil; window.close() }
+        let dashboard = DashboardView(store: store, hiddenRetention: .milliseconds(100))
+        window.contentView = dashboard
+        window.orderBack(nil)
+        dashboard.layoutSubtreeIfNeeded()
+        func overview(_ view: NSView) -> OverviewView? {
+            if let page = view as? OverviewView { return page }
+            for child in view.subviews {
+                if let page = overview(child) { return page }
+            }
+            return nil
+        }
+        weak var original = overview(dashboard)
+        XCTAssertNotNil(original)
+        store.dashboardIsVisible = false
+        await Task.yield()
+        dashboard.prepareForDisplay()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(overview(dashboard) === original)
+        XCTAssertNotNil(store.report)
+
+        let selection = store.reportSelection
+        store.dashboardIsVisible = false
+        for _ in 0..<100 where store.report != nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotEqual(overview(dashboard)?.isActive, true)
+        XCTAssertNil(store.report)
+        XCTAssertNil(store.activity)
+        XCTAssertNil(store.catalog)
+        XCTAssertNotNil(store.today)
+        XCTAssertEqual(store.todaySpeed, 12.5)
+        XCTAssertTrue(window.contentView === dashboard)
+        dashboard.prepareForDisplay()
+        for _ in 0..<200 where overview(dashboard)?.isActive != true { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotNil(overview(dashboard))
+        // The previous first screen may be retained if it was small and at the top.
+        XCTAssertTrue(overview(dashboard)?.isActive == true)
+        XCTAssertEqual(store.reportFilter, selection)
+    }
+
     func testSpeedPageRefreshesOnceAfterScansWhileAwayOrHidden() async throws {
         let (store, root) = try await makeScanRecoveryStore()
         let query = TurnQuery(from: "2026-11-15", to: "2026-11-21")
@@ -706,6 +913,7 @@ final class UsageStoreTests: XCTestCase {
             request = json.loads(line)
             op, payload = request['operation'], request['payload']
             response = dict(version=1, id=request['id'])
+            with (root / 'operations').open('a') as log: print(op, file=log)
             if op == 'scan' and (root / 'queue-scan').exists():
                 response['result'] = dict(started=False, queued=True)
                 (root / 'scan-queued').touch()
@@ -721,6 +929,9 @@ final class UsageStoreTests: XCTestCase {
                 response['result'] = dict(revision=1, daily=[], modelDays=[], **{'from':payload['from'], 'to':payload['to']})
             elif op == 'liveUsage' and (root / 'fail-today').exists():
                 response['error'] = dict(code='timeout', message='Today timed out')
+            elif op == 'turnSpeed':
+                assert payload['timestampToMs'] > payload['timestampFromMs']
+                response['result'] = dict(averageSpeed=12.5)
             elif op in ('overview', 'liveUsage'):
                 summary = dict(tokens=0, tokenBreakdown=dict(input=0, output=0, cacheRead=0, cacheWrite=0, reasoning=0),
                                unpricedTokens=0, costStatus='unknown', recordCount=0, activeDays=0)
@@ -886,13 +1097,17 @@ final class UsageStoreTests: XCTestCase {
         def reply(r):
             p = r['payload']; op = r['operation']; day = p.get('from')
             old = day == '2026-11-14' and p.get('to') == day
-            if old and op in ('liveUsage', 'turnAnalytics'):
+            if op == 'turnSpeed':
+                old = p['timestampFromMs'] == OLD_START
+            if old and op in ('liveUsage', 'turnSpeed'):
                 (root / 'waiting').touch()
                 while not (root / 'release').exists(): time.sleep(.01)
             tokens = 100 if old else 200
             summary = dict(tokens=tokens, tokenBreakdown=dict(input=0,output=tokens,cacheRead=0,cacheWrite=0,reasoning=0), knownEstimatedCostUsd=0, unpricedTokens=0, costStatus='priced',recordCount=1,activeDays=1)
             if op in ('overview', 'liveUsage'):
                 result = dict(revision=1,summary=summary,daily=[],clients=[],providers=[],models=[],details=[])
+            elif op == 'turnSpeed':
+                result = dict(averageSpeed=tokens)
             elif op == 'activity':
                 result = dict(revision=1,from_=p.get('from'),to=p.get('to'),daily=[],modelDays=[])
                 result['from'] = result.pop('from_')
@@ -907,7 +1122,8 @@ final class UsageStoreTests: XCTestCase {
             t = threading.Thread(target=reply,args=(json.loads(line),));t.start();threads.append(t)
         for t in threads: t.join()
         """#
-        try Data(script.utf8).write(to: helper)
+        let oldStart = LocalUsageDay(now: Localization.date("2026-11-14")!).startMs
+        try Data(script.replacingOccurrences(of: "OLD_START", with: String(oldStart)).utf8).write(to: helper)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
         let engine = EngineClient(helper: helper, directory: root)
         let store = UsageStore(engine: engine, directory: root)
@@ -922,11 +1138,11 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appending(path: "waiting").path))
         await store.refreshToday(now: midnight.addingTimeInterval(60))
         XCTAssertEqual(store.today?.summary.tokens, 200)
-        XCTAssertEqual(store.todayTurns?.averageSpeed, 200)
+        XCTAssertEqual(store.todaySpeed, 200)
         try Data().write(to: root.appending(path: "release"))
         await old.value
         XCTAssertEqual(store.today?.summary.tokens, 200)
-        XCTAssertEqual(store.todayTurns?.averageSpeed, 200)
+        XCTAssertEqual(store.todaySpeed, 200)
         await engine.stop()
         XCTAssertEqual(store.todayDay, "2026-11-15")
         XCTAssertNil(store.todayUsageError)

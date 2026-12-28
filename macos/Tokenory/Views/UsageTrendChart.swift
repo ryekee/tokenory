@@ -1,6 +1,6 @@
 // [INPUT]: Selected device scope, its reporting time zone and daily or hourly usage buckets.
-// [OUTPUT]: Dual-axis trend in the reporting time zone, with immediate hover emphasis, delayed readouts and instant pinning.
-// [POS]: Upper overview chart; the placeholder shares its header, units and plot height.
+// [OUTPUT]: Dual-axis trend with immediate hover emphasis, on-demand readout sizing and instant pinning.
+// [POS]: Upper overview chart with cached axis labels and vector grid lines; the placeholder shares its header, units and plot height.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 @MainActor
@@ -46,7 +46,10 @@ final class UsageTrendChart: OVTrackingView {
     private let timeZone: TimeZone
     private let filter: UsageFilter
     private let partial: Bool
-    private let readoutWidth: CGFloat
+    private lazy var readoutWidth = CursorTooltipLayout.summaryWidth(
+        names: sources.isEmpty ? [] : [L("cloud.overview.total")] + sources.map(\.name),
+        tokens: trend.points.compactMap(\.tokens).max() ?? 0, cost: trend.points.compactMap(\.cost).max(),
+        partial: partial)
     private let marks: DashboardChartMarks.PlotView
     private let plot: CGRect
     private let tokenColor: NSColor
@@ -67,7 +70,7 @@ final class UsageTrendChart: OVTrackingView {
         let name: String
         let values: [Date: UsageSummary]
     }
-    private static func deviceBuckets(localReport: UsageReport, localName: String, remoteReports: [String: UsageReport],
+    private static func deviceBuckets(localReport: UsageReport, localName: @autoclosure () -> String, remoteReports: [String: UsageReport],
                                       deviceName: (String) -> String, hourly: Bool, timeZone: TimeZone) -> [DeviceBuckets] {
         guard !remoteReports.isEmpty else { return [] }
         let parser = ISO8601DateFormatter()
@@ -78,7 +81,7 @@ final class UsageTrendChart: OVTrackingView {
                 return date.map { ($0, group.summary) }
             })
         }
-        return [DeviceBuckets(id: "local", name: localName, values: index(localReport))]
+        return [DeviceBuckets(id: "local", name: localName(), values: index(localReport))]
             + remoteReports.map { id, report in
                 DeviceBuckets(id: "remote:" + id, name: deviceName(id), values: index(report))
             }
@@ -103,8 +106,6 @@ final class UsageTrendChart: OVTrackingView {
         sources = Self.deviceBuckets(localReport: local, localName: store.localDeviceName, remoteReports: remote,
                                      deviceName: store.deviceName, hourly: trend.hourly, timeZone: timeZone)
         partial = trend.points.contains { ($0.summary?.unpricedTokens ?? 0) > 0 }
-        readoutWidth = CursorTooltipLayout.summaryWidth(names: sources.isEmpty ? [] : [L("cloud.overview.total")] + sources.map(\.name),
-            tokens: trend.points.compactMap(\.tokens).max() ?? 0, cost: trend.points.compactMap(\.cost).max(), partial: partial)
         if case .remote = scope { tokenColor = WorkspaceStyle.otherDevices }
         else { tokenColor = WorkspaceStyle.localUsage }
         let left = max(48, OVText.width(compactTokens(Int64(trend.tokenMaximum)), 10) + 7)
@@ -180,21 +181,24 @@ final class UsageTrendChart: OVTrackingView {
         updateFocus()
     }
 
-    private let bitmap = OVChartBitmap()
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        bitmap.draw(in: self) { drawMarks() }
+    // The data marks already have their own layers. Cache only axis text and
+    // geometry so an empty plot does not require a second Retina bitmap.
+    private struct AxisLabel {
+        let text: NSAttributedString
+        let rect: CGRect
     }
-    private func drawMarks() {
+    private lazy var axisLabels = makeAxisLabels()
+    private func makeAxisLabels() -> [AxisLabel] {
+        var labels: [AxisLabel] = []
         for tick in 0...4 {
             let fraction = Double(tick) * 0.25
             let y = plot.maxY - fraction * plot.height
-            OVText.line(from: CGPoint(x: plot.minX, y: y), to: CGPoint(x: plot.maxX, y: y),
-                        color: NSColor.secondaryLabelColor.withAlphaComponent(0.2), dashed: true)
-            OVText.draw(compactTokens(Int64((fraction * trend.tokenMaximum).rounded())),
-                        rect: CGRect(x: 0, y: y - 6, width: plot.minX - 5, height: 15), align: .right)
-            OVText.draw(trend.hasPricedUsage ? usd(fraction * trend.costMaximum) : "—",
-                        rect: CGRect(x: plot.maxX + 5, y: y - 6, width: bounds.width - plot.maxX - 5, height: 15), align: .right)
+            let tokens = compactTokens(Int64((fraction * trend.tokenMaximum).rounded()))
+            let price = trend.hasPricedUsage ? usd(fraction * trend.costMaximum) : "—"
+            labels.append(AxisLabel(text: OVText.label(tokens, align: .right),
+                                    rect: CGRect(x: 0, y: y - 6, width: plot.minX - 5, height: 15)))
+            labels.append(AxisLabel(text: OVText.label(price, align: .right),
+                                    rect: CGRect(x: plot.maxX + 5, y: y - 6, width: bounds.width - plot.maxX - 5, height: 15)))
         }
         let format = Date.FormatStyle(locale: Localization.locale, calendar: calendar, timeZone: timeZone).month(.abbreviated).day()
         var previous: CGFloat = -1
@@ -203,11 +207,27 @@ final class UsageTrendChart: OVTrackingView {
             let width = OVText.width(text, 10) + 3
             let left = plot.minX + x(point.center) - width / 2
             if left > previous {
-                OVText.draw(text, rect: CGRect(x: left, y: plot.maxY + 4, width: width, height: 16), align: .center)
+                labels.append(AxisLabel(text: OVText.label(text, align: .center),
+                                        rect: CGRect(x: left, y: plot.maxY + 4, width: width, height: 16)))
                 previous = left + width + 3
             }
         }
+        return labels
     }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        for tick in 0...4 {
+            let y = plot.maxY - CGFloat(tick) * 0.25 * plot.height
+            guard dirtyRect.minY <= y + 1, dirtyRect.maxY >= y - 1 else { continue }
+            OVText.line(from: CGPoint(x: plot.minX, y: y), to: CGPoint(x: plot.maxX, y: y),
+                        color: NSColor.secondaryLabelColor.withAlphaComponent(0.2), dashed: true)
+        }
+        for label in axisLabels where dirtyRect.intersects(label.rect) {
+            label.text.draw(in: label.rect)
+        }
+    }
+
     override func accessibilityChildren() -> [Any]? {
         let frame = convert(plot, to: nil)
         return trend.points.filter { !$0.isFuture }.map { point in

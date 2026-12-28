@@ -1,6 +1,6 @@
 // [INPUT]: Validated filters, the effective ledger view, and local Codex/Antigravity title indexes including Insiders.
 // [OUTPUT]: Compact live totals, effective rows in shared order for detail pages and price previews, tool/model and subagent breakdowns, archived day totals with matched request-volume samples, searchable conversations, revision-cached insight history, and system-local hourly activity.
-// [POS]: Read-only aggregation boundary; never aggregate paginated details.
+// [POS]: Build per-session day totals only with child threads. Read-only aggregation boundary; never aggregate paginated details.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     config::Config,
@@ -564,15 +564,20 @@ fn rebuild_daily_rollup(c: &Connection) -> Result<()> {
                GROUP BY date,client,provider,model,source)
          SELECT * FROM totals;
          CREATE INDEX temp.overview_days_date ON overview_days(date);
-         DROP TABLE IF EXISTS temp.overview_codex_days;
-         CREATE TEMP TABLE overview_codex_days AS
+         DROP TABLE IF EXISTS temp.overview_codex_days;"
+    ))?;
+    // codex_subagents::query exits before reading this table without children.
+    if c.query_row("SELECT EXISTS(SELECT 1 FROM codex_activity_threads WHERE depth > 0)", [], |r| r.get::<_, bool>(0))? {
+        c.execute_batch(&format!(
+            "CREATE TEMP TABLE overview_codex_days AS
              SELECT date,provider,model,{SESSION_SQL} AS session,sum(tokens) AS tokens,
                     sum(estimated_cost) AS estimated_cost,
                     sum(CASE WHEN estimated_cost IS NULL THEN tokens ELSE 0 END) AS unpriced
              FROM effective_usage WHERE client='codex' AND source='local' AND {SESSION_SQL} IS NOT NULL
              GROUP BY date,provider,model,session;
          CREATE INDEX temp.overview_codex_date ON overview_codex_days(date);"
-    ))?;
+        ))?;
+    }
     Ok(())
 }
 

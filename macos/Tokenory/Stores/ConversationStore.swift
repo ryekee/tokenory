@@ -1,6 +1,6 @@
 // [INPUT]: Visible dashboard scope, tool and session selection, shared menu and speed HUD demand and worker collection notifications.
 // [OUTPUT]: Cancellable menu and conversation reads, full-day summaries and independent paging by turn slice, records and timing.
-// [POS]: No dashboard polling. Only the inactivity deadline schedules a read without an event.
+// [POS]: Dashboard eviction drops page data. Navigation can move between dashboard processes independently of menu/HUD demand.
 import Foundation
 import Observation
 
@@ -35,6 +35,37 @@ final class ConversationStore {
     var searchText: String { search }
 
     init(load: @escaping Load) { self.load = load }
+
+    struct Navigation: Codable, Equatable {
+        let filter: UsageFilter
+        let search: String
+        let thread: UsageConversation.ID?
+        let turn: ConversationTurn.Selection?
+        let timings: Bool
+        let listOffset: Int
+        let requestOffset: Int
+        let turnOffset: Int
+    }
+
+    var navigation: Navigation {
+        Navigation(filter: filter, search: search, thread: threadID, turn: selectedTurn, timings: showingTimings,
+                   listOffset: listOffset, requestOffset: requestOffset, turnOffset: turnOffset)
+    }
+
+    // Restore before the view activates. showPage will reconcile the current date
+    // and filters and issue a single request for the actual destination.
+    func restoreNavigation(_ saved: Navigation) {
+        guard !pageVisible else { return }
+        filter = saved.filter
+        search = saved.search
+        threadID = saved.thread
+        selectedTurn = saved.turn
+        showingTimings = saved.timings
+        listOffset = saved.listOffset
+        requestOffset = saved.requestOffset
+        turnOffset = saved.turnOffset
+        navigate()
+    }
 
     func prepareMenu() async {
         setMenuVisible(true)
@@ -83,6 +114,12 @@ final class ConversationStore {
         pageVisible = false
         pageTask?.cancel()
         pageExpiry?.cancel()
+    }
+
+    func releasePage() {
+        guard !pageVisible else { return }
+        report = nil
+        error = nil
     }
 
     func ledgerChanged(revision: Int64?) {

@@ -1,10 +1,10 @@
 // [INPUT]: Effective daily ledger aggregates in Beijing reporting dates.
 // [OUTPUT]: Calendar cells, habits and aligned model history with optional costs and a padded stacked peak. Model totals are computed once before ranking.
-// [POS]: Pure presentation data; totals remain raw when averages or order change.
+// [POS]: Pure presentation data. Dashboard navigation remembers the chosen metric without totals.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
 
-enum UsageMetric: String, CaseIterable {
+enum UsageMetric: String, CaseIterable, Codable {
     case tokens, cost
     var title: String { L(self == .tokens ? "usage.tokens" : "history.cost") }
 }

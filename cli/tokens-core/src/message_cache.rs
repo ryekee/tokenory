@@ -2448,17 +2448,15 @@ enum DeletionReason {
 /// It lives behind one mutex because the parse lanes hold the cache by shared
 /// reference from inside `rayon` closures, and both of the memory properties
 /// this type is responsible for need to mutate through that shared reference:
-/// a namespace's shards are read on first use, and an entry's message payload
+/// each shard is read on first use, and an entry's message payload
 /// is handed to its one consumer instead of being cloned out from under a copy
 /// the cache keeps forever. Every critical section is a hash lookup plus a
-/// couple of `mem::take`s, except the once-per-namespace shard read.
+/// couple of `mem::take`s, except the first read of each shard.
 #[derive(Default)]
 struct CacheState {
     entries: HashMap<CacheKey, CachedSourceEntry>,
-    /// Namespaces whose shards were already read (or attempted). Recorded even
-    /// when the read fails so a broken cache directory cannot make every file
-    /// in a lane retry the same I/O.
-    loaded_namespaces: HashSet<&'static str>,
+    /// Includes missing and failed reads. Many parallel sources can share a shard.
+    loaded_shards: HashSet<CacheShardKey>,
     dirty: bool,
     dirty_keys: HashSet<CacheKey>,
     deleted_keys: HashMap<CacheKey, DeletionReason>,
@@ -2477,6 +2475,8 @@ struct CacheState {
 #[derive(Default)]
 pub(crate) struct SourceMessageCache {
     state: Mutex<CacheState>,
+    /// Prepare the cache directory and lock path once, even for a full scan.
+    read_paths: OnceLock<Option<(PathBuf, PathBuf)>>,
     /// `false` for [`SourceCachePolicy::InMemory`] callers, who must never
     /// touch the on-disk shards.
     persistent: bool,
@@ -2485,12 +2485,11 @@ pub(crate) struct SourceMessageCache {
 impl SourceMessageCache {
     /// Opens the persistent cache without reading any shard.
     ///
-    /// Shards are read per namespace on first access, so a scan that only
-    /// looks at one client never deserializes another client's history.
+    /// A targeted append reads only the shard containing that source path.
     pub(crate) fn load() -> Self {
         Self {
-            state: Mutex::new(CacheState::default()),
             persistent: true,
+            ..Self::default()
         }
     }
 
@@ -2500,139 +2499,145 @@ impl SourceMessageCache {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Reads `namespace`'s shards into `state` the first time it is needed.
-    ///
-    /// Missing-source pruning happens here rather than in one pass over the
-    /// whole cache, so it stays scoped to the namespaces this scan touched.
-    fn ensure_namespace_loaded(&self, state: &mut CacheState, namespace: &'static str) {
-        if !self.persistent || !state.loaded_namespaces.insert(namespace) {
-            return;
+    fn state_for_key(&self, key: &CacheKey) -> std::sync::MutexGuard<'_, CacheState> {
+        let mut state = self.state();
+        // Shards normally contain several files. Once the first lookup has
+        // populated the map, sibling lookups can skip hashing the path again.
+        if self.persistent && !state.entries.contains_key(key) {
+            self.ensure_shard_loaded(&mut state, key.shard());
         }
-        let Some(identity) = CacheIdentity::current_for_namespace(namespace) else {
-            return;
-        };
-        let Some(shard_root) = cache_shard_dir() else {
-            return;
-        };
-        let Some(lock_path) = cache_lock_path() else {
-            return;
-        };
+        state
+    }
+
+    fn prepare_read_paths() -> Option<(PathBuf, PathBuf)> {
+        let shard_root = cache_shard_dir()?;
+        let lock_path = cache_lock_path()?;
         if let Err(error) = ensure_cache_dir(&shard_root) {
             warn_cache_failure_once(
                 "source message cache directory is unavailable",
                 &shard_root,
                 &error,
             );
+            return None;
+        }
+        remove_legacy_monolith_cache_once();
+        Some((shard_root, lock_path))
+    }
+
+    /// A scan can touch just one transcript among thousands for the same tool.
+    /// Read, migrate and prune only the requested shard. The write path merges
+    /// the latest bytes under the exclusive lock, including any untouched peers.
+    fn ensure_shard_loaded(&self, state: &mut CacheState, shard_key: CacheShardKey) {
+        if !state.loaded_shards.insert(shard_key.clone()) {
             return;
         }
-        // The shard directory is now known-usable, which is the point at which
-        // the v1 monolith is provably unreachable. Doing it here rather than at
-        // startup keeps it off the path of runs that never touch the cache.
-        remove_legacy_monolith_cache_once();
+        let Some(identity) = CacheIdentity::current_for_namespace(&shard_key.namespace) else {
+            return;
+        };
+        let Some((shard_root, lock_path)) = self.read_paths.get_or_init(Self::prepare_read_paths)
+        else {
+            return;
+        };
         let lock_file = match OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(&lock_path)
+            .open(lock_path)
         {
             Ok(file) => file,
             Err(error) => {
                 warn_cache_failure_once(
                     "source message cache lock is unavailable",
-                    &lock_path,
+                    lock_path,
                     &error,
                 );
                 return;
             }
         };
         if let Err(error) = fs2::FileExt::lock_shared(&lock_file) {
-            warn_cache_failure_once("source message cache lock failed", &lock_path, &error);
+            warn_cache_failure_once("source message cache lock failed", lock_path, &error);
             return;
         }
 
-        let parser_dir = shard_root.join(namespace);
-        let read_dir = match fs::read_dir(&parser_dir) {
-            Ok(read_dir) => read_dir,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-            Err(error) => {
-                warn_cache_failure_once(
-                    "source message cache parser directory is unreadable",
-                    &parser_dir,
-                    &error,
-                );
+        let path = shard_path(shard_root, &shard_key);
+        let (entries, migrated) = match read_shard(&path, identity) {
+            ShardReadStatus::Loaded(entries) => (entries, false),
+            ShardReadStatus::Migrated(entries) => (entries, true),
+            ShardReadStatus::Missing => return,
+            ShardReadStatus::Stale => {
+                state.rewrite_shards.insert(shard_key);
+                state.dirty = true;
+                return;
+            }
+            ShardReadStatus::Invalid(error) => {
+                warn_cache_failure_once("source message cache shard is invalid", &path, &error);
+                state.rewrite_shards.insert(shard_key);
+                state.dirty = true;
                 return;
             }
         };
-
-        for dir_entry in read_dir.filter_map(Result::ok) {
-            let Some(index) = parse_shard_filename(&dir_entry.file_name()) else {
-                continue;
-            };
-            let shard_key = CacheShardKey {
-                namespace: namespace.to_string(),
-                index,
-            };
-            let path = dir_entry.path();
-            let (entries, migrated) = match read_shard(&path, identity) {
-                ShardReadStatus::Loaded(entries) => (entries, false),
-                ShardReadStatus::Migrated(entries) => (entries, true),
-                ShardReadStatus::Missing => continue,
-                ShardReadStatus::Stale => {
-                    state.rewrite_shards.insert(shard_key);
-                    state.dirty = true;
-                    continue;
-                }
-                ShardReadStatus::Invalid(error) => {
-                    warn_cache_failure_once("source message cache shard is invalid", &path, &error);
-                    state.rewrite_shards.insert(shard_key);
-                    state.dirty = true;
-                    continue;
-                }
-            };
-            if migrated {
+        if migrated {
+            state.rewrite_shards.insert(shard_key.clone());
+            state.dirty = true;
+        }
+        for mut entry in entries {
+            let key = CacheKey::from_entry(&entry);
+            if key.shard() != shard_key || !entry.identity_is_current() {
                 state.rewrite_shards.insert(shard_key.clone());
                 state.dirty = true;
+                continue;
             }
-            for mut entry in entries {
-                let key = CacheKey::from_entry(&entry);
-                if key.shard() != shard_key || !entry.identity_is_current() {
-                    state.rewrite_shards.insert(shard_key.clone());
-                    state.dirty = true;
-                    continue;
-                }
-                // A source that no longer exists can never be scanned again,
-                // so its entry is dead weight in memory and on disk.
-                if !key.path.to_path_buf().exists() {
-                    state.deleted_keys.insert(key, DeletionReason::Missing);
-                    state.dirty = true;
-                    continue;
-                }
-                // This scan already produced (or deleted) something for this
-                // source, and that is newer than the bytes on disk.
-                if state.entries.contains_key(&key)
-                    || state.dirty_keys.contains(&key)
-                    || state.deleted_keys.contains_key(&key)
-                {
-                    continue;
-                }
-                if entry.remove_claude_synthetic_placeholders() {
-                    // Do not bump Claude's parser version here: compacted
-                    // transcripts rely on cached assistant history that a
-                    // full invalidation cannot recover. Repair only the bad
-                    // `<synthetic>` rows and persist that narrow migration.
-                    state.dirty_keys.insert(key.clone());
-                    state.dirty = true;
-                }
-                state.entries.insert(key, entry);
+            // A source that no longer exists can never be scanned again,
+            // so its entry is dead weight in memory and on disk.
+            if !key.path.to_path_buf().exists() {
+                state.deleted_keys.insert(key, DeletionReason::Missing);
+                state.dirty = true;
+                continue;
             }
+            // This scan already produced (or deleted) something for this
+            // source, and that is newer than the bytes on disk.
+            if state.entries.contains_key(&key)
+                || state.dirty_keys.contains(&key)
+                || state.deleted_keys.contains_key(&key)
+            {
+                continue;
+            }
+            if entry.remove_claude_synthetic_placeholders() {
+                // Do not bump Claude's parser version here: compacted
+                // transcripts rely on cached assistant history that a
+                // full invalidation cannot recover. Repair only the bad
+                // `<synthetic>` rows and persist that narrow migration.
+                state.dirty_keys.insert(key.clone());
+                state.dirty = true;
+            }
+            state.entries.insert(key, entry);
         }
     }
 
     #[cfg(test)]
     fn load_all_namespaces(&self, state: &mut CacheState) {
+        if !self.persistent {
+            return;
+        }
+        let Some(root) = cache_shard_dir() else {
+            return;
+        };
         for identity in CacheIdentity::all() {
-            self.ensure_namespace_loaded(state, identity.namespace);
+            let Ok(files) = fs::read_dir(root.join(identity.namespace)) else {
+                continue;
+            };
+            for file in files.flatten() {
+                if let Some(index) = parse_shard_filename(&file.file_name()) {
+                    self.ensure_shard_loaded(
+                        state,
+                        CacheShardKey {
+                            namespace: identity.namespace.to_owned(),
+                            index,
+                        },
+                    );
+                }
+            }
         }
     }
 
@@ -2652,9 +2657,7 @@ impl SourceMessageCache {
     #[cfg(test)]
     pub(crate) fn get(&self, identity: CacheIdentity, path: &Path) -> Option<CachedSourceEntry> {
         let key = CacheKey::new(identity, path);
-        let mut state = self.state();
-        self.ensure_namespace_loaded(&mut state, identity.namespace);
-        state
+        self.state_for_key(&key)
             .entries
             .get(&key)
             .filter(|entry| entry.matches_identity(identity))
@@ -2685,8 +2688,7 @@ impl SourceMessageCache {
     ///   `save_if_dirty`, so its payload has to still be there.
     pub(crate) fn take(&self, identity: CacheIdentity, path: &Path) -> Option<CachedSourceEntry> {
         let key = CacheKey::new(identity, path);
-        let mut state = self.state();
-        self.ensure_namespace_loaded(&mut state, identity.namespace);
+        let mut state = self.state_for_key(&key);
         let retains_history = retained_history_key_filter(identity.namespace).is_some();
         let dirty = state.dirty_keys.contains(&key);
         let entry = state.entries.get_mut(&key)?;
@@ -2702,9 +2704,8 @@ impl SourceMessageCache {
     pub(crate) fn remove(&mut self, identity: CacheIdentity, path: &Path) {
         let key = CacheKey::new(identity, path);
         // Load first: an invalidation has to record the fingerprint it is
-        // replacing, and an unread namespace holds no entry to record.
-        let mut state = self.state();
-        self.ensure_namespace_loaded(&mut state, identity.namespace);
+        // replacing, and an unread shard holds no entry to record.
+        let mut state = self.state_for_key(&key);
         if let Some(entry) = state.entries.remove(&key) {
             state.dirty_keys.remove(&key);
             state
@@ -2712,16 +2713,6 @@ impl SourceMessageCache {
                 .insert(key, DeletionReason::Invalidated(entry.fingerprint));
             state.dirty = true;
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn loaded_namespace_count(&self) -> usize {
-        self.state().loaded_namespaces.len()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn namespace_is_loaded(&self, namespace: &str) -> bool {
-        self.state().loaded_namespaces.contains(namespace)
     }
 
     /// Whether the cache is holding a husk: an entry it still knows about
@@ -2966,6 +2957,7 @@ fn shard_filename(index: usize) -> String {
     format!("shard-{index:02x}.bin")
 }
 
+#[cfg(test)]
 fn parse_shard_filename(filename: &std::ffi::OsStr) -> Option<usize> {
     let filename = filename.to_str()?;
     let encoded = filename.strip_prefix("shard-")?.strip_suffix(".bin")?;
@@ -7124,20 +7116,90 @@ mod tests {
 
         let cache = SourceMessageCache::load();
         assert_eq!(
-            cache.loaded_namespace_count(),
+            cache.state().loaded_shards.len(),
             0,
             "opening the cache must not read a single shard"
         );
 
         assert!(cache.take(codex, codex_source.path()).is_some());
         assert_eq!(
-            cache.loaded_namespace_count(),
+            cache.state().loaded_shards.len(),
             1,
             "only the namespace that was asked for may be deserialized"
         );
         assert!(
-            !cache.namespace_is_loaded(claude.namespace),
+            !cache
+                .state()
+                .loaded_shards
+                .contains(&CacheKey::new(claude, claude_source.path()).shard()),
             "an untouched client's history must stay on disk"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn single_source_scan_loads_only_its_shard_and_leaves_other_shards_untouched() {
+        let temp_home = TempDir::new().unwrap();
+        let _cache_env = sandbox_cache_env(temp_home.path());
+        let sources = TempDir::new().unwrap();
+        let identity = CacheIdentity::for_client(ClientId::Codex);
+        let (active, cold) = write_sources_in_distinct_shards(&sources, identity);
+        let cold_shard = cache_shard_path(identity, &cold);
+        let mut seed = SourceMessageCache::default();
+        seed.insert(test_entry(identity, &active, "active"));
+        seed.insert(test_entry(identity, &cold, "cold"));
+        seed.save_if_dirty();
+        let cold_bytes = fs::read(&cold_shard).unwrap();
+
+        let mut cache = SourceMessageCache::load();
+        assert_eq!(
+            cache.take(identity, &active).unwrap().messages[0].session_id,
+            "active"
+        );
+        assert_eq!(cache.state().entries.len(), 1);
+        assert!(cache.entry_fingerprint(identity, &cold).is_none());
+        cache.insert(test_entry(identity, &active, "updated"));
+        cache.save_if_dirty();
+        assert_eq!(fs::read(&cold_shard).unwrap(), cold_bytes);
+        assert_eq!(
+            cache.take(identity, &cold).unwrap().messages[0].session_id,
+            "cold"
+        );
+        assert_eq!(
+            SourceMessageCache::load()
+                .get(identity, &active)
+                .unwrap()
+                .messages[0]
+                .session_id,
+            "updated"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn invalidation_only_repairs_corrupt_shards_when_they_are_requested() {
+        let temp_home = TempDir::new().unwrap();
+        let _cache_env = sandbox_cache_env(temp_home.path());
+        let sources = TempDir::new().unwrap();
+        let identity = CacheIdentity::for_client(ClientId::Claude);
+        let (removed, cold) = write_sources_in_distinct_shards(&sources, identity);
+        let mut seed = SourceMessageCache::default();
+        seed.insert(test_entry(identity, &removed, "removed"));
+        seed.insert(test_entry(identity, &cold, "cold"));
+        seed.save_if_dirty();
+        let cold_shard = cache_shard_path(identity, &cold);
+        fs::write(&cold_shard, b"corrupt").unwrap();
+
+        let mut cache = SourceMessageCache::load();
+        cache.remove(identity, &removed);
+        cache.save_if_dirty();
+        assert_eq!(fs::read(&cold_shard).unwrap(), b"corrupt");
+        assert!(SourceMessageCache::load().get(identity, &removed).is_none());
+        assert!(cache.take(identity, &cold).is_none());
+        assert!(cache.is_dirty());
+        cache.save_if_dirty();
+        assert!(
+            matches!(read_shard(&cold_shard, identity), ShardReadStatus::Loaded(entries) if entries.is_empty())
         );
     }
 
@@ -7181,22 +7243,22 @@ mod tests {
         let temp_home = TempDir::new().unwrap();
         let _cache_env = sandbox_cache_env(temp_home.path());
         let identity = CacheIdentity::for_client(ClientId::Codex);
-        let untouched = write_temp_file(b"untouched\n");
-        let rewritten = write_temp_file(b"rewritten\n");
+        let sources = TempDir::new().unwrap();
+        let (untouched, rewritten) = write_sources_in_same_shard(&sources, identity);
 
         let mut seed = SourceMessageCache::default();
-        seed.insert(test_entry(identity, untouched.path(), "kept-session"));
+        seed.insert(test_entry(identity, &untouched, "kept-session"));
         seed.save_if_dirty();
 
         let mut cache = SourceMessageCache::load();
-        assert!(cache.take(identity, untouched.path()).is_some());
-        cache.insert(test_entry(identity, rewritten.path(), "new-session"));
+        assert!(cache.take(identity, &untouched).is_some());
+        cache.insert(test_entry(identity, &rewritten, "new-session"));
         cache.save_if_dirty();
 
         let reloaded = SourceMessageCache::load();
         assert_eq!(
             reloaded
-                .get(identity, untouched.path())
+                .get(identity, &untouched)
                 .expect("the drained entry must survive the save")
                 .messages[0]
                 .session_id,
@@ -7204,7 +7266,7 @@ mod tests {
         );
         assert_eq!(
             reloaded
-                .get(identity, rewritten.path())
+                .get(identity, &rewritten)
                 .expect("the newly cached entry must be saved")
                 .messages[0]
                 .session_id,
@@ -7318,7 +7380,7 @@ mod tests {
     /// record the fingerprint it replaces, so the stale shard row is dropped.
     #[test]
     #[serial_test::serial]
-    fn remove_loads_the_namespace_it_invalidates() {
+    fn remove_loads_the_shard_it_invalidates() {
         let temp_home = TempDir::new().unwrap();
         let _cache_env = sandbox_cache_env(temp_home.path());
         let identity = CacheIdentity::for_client(ClientId::Codex);
@@ -7337,11 +7399,11 @@ mod tests {
             .is_none());
     }
 
-    /// A source that vanished is dropped as its namespace loads, which is the
+    /// A source that vanished is dropped as its shard loads, which is the
     /// only pruning pass left now that nothing reads the whole cache.
     #[test]
     #[serial_test::serial]
-    fn loading_a_namespace_prunes_entries_whose_source_is_gone() {
+    fn loading_a_shard_prunes_entries_whose_source_is_gone() {
         let temp_home = TempDir::new().unwrap();
         let _cache_env = sandbox_cache_env(temp_home.path());
         let identity = CacheIdentity::for_client(ClientId::Codex);
@@ -7362,24 +7424,27 @@ mod tests {
     }
 
     /// The shard on disk is older than what this scan produced, so loading the
-    /// namespace afterwards must not resurrect the stale row.
+    /// shard afterwards must not resurrect the stale row.
     #[test]
     #[serial_test::serial]
-    fn a_lazy_namespace_load_does_not_overwrite_this_scan_s_entries() {
+    fn a_lazy_shard_load_does_not_overwrite_this_scan_s_entries() {
         let temp_home = TempDir::new().unwrap();
         let _cache_env = sandbox_cache_env(temp_home.path());
         let identity = CacheIdentity::for_client(ClientId::Codex);
-        let source = write_temp_file(b"codex\n");
+        let sources = TempDir::new().unwrap();
+        let (source, sibling) = write_sources_in_same_shard(&sources, identity);
 
         let mut seed = SourceMessageCache::default();
-        seed.insert(test_entry(identity, source.path(), "stale-session"));
+        seed.insert(test_entry(identity, &source, "stale-session"));
+        seed.insert(test_entry(identity, &sibling, "sibling"));
         seed.save_if_dirty();
 
         let mut cache = SourceMessageCache::load();
-        cache.insert(test_entry(identity, source.path(), "fresh-session"));
+        cache.insert(test_entry(identity, &source, "fresh-session"));
+        assert!(cache.take(identity, &sibling).is_some());
         assert_eq!(
             cache
-                .get(identity, source.path())
+                .get(identity, &source)
                 .expect("the freshly inserted entry")
                 .messages[0]
                 .session_id,

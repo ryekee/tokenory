@@ -1,6 +1,6 @@
 // [INPUT]: 接收原生应用的 JSON 请求，读取采集数据，独立刷新价格和工具别名。
-// [OUTPUT]: 输出协议响应、HUD 与菜单栏使用的实时合计及工具分组、设置费率目录及准确切档边界、明细有效单价、分页记录、系统时区设置、分块设备快照、年度回顾、有效来源、多工具对话详情与活动变化、回合及 Agent 工时查询、扫描状态和账本更新事件。
-// [POS]: 单写者 worker 协调采集、查询与计价。年度查询在独立只读连接串行执行，按请求 ID 异步回复。更新设置时保留仍在采集范围内的文件跟踪。启动时先合并官方费率和上游目录，再为新模型补价。
+// [OUTPUT]: 输出协议响应、HUD 与菜单栏使用的实时合计、工具分组和当日平均速度、设置费率目录及准确切档边界、明细有效单价、分页记录、系统时区设置、分块设备快照、年度回顾、有效来源、多工具对话详情与活动变化、回合及 Agent 工时查询、扫描状态和账本更新事件。
+// [POS]: 直接转移统计结果到响应，批量采集与查询后回收系统堆空闲页。单写者 worker 协调采集、查询与计价。年度查询在独立只读连接串行执行，按请求 ID 异步回复。更新设置时保留仍在采集范围内的文件跟踪。启动时先合并官方费率和上游目录，再为新模型补价。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     collector::{self, DiagnosticCache, ScanBatch},
@@ -43,7 +43,13 @@ fn send(v: Value) -> Result<()> {
 }
 fn reply(id: &str, r: Result<Value>) -> Result<()> {
     send(match r {
-        Ok(v) => json!({"version":1,"id":id,"result":v}),
+        Ok(v) => {
+            // json! serializes nested expressions again. Transfer the complete
+            // result instead of allocating a second tree for each report.
+            let mut envelope = json!({"version":1,"id":id});
+            envelope["result"] = v;
+            envelope
+        },
         Err(e) => {
             json!({"version":1,"id":id,"error":{"code":"invalidRequest","message":format!("{e:#}")}})
         }
@@ -150,6 +156,12 @@ struct Breakdown {
     group_by: String,
     #[serde(flatten)]
     filter: Filter,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SpeedWindow {
+    timestamp_from_ms: i64,
+    timestamp_to_ms: i64,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -323,6 +335,13 @@ fn execute(db: &mut Database, config: &mut Config, claude_titles: &mut crate::cl
         "agentWorkTime" => Ok(serde_json::to_value(crate::agent_work_time::query(
             db, &config.home_dir, payload(v)?,
         )?)?),
+        "turnSpeed" => {
+            let window: SpeedWindow = payload(v)?;
+            let speed = crate::turn_analytics::average_speed(
+                &db.connection, window.timestamp_from_ms, window.timestamp_to_ms,
+            )?;
+            Ok(json!({"averageSpeed": speed}))
+        }
         "turnAnalytics" => {
             let filter: Filter = payload(v)?;
             let mut report = crate::turn_analytics::query(db, &filter)?;
@@ -421,22 +440,40 @@ fn execute(db: &mut Database, config: &mut Config, claude_titles: &mut crate::cl
         _ => bail!("unknown operation: {op}"),
     }
 }
+// Bulk parsing stays off the IPC runtime. Cancel network futures before Tokio shuts down.
+fn parser_task<T: Send + 'static>(
+    work: impl std::future::Future<Output = T> + Send + 'static,
+) -> JoinHandle<T> {
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        return rayon::scope(|_| handle.block_on(work));
+        #[cfg(not(target_os = "macos"))]
+        handle.block_on(work)
+    })
+}
+
 fn start_scan(
     mut config: Config,
     mut cache: DiagnosticCache,
     live_paths: Option<Option<Vec<PathBuf>>>,
 ) -> JoinHandle<(DiagnosticCache, Result<ScanBatch>)> {
-    tokio::task::spawn_blocking(move || {
+    parser_task(async move {
         config.follow_system_timezone();
-        let r = tokio::runtime::Handle::current().block_on(async {
-            match live_paths {
-                Some(paths) => collector::collect_live_changes(&config, &mut cache, paths).await,
-                None => collector::collect_once(&config, &mut cache).await,
-            }
-        });
-        (cache, r)
+        let result = match live_paths {
+            Some(paths) => collector::collect_live_changes(&config, &mut cache, paths).await,
+            None => collector::collect_once(&config, &mut cache).await,
+        };
+        (cache, result)
     })
 }
+
+fn reclaim_after_batch(db: &Database) {
+    let _ = db.connection.execute_batch("PRAGMA shrink_memory");
+    #[cfg(target_os = "macos")]
+    crate::worker_memory::release_free_pages();
+}
+
 pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut recap_job = None;
@@ -464,6 +501,7 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
     let mut live_due: Option<Instant> = None;
     let mut last_live_scan: Option<Instant> = None;
     let mut scan_is_live = false;
+    let mut reclaim_due = None;
     let mut manual_scan_pending = false;
     let mut overview_refresh_pending = false;
     let mut cache = None;
@@ -474,11 +512,8 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
     ));
     let mut next_scan = Instant::now() + Duration::from_secs(config.interval_seconds);
     let mut price_task = None;
+    let (stop_prices, _) = tokio::sync::watch::channel(());
     let mut next_price_refresh = Instant::now();
-    let mut cached_prices = tokens_core::pricing::PricingService::load_cached_any_age()
-        .unwrap_or_else(|| {
-            tokens_core::pricing::PricingService::new(Default::default(), Default::default())
-        });
     let mut last_scan: Option<Value> = {
         use rusqlite::OptionalExtension;
         db.connection
@@ -529,6 +564,12 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
           let parsed=(||->Result<Request>{ensure!(line.len()<=1_048_576,"request exceeds 1 MiB");let r:Request=serde_json::from_str(&line)?;ensure!(r.version==1,"unsupported protocol version");ensure!(!r.id.is_empty(),"request id is required");Ok(r)})();
           let r=match parsed {Ok(r)=>r,Err(e)=>{let id=serde_json::from_str::<Value>(&line).ok().and_then(|v|v["id"].as_str().map(str::to_owned)).unwrap_or_default();reply(&id,Err(e))?;continue;}};
           let before=revision(&db.connection)?;
+          // Trim after a burst of dashboard reads, never on each HUD tick.
+          if matches!(r.operation.as_str(), "overview" | "insightContext" | "activity"
+              | "turnAnalytics" | "agentWorkHistory" | "detailPage" | "conversationReport"
+              | "prices" | "deviceUsageSnapshot") {
+              reclaim_due = Some(Instant::now() + LIVE_MIN_GAP);
+          }
           match r.operation.as_str() {
            "shutdown"=>{reply(&r.id,Ok(json!({"stopped":true})))?;break;},
            "scan"=>{
@@ -557,7 +598,7 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
            "deviceUsageSnapshot"=>reply_snapshot(db,&r.id,r.payload["stream"].as_bool() == Some(true))?,
            "recordPricing"=>reply(&r.id,record_pricing(db,&mut inspected_snapshot,r.payload))?,
            "refreshPrices"=>{
-            if price_task.is_some(){reply(&r.id,Err(anyhow!("price refresh already running")))?;}else{price_task=Some(tokio::spawn(fetch_prices(r.id)));}
+            if price_task.is_some(){reply(&r.id,Err(anyhow!("price refresh already running")))?;}else{price_task=Some(parser_task(fetch_prices(r.id, stop_prices.subscribe())));}
            },
            _=>{let result=execute(db,&mut config,&mut claude_titles,&r.operation,r.payload);
                if r.operation == "updateSettings" && result.is_ok() {
@@ -604,6 +645,7 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
           if was_live {
               let completed_at = Instant::now();
               last_live_scan = Some(completed_at);
+              reclaim_due = Some(completed_at + LIVE_MIN_GAP);
               if let Some(due) = live_due {
                   live_due = Some(due.max(completed_at + LIVE_MIN_GAP));
               }
@@ -628,7 +670,7 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
             // A due or in-flight refresh already expands the catalog. Booking a flat
             // cache price first would permanently preempt an official context tier.
             if price_task.is_none() && Instant::now() < next_price_refresh {
-                match crate::price_coverage::extend_from_service(db, &cached_prices) {
+                match crate::price_coverage::extend_from_cache(db) {
                     Ok(true) => send(json!({"version":1,"event":"pricesUpdated"}))?,
                     Ok(false) => {},
                     Err(error) => send(json!({"version":1,"event":"priceRefreshFailed","message":format!("{error:#}")}))?,
@@ -642,9 +684,16 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
                 overview_refresh_pending = false;
             }
           },Err(e)=>send(json!({"version":1,"event":"scanFailed","message":format!("{e:#}")}))?}
+          reclaim_after_batch(db);
+          reclaim_due = None;
          },
          _=active_poll.tick()=>{
              let changed = active_files.changed();
+             if reclaim_due.is_some_and(|due| Instant::now() >= due)
+                 && changed.is_empty() && scan.is_none() && live_due.is_none() {
+                 reclaim_after_batch(db);
+                 reclaim_due = None;
+             }
              if !changed.is_empty() {
                  live_paths.extend(changed);
                  if live_due.is_none() {
@@ -679,11 +728,11 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
          _=tokio::time::sleep_until(next_scan),if scan.is_none()=>{scan=Some(start_scan(config.clone(),cache.take().unwrap_or_else(DiagnosticCache::persistent), None));send(json!({"version":1,"event":"scanStarted"}))?;},
          _=tokio::time::sleep_until(next_price_refresh),if scan.is_none() && price_task.is_none()=>{
           next_price_refresh=Instant::now()+Duration::from_secs(86400);
-          price_task=Some(tokio::spawn(fetch_prices(String::new())));
+          price_task=Some(parser_task(fetch_prices(String::new(), stop_prices.subscribe())));
          },
          result=async {match &mut price_task {Some(task)=>task.await,None=>std::future::pending().await}},if price_task.is_some()=>{
           price_task = None;
-          let (id, remote, tiers, aliases, upstream) = result?;
+          let Some((id, remote, tiers, aliases, upstream)) = result? else { break };
           let result = (|| -> Result<Value> {
               let before = revision(&db.connection)?;
               let service = upstream.ok().filter(|s| s.has_pricing_data());
@@ -698,7 +747,7 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
               let aliases = aliases.map_err(|error| tracing::warn!(%error, "Price alias feed unavailable")).ok();
               if feed.is_none() && tiers.is_none() && aliases.is_none() && service.is_none() {
                   // Keep the last accepted snapshot and allow offline alias resolution.
-                  if crate::price_coverage::extend_from_service(db, &cached_prices)? {
+                  if crate::price_coverage::extend_from_cache(db)? {
                       let after = revision(&db.connection)?;
                       if before != after {
                           send(json!({"version":1,"event":"usageChanged","revision":after}))?;
@@ -709,11 +758,8 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
               let snapshot_id = match aliases {
                   Some(only) if feed.is_none() && tiers.is_none() && service.is_none() =>
                       remote_pricing::apply_aliases_only(db, only)?,
-                  other => remote_pricing::apply_with_aliases(db, service.as_ref().unwrap_or(&cached_prices), feed, tiers, other)?,
+                  other => remote_pricing::apply_with_aliases(db, &service.unwrap_or_else(pricing::cached_service), feed, tiers, other)?,
               };
-              if let Some(service) = service {
-                  cached_prices = service;
-              }
               let after = revision(&db.connection)?;
               if before != after {
                   send(json!({"version":1,"event":"usageChanged","revision":after}))?;
@@ -721,25 +767,36 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
               Ok(json!({"id":snapshot_id}))
           })();
           if id.is_empty() { match result { Ok(value)=>send(json!({"version":1,"event":"pricesUpdated","payload":value}))?, Err(error)=>send(json!({"version":1,"event":"priceRefreshFailed","message":format!("{error:#}")}))? } } else { reply(&id,result)?; }
-
+          reclaim_after_batch(db);
+          reclaim_due = None;
          }
         }
+    }
+    // Unlike a Tokio task, a running blocking job cannot be aborted by
+    // dropping its handle. Drop HTTP timers while the runtime still exists.
+    drop(stop_prices);
+    if let Some(task) = price_task {
+        task.await?;
     }
     Ok(())
 }
 
-async fn fetch_prices(id: String) -> (
+async fn fetch_prices(id: String, mut stop: tokio::sync::watch::Receiver<()>) -> Option<(
     String,
     Result<remote_pricing::Feed>,
     Result<remote_pricing::Feed>,
     Result<crate::pricing_aliases::AliasFeed>,
     Result<tokens_core::pricing::PricingService, String>,
-) {
-    let (official, tiers, aliases, upstream) = tokio::join!(
+)> {
+    let (official, tiers, aliases, upstream) = tokio::select! {
+        biased;
+        _ = stop.changed() => return None,
+        prices = async { tokio::join!(
         remote_pricing::fetch(remote_pricing::Channel::Standard),
         remote_pricing::fetch(remote_pricing::Channel::Tiers),
         remote_pricing::fetch_aliases(),
         tokens_core::pricing::PricingService::fetch_snapshot(),
-    );
-    (id, official, tiers, aliases, upstream)
+        ) } => prices,
+    };
+    Some((id, official, tiers, aliases, upstream))
 }

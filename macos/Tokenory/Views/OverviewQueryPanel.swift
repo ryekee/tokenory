@@ -1,5 +1,5 @@
 // [INPUT]: Selected dimensions, ledger version and visible overview demand.
-// [OUTPUT]: Localized recovery guidance. Cancellation-safe, revision-aware cached results with explicit retry.
+// [OUTPUT]: Localized recovery guidance. Cancellation-safe, revision-aware cached results with explicit retry and idle eviction.
 // [POS]: One owner per query on the overview page, independent of tile reuse.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -36,6 +36,11 @@ final class OverviewQueryPanel<Key: Hashable, Version: Hashable, Value> {
         current = nil
         loader = nil
         stateChanged = nil
+    }
+
+    func releaseResults() {
+        pause()
+        results.removeAll()
     }
 
     private func start(_ next: Request) {

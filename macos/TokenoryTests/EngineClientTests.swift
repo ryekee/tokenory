@@ -1,11 +1,34 @@
 // [INPUT]: 使用 IPC 消息、报告、分行器和 worker 管道。
-// [OUTPUT]: 验证碎片消息、完整大目录、分块快照和协议错误。
-// [POS]: 原生解析边界的行为测试。
+// [OUTPUT]: 核对整数和可空费用。验证统计进程共用 worker、私有套接字转发与异常断开。验证碎片消息、完整大目录、分块快照和协议错误。
+// [POS]: 原生解析边界、常驻 worker 的启动环境与统计进程启动期间的命令顺序。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import XCTest
 @testable import Tokenory
 
 final class EngineClientTests: XCTestCase {
+    func testDashboardLaunchKeepsPressOpenAndLinkInOrder() throws {
+        let inbox = DashboardInbox()
+        let request = UUID()
+        let state = Data("selection".utf8)
+        XCTAssertTrue(inbox.append(.prepare(navigation: state, page: nil)))
+        XCTAssertFalse(inbox.hasPresentation)
+        XCTAssertFalse(inbox.append(.show))
+        XCTAssertTrue(inbox.hasPresentation)
+        guard case .prepare(let saved, nil) = inbox.next() else { return XCTFail("Missing setup") }
+        XCTAssertEqual(saved, state)
+        // A URL can arrive while the window for the original double-click is being built.
+        XCTAssertFalse(inbox.append(.navigate(request, overview: true)))
+        guard case .show = inbox.next(), case .navigate(let id, true) = inbox.next() else {
+            return XCTFail("Dropped or reordered a presentation")
+        }
+        XCTAssertEqual(id, request)
+        XCTAssertNil(inbox.next())
+        XCTAssertFalse(inbox.hasPresentation)
+        XCTAssertTrue(inbox.append(.languageChanged))
+        guard case .languageChanged = inbox.next() else { return XCTFail("Reader must wake again") }
+        XCTAssertNil(inbox.next())
+    }
+
     func testFramingHandlesSplitUTF8AndSeveralMessages() throws {
         var framer = JSONLineFramer()
         let bytes = Data("{\"label\":\"今日\"}\n{\"value\":12}\n".utf8)
@@ -39,6 +62,9 @@ final class EngineClientTests: XCTestCase {
             id=${line#*'"id":"'}
             id=${id%%'"'*}
             case "$line" in
+                *'"operation":"counter"'*)
+                    printf '{"version":1,"id":"%s","result":{"tokens":9007199254740993,"cost":null}}\n' "$id"
+                    ;;
                 *'"stream":true'*)
                     printf '{"version":1,"id":"%s","snapshotChunk":{"index":0,"json":%s}}\n' "$id" '"{\"schemaVersion\":1,\"revision\":7,"'
                     if [ "$sent_error" = false ]; then
@@ -68,6 +94,13 @@ final class EngineClientTests: XCTestCase {
         }
         let status = try await engine.request("status")
         XCTAssertEqual(status["revision"].int, 7)
+        struct Counter: Decodable, Sendable {
+            let tokens: Int64
+            let cost: Double?
+        }
+        let counter = try await engine.request("counter", as: Counter.self)
+        XCTAssertEqual(counter.tokens, 9_007_199_254_740_993)
+        XCTAssertNil(counter.cost)
         let snapshot = try await engine.deviceUsageSnapshot()
         XCTAssertEqual(snapshot.schemaVersion, 1)
         XCTAssertEqual(snapshot.revision, 7)
@@ -123,5 +156,57 @@ final class EngineClientTests: XCTestCase {
         let report = try JSONDecoder().decode(UsageReport.self, from: data)
         XCTAssertEqual(report.summary.tokens, 8_694_071_481)
         XCTAssertNil(report.summary.knownEstimatedCostUsd)
+    }
+}
+
+extension EngineClientTests {
+    func testDashboardRelayUsesExistingWriterAndPreservesLargeReplies() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let helper = directory.appendingPathComponent("worker")
+        try #"""
+        #!/bin/sh
+        while IFS= read -r line; do
+            id=${line#*'"id":"'}
+            id=${id%%'"'*}
+            printf '{"version":1,"id":"%s","result":{"pid":%s,"allocation":"%s","tokens":9007199254740993,"text":"' "$id" "$$" "$MallocSpaceEfficient"
+            head -c 262144 /dev/zero | tr '\0' a
+            printf '"}}\n'
+        done
+        """#.write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+        let resident = EngineClient(helper: helper, directory: directory, requestTimeout: .seconds(5))
+        let client = EngineClient(helper: helper, directory: directory, requestTimeout: .seconds(5))
+        let (host, file) = try DashboardConnection.pair()
+        let child = DashboardConnection(socket: file)
+        addTeardownBlock {
+            host.disconnect()
+            await resident.stop()
+            try FileManager.default.removeItem(at: directory)
+        }
+        try await resident.start()
+        await resident.attachDashboard(host)
+        await client.useHost(child)
+        host.read({ await resident.forwardDashboardRequest($0, from: host) },
+                  ended: { await resident.detachDashboard(host) })
+        let closed = expectation(description: "only the unauthorized client disconnects")
+        child.read({ await client.receiveFromHost($0) }, ended: { closed.fulfill() })
+        struct Reply: Decodable, Sendable {
+            let pid: Int
+            let allocation: String
+            let tokens: Int64
+            let text: String
+        }
+        async let direct = resident.request("status", as: Reply.self)
+        async let relayed = client.request("overview", as: Reply.self)
+        let (first, second) = try await (direct, relayed)
+        XCTAssertEqual(first.pid, second.pid)
+        XCTAssertEqual(first.allocation, ProcessInfo.processInfo.environment["MallocSpaceEfficient"] ?? "1")
+        XCTAssertEqual(second.tokens, 9_007_199_254_740_993)
+        XCTAssertEqual(second.text.count, 262_144)
+        child.forward(try JSONEncoder().encode(EngineRequest(id: UUID().uuidString, operation: "shutdown", payload: .object([:]))))
+        await fulfillment(of: [closed], timeout: 3)
+        let final = try await resident.request("status", as: Reply.self)
+        XCTAssertEqual(first.pid, final.pid)
     }
 }

@@ -1,6 +1,6 @@
 // [INPUT]: 接收 worker 的 JSON 数据流和协议字段，按选中记录请求归档有效费率。
 // [OUTPUT]: 用户提示与原始错误分离。实时用量、类型化报告与可比较的分页记录、设备快照分块、年度回顾年份与设备载荷请求、Antigravity 本机和多设备日期口径的子代理明细、模型、用量汇总和可核实的请求样本、对话身份与标题。
-// [POS]: 原生 IPC 的解析边界；已扫描的数据不重复遍历。
+// [POS]: 原生 IPC 的解析边界。独立窗口可接收经核对的有限首屏，导航快照只携带筛选与位置。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
 
@@ -82,7 +82,7 @@ struct UsageFilter: Codable, Sendable, Hashable {
         return first == second
     }
 }
-struct UsageConversation: Decodable, Sendable, Identifiable {
+struct UsageConversation: Codable, Sendable, Identifiable {
     struct ID: Codable, Sendable, Hashable {
         let client: String
         let sessionId: String
@@ -145,7 +145,7 @@ struct UsageSummary: Codable, Sendable {
                                   estimatedCostUsd: completePrice ? knownEstimatedCostUsd : nil)
     }
 }
-struct UsageGroup: Decodable, Identifiable, Sendable { let key: String; let summary: UsageSummary; var id: String { key } }
+struct UsageGroup: Codable, Identifiable, Sendable { let key: String; let summary: UsageSummary; var id: String { key } }
 struct UsageDetail: Codable, Equatable, Identifiable, Sendable {
     let source: String; let batchId: String; let key: String; let client: String; let provider: String; let model: String; let date: String
     let timezone: String?; let sessionId: String?; let timestampMs: Int64?; let tokens: TokenBreakdown; let requests: Int64?
@@ -177,7 +177,7 @@ struct LiveUsage: Decodable, Sendable {
     let summary: UsageSummary
     let clients: [UsageGroup]
 }
-struct UsageReport: Decodable, Sendable {
+struct UsageReport: Codable, Sendable {
     let revision: Int64; let summary: UsageSummary; let daily: [UsageGroup]; let clients: [UsageGroup]; let providers: [UsageGroup]; let models: [UsageGroup]; var details: [UsageDetail]
     let hourly: HourlyUsage?
     var clientModels: [String: [UsageGroup]]? = nil
@@ -201,7 +201,7 @@ struct UsageDetailPage: Decodable, Sendable {
     let revision: Int64
     let details: [UsageDetail]
 }
-struct CodexSubagentReport: Decodable, Sendable {
+struct CodexSubagentReport: Codable, Sendable {
     let starts: Int64
     let tokens: Int64
     let conversations: [CodexSubagentConversation]
@@ -211,11 +211,11 @@ struct CodexSubagentReport: Decodable, Sendable {
         starts > 0 || tokens > 0 || (cost?.knownEstimatedCostUsd ?? 0) > 0
     }
 }
-struct CodexSubagentCost: Decodable, Sendable {
+struct CodexSubagentCost: Codable, Sendable {
     let knownEstimatedCostUsd: Double?
     let unpricedTokens: Int64
 }
-struct CodexSubagentConversation: Decodable, Sendable, Identifiable {
+struct CodexSubagentConversation: Codable, Sendable, Identifiable {
     let id: String
     let title: String?
     let starts: Int64
@@ -225,19 +225,19 @@ struct CodexSubagentConversation: Decodable, Sendable, Identifiable {
     let agents: [CodexSubagent]
     var cost: CodexSubagentCost? = nil
 }
-struct CodexSubagent: Decodable, Sendable, Identifiable {
+struct CodexSubagent: Codable, Sendable, Identifiable {
     let id: String
     let name: String?
     let starts: Int64
     let models: [CodexSubagentModel]
 }
-struct CodexSubagentModel: Decodable, Sendable, Identifiable {
+struct CodexSubagentModel: Codable, Sendable, Identifiable {
     let model: String
     let tokens: Int64
     var cost: CodexSubagentCost? = nil
     var id: String { model }
 }
-struct HourlyUsage: Decodable, Sendable { let buckets: [UsageGroup]; let unallocated: UsageSummary }
+struct HourlyUsage: Codable, Sendable { let buckets: [UsageGroup]; let unallocated: UsageSummary }
 struct ActivityReport: Decodable, Sendable {
     let revision: Int64
     let from: String

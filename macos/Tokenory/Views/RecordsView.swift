@@ -1,6 +1,6 @@
 // [INPUT]: Paged records, filter identity, selected record and archived time zone.
 // [OUTPUT]: Price recovery with a trailing retry action, rounded, clipped table and footer inside a shadowed card, with exact totals and a revision-aware inspector shared with conversation requests.
-// [POS]: Display effective rates for the selected row. Fetch the full archived catalog only for Copy JSON.
+// [POS]: Restore the selected row by ID after eviction or relaunch. Fetch the full archived catalog only for Copy JSON.
 import AppKit
 import Observation
 
@@ -401,7 +401,7 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
     private var empty: NSView?
     private var currentZone: TimeZone
     private var wasLoading = false
-    private var displayedFilter: UsageFilter { filter }
+    fileprivate var displayedFilter: UsageFilter { filter }
     private var hasDimensions: Bool {
         displayedFilter.client != nil || displayedFilter.provider != nil || displayedFilter.model != nil
             || displayedFilter.source != nil || displayedFilter.conversation != nil
@@ -491,6 +491,15 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
         NotificationCenter.default.addObserver(table, selector: #selector(RecordTable.resetModelHover),
                                                name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         updateRows(reset: true, animate: false)
+    }
+    fileprivate var position: NSPoint {
+        get { NSPoint(x: horizontal.contentView.bounds.minX, y: scroll.contentView.bounds.minY) }
+        set {
+            horizontal.contentView.scroll(to: .init(x: newValue.x, y: 0))
+            scroll.contentView.scroll(to: .init(x: 0, y: newValue.y))
+            horizontal.reflectScrolledClipView(horizontal.contentView)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
     }
     func update(_ next: UsageReport, active: Bool, selected: UsageDetail.ID?, inspector: Bool) {
         let selectedFilter = store.reportFilter ?? store.reportSelection
@@ -747,6 +756,24 @@ private struct RecordLabels: Sendable {
 }
 
 final class RecordWorkspace: TopView {
+    struct Restoration: Codable {
+        let filter: UsageFilter
+        let position: NSPoint
+        let selectedID: UsageDetail.ID?
+    }
+
+    func restoration(cancelRequests: Bool = true) -> Restoration {
+        if cancelRequests { inspector?.cancelRequests() }
+        return Restoration(filter: list.displayedFilter, position: list.position, selectedID: selected?.id)
+    }
+
+    func restore(_ saved: Restoration) {
+        guard saved.filter == list.displayedFilter else { return }
+        if let id = saved.selectedID, let item = report.details.first(where: { $0.id == id }) { select(item) }
+        layoutSubtreeIfNeeded()
+        list.position = saved.position
+    }
+
     private let store: UsageStore
     private var list: RecordsView!
     private var report: UsageReport

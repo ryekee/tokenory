@@ -2028,10 +2028,9 @@ fn parse_all_messages_streaming<S: MessageSink>(
         scanner::scan_all_clients_with_scanner_settings(home_dir, clients, use_env_roots, scanner_settings)
     });
     let headless_roots = scanner::headless_roots_with_env_strategy(home_dir, use_env_roots);
-    // `load` reads no shard: each namespace is deserialized the first time a
-    // lane asks for one of its sources, and entries whose file is gone are
-    // pruned as that namespace loads. A scan therefore pays for the clients it
-    // actually reads instead of for every client the machine has ever cached.
+    // Open each shard on the first lookup of a source it contains. A targeted
+    // scan can read one updated rollout without decoding every cached session
+    // for that client. Missing files are pruned as their shard is read.
     let mut source_cache = match cache_policy {
         SourceCachePolicy::Persistent => message_cache::SourceMessageCache::load(),
         SourceCachePolicy::InMemory => message_cache::SourceMessageCache::default(),
@@ -2181,9 +2180,8 @@ fn parse_all_messages_streaming<S: MessageSink>(
             // Claude Code rewrites a transcript in place on resume/compact,
             // so a file can lose assistant turns it already published. The
             // retaining loader keeps those turns in the cache entry for as
-            // long as the file itself exists; deleting the transcript still
-            // drops them via `prune_missing_files`, which is what makes local
-            // disk remain the source of truth.
+            // long as the file itself exists. A deleted transcript is absent
+            // from discovery and pruned when its shard is next loaded.
             //
             // Only assistant turns are eligible: their `messageId:requestId`
             // key comes from the API response, so a retained copy still

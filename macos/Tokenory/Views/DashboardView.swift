@@ -1,10 +1,10 @@
 // [INPUT]: Observable ledger, device scope, menu selections with tool and session IDs, visibility and toolbar actions.
 // [OUTPUT]: Speed HUD opens the list or one conversation. Back to Today preserves the selected span. Sidebar collection status owns scan feedback. 32 pt mobile download sidebar entry, sidebar retry for retained conversations, centered page recovery, retained pages, separate Conversations and Details sidebar entries, a unified native toolbar and a resizable sidebar.
-// [POS]: Sizes pages before their first report and pauses queries and sidebar time updates while hidden.
+// [POS]: Pause on hide and retain a bounded warm viewport. Only navigation is handed back to the resident process.
 import AppKit
 import Observation
 
-enum DashboardSection: String, CaseIterable {
+enum DashboardSection: String, CaseIterable, Codable {
     case overview, conversations, details, turns
     var title: String { L("nav." + rawValue) }
     var icon: DesktopGlyph {
@@ -44,10 +44,24 @@ private final class DashboardTint: TopView {
         self.color = color
         self.alpha = alpha
         super.init(frame: .zero)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(refreshTint),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
     }
-    override func draw(_ dirtyRect: NSRect) {
-        color.withAlphaComponent(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 1 : alpha).setFill()
-        bounds.fill()
+    @objc private func refreshTint() { needsDisplay = true }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshTint()
+    }
+    // A uniform tint needs a layer color, not a window-sized raster surface.
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        let opacity = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? 1 : alpha
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = color.withAlphaComponent(opacity).cgColor
+        }
     }
 }
 
@@ -369,14 +383,65 @@ private final class AnnualRecapSidebarRow: TopView {
 }
 
 final class DashboardView: TopView, NSToolbarDelegate {
+    // A process handoff must never carry a report, a row collection or a visual cache.
+    private struct Navigation: Codable {
+        let version: Int
+        let section: DashboardSection
+        let scope: OverviewDeviceScope
+        let filter: UsageFilter
+        let dateRange: String
+        let recordConversation: UsageConversation?
+        let turnClient: String?
+        let turnModel: String?
+        let conversations: ConversationStore.Navigation
+        let overview: OverviewView.Restoration?
+        let records: RecordWorkspace.Restoration?
+        let turns: TurnsView.Restoration?
+        let conversation: ConversationsView.Restoration?
+    }
+
+    func processState() -> Data? {
+        let state = Navigation(
+            version: 1, section: section, scope: preferredScope, filter: store.filter, dateRange: store.dateRange.rawValue,
+            recordConversation: store.recordConversation, turnClient: store.turnClient, turnModel: store.turnModel,
+            conversations: store.conversations.navigation, overview: savedOverview ?? overview?.restoration(),
+            records: records?.restoration(cancelRequests: false) ?? savedRecords,
+            turns: turns?.restoration() ?? savedTurns, conversation: conversationPage?.restoration() ?? savedConversation)
+        return try? JSONEncoder().encode(state)
+    }
+
+    private func restoreNavigation(_ data: Data) {
+        guard let saved = try? JSONDecoder().decode(Navigation.self, from: data), saved.version == 1,
+              saved.filter.limit > 0, saved.filter.offset >= 0,
+              let range = UsageDateRange(rawValue: saved.dateRange) else { return }
+        section = saved.section
+        restoredScope = saved.scope
+        store.recordsAreActive = section == .details
+        store.selectConversation(saved.recordConversation)
+        // Selecting the conversation resets pagination, so restore the filter last.
+        store.filter = saved.filter
+        store.dateRange = range
+        store.updateDateRange()
+        store.turnClient = saved.turnClient
+        store.turnModel = saved.turnModel
+        store.conversations.restoreNavigation(saved.conversations)
+        savedOverview = saved.overview
+        savedRecords = saved.records
+        savedTurns = saved.turns
+        savedConversation = saved.conversation
+    }
+
     private let store: UsageStore
     private let defaults: UserDefaults
-    private var section: DashboardSection = .overview
-    private var scope: OverviewDeviceScope {
+    // The app delegate verifies the selected section before acknowledging an external navigation.
+    private(set) var section: DashboardSection = .overview
+    private var restoredScope: OverviewDeviceScope?
+    private var preferredScope: OverviewDeviceScope {
+        if let restoredScope { return restoredScope }
         let fallback: OverviewDeviceScope = defaults.bool(forKey: "overviewLocalOnly") ? .local : .all
-        return store.cloud.resolvedScope(
-            defaults.string(forKey: "overviewDeviceScope").flatMap(OverviewDeviceScope.init(rawValue:)) ?? fallback)
+        return defaults.string(forKey: "overviewDeviceScope").flatMap(OverviewDeviceScope.init(rawValue:)) ?? fallback
     }
+    private var scope: OverviewDeviceScope { store.cloud.resolvedScope(preferredScope) }
     private let background = NSVisualEffectView()
     private let detail = DashboardTint(WorkspaceStyle.detailTint, alpha: 0.86)
     private let sidebarShell = FloatingSidebarShell()
@@ -414,6 +479,12 @@ final class DashboardView: TopView, NSToolbarDelegate {
     private var overview: OverviewView?
     private var records: RecordWorkspace?
     private var conversationPage: ConversationsView?
+    private var savedOverview: OverviewView.Restoration?
+    private var savedRecords: RecordWorkspace.Restoration?
+    private var savedTurns: TurnsView.Restoration?
+    private var savedConversation: ConversationsView.Restoration?
+    private var evictionTask: Task<Void, Never>?
+    private let hiddenRetention: Duration
 
     func openConversation(_ id: UsageConversation.ID?) {
         store.conversations.open(id)
@@ -426,12 +497,15 @@ final class DashboardView: TopView, NSToolbarDelegate {
     private var currentPage: NSView?
     private var observing = false
 
-    init(store: UsageStore, defaults: UserDefaults = .standard) {
+    init(store: UsageStore, defaults: UserDefaults = .standard, hiddenRetention: Duration = .seconds(10),
+         restoring data: Data? = nil) {
         self.store = store
         self.defaults = defaults
+        self.hiddenRetention = hiddenRetention
         annualRecapRow = AnnualRecapSidebarRow(defaults: defaults)
         mobileDownload = MobileDownloadRow(defaults: defaults)
         super.init(frame: .zero)
+        if let data { restoreNavigation(data) }
         let width = defaults.double(forKey: "dashboard.sidebarWidth")
         sidebarWidth = width == 0 ? 204 : min(240, max(160, width))
         background.material = .windowBackground
@@ -498,7 +572,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
     }
     func changeLanguage() {
         guard let window else { return }
-        let replacement = DashboardView(store: store, defaults: defaults)
+        let replacement = DashboardView(store: store, defaults: defaults, hiddenRetention: hiddenRetention)
         window.contentView = replacement
         replacement.show(section)
     }
@@ -512,6 +586,8 @@ final class DashboardView: TopView, NSToolbarDelegate {
             remoteTask?.cancel()
             reportTask?.cancel()
             progressTask?.cancel()
+            evictionTask?.cancel()
+            evictionTask = nil
             statusTrigger.pause()
             setStatusTimer(active: false)
             return
@@ -522,6 +598,65 @@ final class DashboardView: TopView, NSToolbarDelegate {
         store.recordsAreActive = section == .details
         observing = true
         refresh()
+    }
+
+    func prepareForDisplay() {
+        guard !store.dashboardIsVisible else { return }
+        store.dashboardIsVisible = true
+        // An already mounted first frame can be ordered forward immediately.
+        // Observation resumes its queries without blocking the click handler.
+        if currentPage == nil { refresh() }
+    }
+
+    private func pauseDashboard() {
+        statusTrigger.pause()
+        setStatusTimer(active: false)
+        if let report = retainedOverview { overview?.update(report: report, scope: scope, isActive: false) }
+        turns?.pause()
+        conversationPage?.pause()
+        remoteTask?.cancel()
+        remoteTask = nil
+        reportTask?.cancel()
+        reportTask = nil
+        progressTask?.cancel()
+        progressTask = nil
+        pending = false
+        progressStart = nil
+        previousFilter = nil
+        guard evictionTask == nil, currentPage != nil || store.report != nil || store.activity != nil else { return }
+        evictionTask = Task { [weak self, hiddenRetention] in
+            do { try await Task.sleep(for: hiddenRetention) } catch { return }
+            self?.releaseHiddenPages()
+        }
+    }
+
+    private func releaseHiddenPages() {
+        guard !store.dashboardIsVisible, window?.attachedSheet == nil else { return }
+        if let overview, savedOverview == nil { savedOverview = overview.restoration() }
+        if let records, savedRecords == nil { savedRecords = records.restoration() }
+        if let turns { savedTurns = turns.restoration() }
+        if let conversationPage { savedConversation = conversationPage.restoration() }
+        // Removing only the current page leaves the other visited tabs in the view hierarchy.
+        let keepViewport = currentPage === overview && overview?.retainFirstScreen() == true
+        if keepViewport {
+            for page in detail.subviews where page !== overview { page.removeFromSuperview() }
+        } else {
+            detail.subviews = []
+            currentPage = nil
+            retainedOverview = nil
+            overview = nil
+        }
+        fallbackView = nil
+        records = nil
+        turns = nil
+        conversationPage = nil
+        warnings = []
+        store.releaseHiddenDashboard(keepingCalendar: keepViewport)
+        // Allow AppKit's autorelease pool and layer transaction to drain first.
+        DispatchQueue.main.async { [weak self] in
+            guard self?.store.dashboardIsVisible == false else { return }
+            DispatchQueue.global(qos: .utility).async { _ = malloc_zone_pressure_relief(nil, 0) }
+        }
     }
 
     private func setStatusTimer(active: Bool) {
@@ -542,6 +677,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
 
     private func installToolbar(_ window: NSWindow) {
         filters = DashboardFilterButton(store: store) { [weak self] scope in
+            self?.restoredScope = nil
             self?.defaults.set(scope.rawValue, forKey: "overviewDeviceScope")
             self?.refresh()
         }
@@ -655,15 +791,11 @@ final class DashboardView: TopView, NSToolbarDelegate {
     private func render() {
         let visible = store.dashboardIsVisible
         if !visible {
-            statusTrigger.pause()
-            setStatusTimer(active: false)
-            if let report = retainedOverview { overview?.update(report: report, scope: scope, isActive: false) }
-            turns?.pause()
-            conversationPage?.pause()
-            remoteTask?.cancel()
-            remoteTask = nil
+            pauseDashboard()
             return
         }
+        evictionTask?.cancel()
+        evictionTask = nil
         let blocking = WorkspaceWarning.writer(store) ?? (
             !store.connected && store.report == nil && store.needsConnection
             ? WorkspaceWarning.global(store) : nil)
@@ -709,7 +841,8 @@ final class DashboardView: TopView, NSToolbarDelegate {
             remoteTask?.cancel()
             remoteTask = nil
             if section != .turns, !threads, changed, !first || store.connected,
-                filter != store.reportFilter || store.loading || (store.reportIsProvisional && !allowPreview)
+                store.dashboardNeedsRefresh || filter != store.reportFilter || store.loading ||
+                (store.reportIsProvisional && !allowPreview)
             {
                 reportTask?.cancel()
                 reportTask = Task { [store, section] in
@@ -772,16 +905,18 @@ final class DashboardView: TopView, NSToolbarDelegate {
         updateSidebarStatus()
         let openDate: () -> Void = { [weak self] in self?.dates.performClick(nil) }
         if threads {
-            let page = conversationPage ?? ConversationsView(store: store)
+            let page = conversationPage ?? ConversationsView(store: store, restoring: savedConversation)
+            savedConversation = nil
             conversationPage = page
             displayPage(page)
             page.activate(filter: filter)
         } else if section == .turns {
-            let page = turns ?? TurnsView(store: store, openDatePicker: openDate)
+            let page = turns ?? TurnsView(store: store, restoring: savedTurns, openDatePicker: openDate)
+            savedTurns = nil
             turns = page
             displayPage(page)
             page.update()
-        } else if progressStart != nil && error == nil {
+        } else if error == nil && (progressStart != nil || (waiting && report == nil && (store.dashboardNeedsRefresh || fallbackView != nil))) {
             if fallbackView == nil {
                 let view: NSView =
                     section == .overview
@@ -799,7 +934,13 @@ final class DashboardView: TopView, NSToolbarDelegate {
                 let appearing = currentPage !== view
                 #endif
                 displayPage(view)
-                view.update(report: report, scope: scope, isActive: true)
+                // A cold process can receive the combined preview before its
+                // selected Mac or the requested filter has finished loading.
+                view.update(report: report, scope: scope, isActive: true, restoring: savedOverview)
+                if (scope == preferredScope || savedOverview?.scope != preferredScope),
+                   remote || store.reportFilter == filter {
+                    savedOverview = nil
+                }
                 #if CLOUD_DEVELOPMENT
                 if appearing, ProcessInfo.processInfo.arguments.contains("--cloud-sync-receipt") {
                     FileHandle.standardError.write(Data("TOKENORY_OVERVIEW_READY \(Date().timeIntervalSince1970)\n".utf8))
@@ -810,6 +951,10 @@ final class DashboardView: TopView, NSToolbarDelegate {
                 records = view
                 displayPage(view)
                 view.update(report: report, active: true)
+                if let savedRecords, store.reportFilter == filter {
+                    view.restore(savedRecords)
+                    self.savedRecords = nil
+                }
             }
         } else if let error {
             let issue = WorkspaceWarning(

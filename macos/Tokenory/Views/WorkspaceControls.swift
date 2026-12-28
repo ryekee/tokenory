@@ -1,5 +1,5 @@
 // [INPUT]: AppKit controls with closures, choices, native views and localized strings.
-// [OUTPUT]: Click-triggered icon motion, shared layout, cards with exterior shadows, selection, popover, Fast indicator, status and error controls.
+// [OUTPUT]: Click-triggered icon motion, shared layout, cards with exterior shadows, selection, popovers retained through dismissal, Fast indicator, status and error controls.
 // [POS]: Stateless building blocks for workspaces. Controllers own data and tasks.
 import AppKit
 import Observation
@@ -215,7 +215,24 @@ final class FastMark: NSImageView {
 
 class ActionButton: IconButton {
     var invoke: () -> Void
-    var popup: NSPopover?
+    private(set) var popup: NSPopover? {
+        didSet {
+            let center = NotificationCenter.default
+            if let oldValue {
+                center.removeObserver(self, name: NSPopover.didCloseNotification, object: oldValue)
+            }
+            if let popup {
+                center.addObserver(self, selector: #selector(popoverClosed(_:)),
+                                   name: NSPopover.didCloseNotification, object: popup)
+            }
+        }
+    }
+
+    @objc private func popoverClosed(_ notification: Notification) {
+        guard let closed = notification.object as? NSPopover, popup === closed else { return }
+        popup = nil
+    }
+
     var hoverBackground = true
     var hoverCornerRadius: CGFloat = 6
     private var hoverTracking: NSTrackingArea?

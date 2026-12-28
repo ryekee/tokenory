@@ -1,6 +1,6 @@
 // [INPUT]: 组合本地账本引擎的各模块。
 // [OUTPUT]: 向 CLI、测试和维护工具导出账本、计价别名、代理、对话、回合、工时和年度回顾接口。
-// [POS]: Rust 引擎的库入口。
+// [POS]: 内部管理按文件复用的临时解析缓存和 macOS 批次内存回收。Rust 引擎的库入口。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 pub mod annual_recap;
 pub mod clients;
@@ -18,12 +18,15 @@ pub mod remote_pricing;
 pub mod pricing_aliases;
 
 pub mod ipc;
+#[cfg(target_os = "macos")]
+mod worker_memory;
 
 pub mod price_coverage;
 
 pub mod price_catalog;
 
 mod conversations;
+mod rollout_cache;
 pub mod codex_turns;
 pub mod codex_subagents;
 pub mod antigravity_subagents;

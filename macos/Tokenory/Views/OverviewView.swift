@@ -1,6 +1,6 @@
 // [INPUT]: Selected-range and annual reports for all Macs, this Mac, or a specific synced Mac.
 // [OUTPUT]: Device-scoped overview that preserves the visible insight row through report and annual-history updates.
-// [POS]: The overview owns data requests above its lazy cards. Insight and work-time reads begin at first visibility.
+// [POS]: The overview drops offscreen sections while paused. Only value-type navigation crosses a process restart.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 
@@ -35,6 +35,64 @@ private final class OVSectionSlot: NSView {
 }
 
 final class OverviewView: NSView {
+    struct Restoration: Codable {
+        struct History: Codable {
+            let pinned: String?
+            let metric: UsageMetric
+            let average: Bool
+            let client: String
+            let expanded: Bool
+        }
+        struct PreviousRange: Codable {
+            let range: String
+            let from: String?
+            let to: String?
+        }
+        let filter: UsageFilter
+        let scope: OverviewDeviceScope
+        let offset: CGFloat
+        let pinned: Date?
+        let metric: UsageMetric
+        let expanded: Set<String>
+        let history: History
+        let previousRange: PreviousRange?
+        let inspected: String?
+    }
+
+    func restoration() -> Restoration? {
+        guard let signature else { return nil }
+        let history = Restoration.History(pinned: historyState.pinned, metric: historyState.metric,
+                                          average: historyState.average, client: historyState.client, expanded: historyState.expanded)
+        return Restoration(filter: signature.filter, scope: signature.scope,
+                           offset: restoredOffset ?? scroll.contentView.bounds.minY, pinned: state.pinned,
+                           metric: rankings.metric, expanded: rankings.expanded, history: history,
+                           previousRange: previousRange, inspected: inspected)
+    }
+
+    // Rebuilding the visible cards and their backing surfaces delays the
+    // next click. Reuse one bounded, local viewport while its queries pause.
+    func retainFirstScreen() -> Bool {
+        guard !isActive, !multiDevice, !selectedRemote, !isScrolling, let report,
+              report.daily.count <= 31, report.details.count <= 50,
+              (store.activity?.modelDays.count ?? 0) <= 1_000,
+              topSections.count == 2, scroll.contentView.bounds.minY == 0 else { return false }
+        if insightsRequested, let grid, !scroll.documentVisibleRect.intersects(grid.frame) {
+            // Scrolling back to the top does not unmount visited sections.
+            // Keep the measured first cards and rebuild the lazy slots on resume.
+            for section in sections where !topSections.contains(section) { section.removeFromSuperview() }
+            sections = topSections
+            self.grid = nil
+            insightsRequested = false
+            insightQuery.releaseResults()
+            workQuery.releaseResults()
+            insightState = .loading
+            workHistory = .loading
+            needsRefresh = true
+        }
+        return true
+    }
+
+    private var restoredOffset: CGFloat?
     private let store: UsageStore
     private let openDatePicker: () -> Void
     private let scroll = NSScrollView()
@@ -44,8 +102,8 @@ final class OverviewView: NSView {
     private(set) var isActive = false
     private let state = OVSummaryState()
     private let rankings = OVRankingState()
-    private let historyState = OVHistoryState()
-    private var previousRange: (UsageDateRange, String?, String?)?
+    private var historyState = OVHistoryState()
+    private var previousRange: Restoration.PreviousRange?
     private var calendarDrillDown: String?
     private var inspected: String?
     private var isScrolling = false
@@ -121,10 +179,10 @@ final class OverviewView: NSView {
         demand()
     }
 
-    @objc private func beginScroll() { isScrolling = true }
+    @objc private func beginScroll() { isScrolling = true; restoredOffset = nil }
     @objc private func endScroll() { isScrolling = false; demand() }
 
-    func update(report: UsageReport, scope: OverviewDeviceScope, isActive: Bool) {
+    func update(report: UsageReport, scope: OverviewDeviceScope, isActive: Bool, restoring saved: Restoration? = nil) {
         let wasActive = self.isActive
         self.isActive = isActive && store.dashboardIsVisible
         self.report = report
@@ -144,10 +202,24 @@ final class OverviewView: NSView {
         if signature != current {
             if signature?.filter != current.filter || signature?.scope != current.scope || signature?.timeZone != current.timeZone {
                 state.pinned = nil
+                restoredOffset = nil
             }
             if signature?.scope != current.scope {
                 inspected = nil
                 historyState.pinned = nil
+            }
+            if let saved, saved.scope == scope, saved.filter == current.filter {
+                restoredOffset = saved.offset
+                state.pinned = saved.pinned
+                rankings.metric = saved.metric
+                rankings.expanded = saved.expanded
+                historyState.pinned = saved.history.pinned
+                historyState.metric = saved.history.metric
+                historyState.average = saved.history.average
+                historyState.client = saved.history.client
+                historyState.expanded = saved.history.expanded
+                previousRange = saved.previousRange
+                inspected = saved.inspected
             }
             signature = current
             needsRefresh = true
@@ -325,7 +397,15 @@ final class OverviewView: NSView {
         let desired = max(1, y - OverviewSpacing.sectionGap + 22)
         document.frame = CGRect(x: 0, y: 0, width: width, height: desired)
         var next = point.y
-        if let day = calendarDrillDown, reportFilter.from == day && reportFilter.to == day {
+        if let offset = restoredOffset {
+            next = offset
+            // The annual sections can arrive after the selected range. Do not clamp
+            // the saved position to the shorter interim document and lose it.
+            if desired >= offset + scroll.contentSize.height ||
+                store.annualInsightAvailability(for: scope, filter: reportFilter) != .loading {
+                restoredOffset = nil
+            }
+        } else if let day = calendarDrillDown, reportFilter.from == day && reportFilter.to == day {
             next = 0
             calendarDrillDown = nil
         } else if let before, !isScrolling, calendarDrillDown == nil, let y = anchor()?.restoredOffset(from: before) {
@@ -423,7 +503,9 @@ final class OverviewView: NSView {
             scroll.reflectScrolledClipView(scroll.contentView)
             return
         }
-        if previousRange == nil { previousRange = (store.dateRange, store.filter.from, store.filter.to) }
+        if previousRange == nil {
+            previousRange = .init(range: store.dateRange.rawValue, from: store.filter.from, to: store.filter.to)
+        }
         calendarDrillDown = day
         store.dateRange = .custom
         var filter = store.filter
@@ -433,11 +515,11 @@ final class OverviewView: NSView {
         store.filter = filter
     }
     private func restoreRange() {
-        guard let previousRange else { return }
-        store.dateRange = previousRange.0
+        guard let previousRange, let range = UsageDateRange(rawValue: previousRange.range) else { return }
+        store.dateRange = range
         var filter = store.filter
-        filter.from = previousRange.1
-        filter.to = previousRange.2
+        filter.from = previousRange.from
+        filter.to = previousRange.to
         filter.offset = 0
         store.filter = filter
         store.updateDateRange()

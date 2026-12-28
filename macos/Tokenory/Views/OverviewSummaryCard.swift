@@ -1,6 +1,6 @@
-// [INPUT]: Effective range, local-at-sync and per-device reports.
+// [INPUT]: Effective range and per-device reports. Format device rows only for multi-device comparisons.
 // [OUTPUT]: Stable totals, composition and dual-axis chart layout, including the first loading state.
-// [POS]: The overview retains the animated chart layers, independently of its request lifetime.
+// [POS]: The layer-backed overview retains the animated chart layers, independently of its request lifetime.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 
@@ -14,7 +14,7 @@ final class OVSummaryState {
     var segments: [CGFloat] = []
 }
 
-final class OverviewSummaryCard: OVBox {
+final class OverviewSummaryCard: OVCardSurface {
     private(set) var chart: UsageTrendChart?
     private var rolls: [(DashboardRollingValue, String)] = []
     private var mix: OVTokenMix?
@@ -38,9 +38,6 @@ final class OverviewSummaryCard: OVBox {
          placeholder: Bool = false, pin: ((Date?) -> Void)? = nil) {
         let width = max(1, availableWidth - 80)
         super.init(frame: NSRect(x: 0, y: 0, width: width + 36, height: 0))
-        canDrawSubviewsIntoLayer = true
-        surface = WorkspaceStyle.surface
-        bordered = true
         let wide = availableWidth >= 660
         let multi = !remoteReports.isEmpty
         let localRow = !store.cloud.sources.isEmpty || multi
@@ -51,15 +48,17 @@ final class OverviewSummaryCard: OVBox {
                       "overview.active_days", "overview.models"]
         let digits = [compactTokens(summary.tokens), usd(summary.knownEstimatedCostUsd),
                       summary.activeDays.formatted(), total.formatted()]
-        let local = [compactTokens(localAtSync.summary.tokens), usd(localAtSync.summary.knownEstimatedCostUsd),
-                     "", localAtSync.overviewModelCount.formatted()]
+        let local = multi ? [
+            compactTokens(localAtSync.summary.tokens), usd(localAtSync.summary.knownEstimatedCostUsd),
+            "", localAtSync.overviewModelCount.formatted()
+        ] : []
         let remoteRows = remoteReports.map { id, r in
             OverviewDeviceRow(id: "remote:" + id, name: store.deviceName(id), summary: r.summary, models: r.overviewModelCount)
         }
-        let deviceRows = [
+        let deviceRows = multi ? [
             OverviewDeviceRow(id: "total", name: L("cloud.overview.total"), summary: summary, models: total),
             OverviewDeviceRow(id: "local", name: store.localDeviceName, summary: localAtSync.summary, models: localAtSync.overviewModelCount)
-        ] + remoteRows
+        ] + remoteRows : []
         animate = state.range != nil && range != nil && state.range != range && !reduceMotion
         state.range = range
         let extra: CGFloat = localRow ? 18 : 0

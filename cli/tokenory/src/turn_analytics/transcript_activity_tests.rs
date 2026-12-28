@@ -1,5 +1,5 @@
 // [INPUT]: Minimal local transcript and database snapshots with verified session identity.
-// [OUTPUT]: Regression checks for pending, terminal, interrupted, replayed and child activity.
+// [OUTPUT]: Regression checks for pending, terminal, interrupted, replayed and cached rollout activity.
 // [POS]: Parser tests. No live user files or network needed.
 use super::*;
 use serde_json::json;
@@ -568,9 +568,18 @@ fn openclaw_sqlite_skips_children_and_codex_mirrors_and_archives_do_not_go_live(
 fn openclaw_rollouts_require_their_own_main_turn_and_do_not_leak_native_codex() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rollout-2026-11-14-example.jsonl");
-    let read = |rows: &[Value]| {
+    let mut cache = Cache::default();
+    let mut read = |rows: &[Value]| {
         fs::write(&path, lines(rows)).unwrap();
-        parse_openclaw_turns(&path).unwrap().activity
+        let expected = parse_openclaw_turns(&path).unwrap();
+        for _ in 0..2 {
+            let cached = cache.read("openclaw", &path).unwrap();
+            assert_eq!(cached.activity, expected.activity);
+            assert_eq!(cached.turns, expected.turns);
+            assert_eq!(cached.invalidated_ids, expected.invalidated_ids);
+            assert!(cache.files.is_empty());
+        }
+        expected.activity
     };
     let mut rows = vec![
         json!({"type":"session_meta","payload":{"id":"s","originator":"openclaw","source":"cli"}}),

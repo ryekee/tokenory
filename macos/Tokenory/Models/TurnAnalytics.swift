@@ -1,9 +1,18 @@
 // [INPUT]: Multi-agent completed main-turn analytics and support capabilities from the Rust worker.
-// [OUTPUT]: Saved conversation names for the speed list, detail heading and chart, whole-range summaries and speed distributions. Axis ticks, observations and selections share calendar bucket centers.
-// [POS]: Turn analytics presentation boundary; independent of priced usage pagination.
+// [OUTPUT]: Saved conversation names for the speed list, detail heading and chart, whole-range summaries, daily menu speed and speed distributions. Axis ticks, observations and selections share calendar bucket centers.
+// [POS]: Turn analytics presentation boundary. The dashboard remembers the sort order independently of report data.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
 import Observation
+
+struct SpeedWindow: Encodable, Sendable {
+    let timestampFromMs: Int64
+    let timestampToMs: Int64
+}
+
+struct DailySpeed: Decodable, Sendable {
+    let averageSpeed: Double?
+}
 
 struct TurnQuery: Codable, Hashable, Sendable {
     var from: String?
@@ -108,7 +117,7 @@ struct AgentTurn: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-enum TurnSort: String, CaseIterable, Sendable {
+enum TurnSort: String, CaseIterable, Codable, Sendable {
     case duration, newest, oldest, speed, reasoning
     var title: String { L("turns.sort." + rawValue) }
 }

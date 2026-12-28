@@ -1,5 +1,5 @@
 // [INPUT]: Insight charts and revision-scoped queries hosted in a native window.
-// [OUTPUT]: Verifies failed insight layout, cost card order, comparison captions, forecast area and daily focus, calendar slots, request bars, Fast legend, focus and queries.
+// [OUTPUT]: Verifies failed insight layout, cost card order, comparison captions, forecast area and daily focus, calendar slots, request bars, Fast legend, focus, layer-only backgrounds, query reuse and idle eviction.
 // [POS]: Protects the overview's compact insight chart against clipping and focus overlays.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -345,6 +345,30 @@ final class InsightMarkRenderingTests: XCTestCase {
         XCTAssertTrue(bolts().isEmpty)
     }
 
+    func testOverviewCardUpdatesItsLayerAcrossAppearancesWithoutARasterBackground() throws {
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 760, height: 430),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let card = OVCardSurface(frame: .init(x: 8, y: 8, width: 720, height: 390))
+        try XCTUnwrap(window.contentView).addSubview(card)
+        let label = card.label("Total", 10, 10, 90)
+        window.orderBack(nil)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            card.appearance = NSAppearance(named: appearance)
+            card.layoutSubtreeIfNeeded()
+            card.displayIfNeeded()
+            let layer = try XCTUnwrap(card.layer)
+            XCTAssertTrue(card.wantsUpdateLayer)
+            XCTAssertNil(layer.contents)
+            XCTAssertNotNil(layer.backgroundColor)
+            XCTAssertNotNil(layer.borderColor)
+            XCTAssertEqual(layer.cornerRadius, WorkspaceStyle.panelRadius)
+            XCTAssertEqual(layer.borderWidth, 0.5)
+            XCTAssertTrue(label.window === window)
+        }
+    }
+
     func testOverviewQueryWaitsForDemandAndReplacesOldRevisions() async throws {
         var calls = 0
         var failures = 0
@@ -408,6 +432,18 @@ final class InsightMarkRenderingTests: XCTestCase {
         try XCTUnwrap(retry)()
         try await wait(for: "local-2")
         XCTAssertEqual(calls, 5)
+
+        host.pause()
+        panel("local", 2)
+        XCTAssertEqual(seen.last, "local-2")
+        XCTAssertEqual(calls, 5)
+        host.releaseResults()
+        panel("local", 2, active: false)
+        XCTAssertEqual(seen.last, "loading")
+        XCTAssertEqual(calls, 5)
+        panel("local", 2)
+        try await wait(for: "local-2")
+        XCTAssertEqual(calls, 6)
     }
 
     func testHourlyEdgeBarsAndFocusedMark() throws {

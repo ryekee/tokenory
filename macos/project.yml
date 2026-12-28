@@ -1,5 +1,5 @@
 # [INPUT]: Swift 源码、原生资源和 Rust helper。
-# [OUTPUT]: 生成 Xcode 应用与测试目标。
+# [OUTPUT]: 生成注册 tokenory:// 的应用和测试目标，指定应用的启动内存配置。
 # [POS]: 原生构建配置的源文件；排除代理文档资源。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 name: Tokenory
@@ -35,8 +35,8 @@ settings:
     ENABLE_DEBUG_DYLIB: NO
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     GENERATE_INFOPLIST_FILE: NO
-    MARKETING_VERSION: '0.5.1'
-    CURRENT_PROJECT_VERSION: '47'
+    MARKETING_VERSION: '0.5.2'
+    CURRENT_PROJECT_VERSION: '48'
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     SWIFT_EMIT_LOC_STRINGS: NO
@@ -53,11 +53,17 @@ targets:
       path: Tokenory/Info.plist
       properties:
         CFBundleDisplayName: Tokenory
+        CFBundleURLTypes:
+          - CFBundleURLName: ee.ryek.tokenory
+            CFBundleURLSchemes: [tokenory]
         CFBundleDevelopmentRegion: en
         CFBundleLocalizations: [en, zh-Hans]
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSUIElement: true
+        # libmalloc reads this before the AppKit entry point runs.
+        LSEnvironment:
+          MallocSpaceEfficient: "1"
         LSApplicationCategoryType: public.app-category.developer-tools
         NSHighResolutionCapable: true
         SUFeedURL: https://raw.githubusercontent.com/ryekee/tokenory/updates/appcast.xml

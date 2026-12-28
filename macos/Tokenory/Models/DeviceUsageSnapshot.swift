@@ -1,10 +1,10 @@
 // [INPUT]: One versioned, aggregate-only worker snapshot per selected Mac.
 // [OUTPUT]: Filtered insight history, matched request samples, per-tool models, subagent summaries and activity reports for one Mac or their sum.
-// [POS]: Shared wire format carries per-tool work days and cache savings through CloudKit publication.
+// [POS]: The dashboard can restore a device selection independently of the shared CloudKit snapshot.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
 
-enum OverviewDeviceScope: Hashable, Sendable, RawRepresentable {
+enum OverviewDeviceScope: Hashable, Sendable, RawRepresentable, Codable {
     case all, local, remote(String)
 
     init?(rawValue: String) {

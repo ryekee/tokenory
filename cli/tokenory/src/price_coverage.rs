@@ -1,6 +1,6 @@
 // [INPUT]: 读取价格快照、上游价格缓存和未计价记录。
 // [OUTPUT]: 提供首次计价候选、Muse 等模型系列的原厂参考归属、OpenClaw 请求时间核验和新增模型的快照扩展。
-// [POS]: 连接价格刷新与账本；已有金额只由显式重估修改。
+// [POS]: 按需补充上游目录。连接价格刷新与账本；已有金额只由显式重估修改。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     db::Database,
@@ -64,12 +64,20 @@ pub(crate) fn request_timestamp(source: &str, record: &UsageRecord) -> Option<i6
         && output == record.tokens.output).then_some(time)
 }
 
-// 新模型直接使用本次 worker 已加载的价格数据，无需等下次网络刷新。
+// 已接受的价格快照继续生效，新增模型按需查找上游缓存。
 pub fn extend_from_service(db: &mut Database, service: &PricingService) -> Result<bool> {
+    extend(db, Some(service))
+}
+
+pub(crate) fn extend_from_cache(db: &mut Database) -> Result<bool> {
+    extend(db, None)
+}
+
+fn extend(db: &mut Database, service: Option<&PricingService>) -> Result<bool> {
     let Some((_, mut current)) = pricing::active_snapshot(&db.connection)? else {
         return Ok(false);
     };
-    let candidate = pricing::snapshot_from_service(db, service)?;
+    let candidate = pricing::additions(db, &current, service)?;
     let additions: Vec<_> = candidate
         .entries
         .into_iter()

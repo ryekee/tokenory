@@ -2047,6 +2047,7 @@ dependencies = [
  "iana-time-zone",
  "notify",
  "predicates",
+ "rayon",
  "reqwest",
  "rusqlite",
  "serde",

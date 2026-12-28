@@ -1,19 +1,17 @@
 // [INPUT]: Metadata, user input and attributed resumptions from plain and compressed Codex rollouts.
 // [OUTPUT]: Owned threads, spawn evidence, user turns and separately flagged live continuations and child progress.
-// [POS]: Log decoding boundary. User messages are read only to recognize legacy input and are never retained.
+// [POS]: Log decoding and temporary activity cache. User messages are read only to recognize legacy input and are never retained.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use anyhow::Result;
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap},
-    fs::{self, Metadata},
+    collections::BTreeMap,
     io::BufRead,
-    path::{Path, PathBuf},
-    time::SystemTime,
+    path::Path,
 };
 use tokens_core::sessions::codex::{read_rollout, rollout_stem, thread_id_from_rollout_path};
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ThreadActivity {
     pub(crate) id: String,
     pub(crate) ledger_session_id: String,
@@ -24,7 +22,7 @@ pub(crate) struct ThreadActivity {
     pub(crate) child_turn: Option<ChildTurn>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ChildTurn {
     pub(crate) id: String,
     pub(crate) started_ms: i64,
@@ -32,7 +30,7 @@ pub(crate) struct ChildTurn {
     pub(crate) stopped: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) enum ThreadKind {
     Main,
     Spawned {
@@ -42,7 +40,7 @@ pub(crate) enum ThreadKind {
     },
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MainTurn {
     pub(crate) id: String,
     pub(crate) continuation: bool,
@@ -50,44 +48,32 @@ pub(crate) struct MainTurn {
     pub(crate) model: Option<String>,
     pub(crate) mixed_models: bool,
     pub(crate) last_ms: i64,
-    pub(crate) outcome: Option<&'static str>,
+    pub(crate) outcome: Option<Outcome>,
 }
 
-#[derive(Default)]
-pub(crate) struct Cache {
-    files: HashMap<PathBuf, CachedActivity>,
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Outcome {
+    Completed,
+    Aborted,
+    Unknown,
 }
 
-struct CachedActivity {
-    size: u64,
-    modified: SystemTime,
-    activity: Option<ThreadActivity>,
-}
-
-impl Cache {
-    pub(crate) fn read(&mut self, path: &Path) -> Result<Option<ThreadActivity>> {
-        let before = fs::metadata(path)?;
-        if let Some(entry) = self.files.get(path) {
-            if entry.matches(&before)? {
-                return Ok(entry.activity.clone());
-            }
+impl Outcome {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Aborted => "aborted",
+            Self::Unknown => "unknown",
         }
-        let activity = read_rollout(path, |reader| parse(path, reader))?;
-        let entry = CachedActivity {
-            size: before.len(),
-            modified: before.modified()?,
-            activity: activity.clone(),
-        };
-        if entry.matches(&fs::metadata(path)?)? {
-            self.files.insert(path.to_owned(), entry);
-        }
-        Ok(activity)
     }
 }
 
-impl CachedActivity {
-    fn matches(&self, metadata: &Metadata) -> Result<bool> {
-        Ok(self.size == metadata.len() && self.modified == metadata.modified()?)
+#[derive(Default)]
+pub(crate) struct Cache(crate::rollout_cache::RolloutCache);
+
+impl Cache {
+    pub(crate) fn read(&mut self, path: &Path) -> Result<Option<ThreadActivity>> {
+        self.0.read(path, || read_rollout(path, |reader| parse(path, reader)))
     }
 }
 
@@ -96,7 +82,7 @@ struct PendingTurn {
     user_input: bool,
     continuation: bool,
     last_ms: i64,
-    outcome: Option<&'static str>,
+    outcome: Option<Outcome>,
     model: Option<String>,
     mixed_models: bool,
 }
@@ -397,8 +383,8 @@ fn parse(path: &Path, mut reader: impl BufRead) -> Result<Option<ThreadActivity>
                 }
                 if kind == "event_msg" {
                     turn.outcome = match event {
-                        "task_complete" => Some("completed"),
-                        "turn_aborted" | "task_aborted" => Some("aborted"),
+                        "task_complete" => Some(Outcome::Completed),
+                        "turn_aborted" | "task_aborted" => Some(Outcome::Aborted),
                         _ => None,
                     };
                 }
@@ -490,7 +476,7 @@ fn parse(path: &Path, mut reader: impl BufRead) -> Result<Option<ThreadActivity>
                 last_ms: turn.last_ms,
                 outcome: turn
                     .outcome
-                    .or_else(|| (active.as_ref() != Some(&id)).then_some("unknown")),
+                    .or_else(|| (active.as_ref() != Some(&id)).then_some(Outcome::Unknown)),
                 id,
             })
             .collect();

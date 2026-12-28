@@ -1,5 +1,5 @@
 // [INPUT]: AppKit views in flipped document coordinates, invalidated by their owner.
-// [OUTPUT]: Measured text, cards, animated icon controls and delayed pointer readouts.
+// [OUTPUT]: Measured text and reusable chart labels, layer-backed cards, animated icon controls and delayed pointer readouts.
 // [POS]: Shared primitives for the overview and its charts.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -74,11 +74,7 @@ class OVBox: NSView {
 
     @discardableResult
     func card(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> OVBox {
-        let card = OVBox()
-        card.canDrawSubviewsIntoLayer = true
-        card.bordered = true
-        card.surface = WorkspaceStyle.surface
-        return place(card, x, y, width, height)
+        place(OVCardSurface(), x, y, width, height)
     }
 
     func title(_ key: String, glyph: DesktopGlyph, y: CGFloat = 0, note: String? = nil, trailing: Bool = false) {
@@ -138,6 +134,29 @@ class OVBox: NSView {
     }
 }
 
+/// A flat card needs only a fill and a hairline. Keep the controls and charts
+/// in their own layers so the empty card area never needs a Retina bitmap.
+class OVCardSurface: OVBox {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        bordered = true
+        surface = WorkspaceStyle.surface
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        guard let layer else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let stroke = dark ? NSColor.white.withAlphaComponent(0.085) : NSColor.black.withAlphaComponent(0.06)
+            layer.cornerRadius = corner
+            layer.backgroundColor = surface?.cgColor
+            layer.borderColor = stroke.cgColor
+            layer.borderWidth = 0.5
+        }
+    }
+}
+
 // Structural views place other surfaces and never draw a document-sized bitmap.
 class OVSection: OVBox {
     override var wantsUpdateLayer: Bool { true }
@@ -186,11 +205,20 @@ enum OVText {
 
     static func draw(_ text: String, rect: CGRect, size: CGFloat = 10, color: NSColor = WorkspaceStyle.subtext,
                      align: NSTextAlignment = .left, weight: NSFont.Weight = .regular) {
+        (text as NSString).draw(in: rect, withAttributes: attributes(size: size, color: color, align: align, weight: weight))
+    }
+
+    static func label(_ text: String, align: NSTextAlignment) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: attributes(size: 10, color: WorkspaceStyle.subtext, align: align, weight: .regular))
+    }
+
+    private static func attributes(size: CGFloat, color: NSColor, align: NSTextAlignment,
+                                   weight: NSFont.Weight) -> [NSAttributedString.Key: Any] {
         let style = NSMutableParagraphStyle()
         style.alignment = align
         style.lineBreakMode = .byTruncatingMiddle
         let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
-        (text as NSString).draw(in: rect, withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
+        return [.font: font, .foregroundColor: color, .paragraphStyle: style]
     }
 
     static func line(from: CGPoint, to: CGPoint, color: NSColor, width: CGFloat = 0.5, dashed: Bool = false) {

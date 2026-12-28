@@ -1,5 +1,5 @@
 // [INPUT]: Isolated client logs and SQLite ledgers, plus the worker's stdio protocol.
-// [OUTPUT]: Regression checks for cached scans, source reconciliation and live usage.
+// [OUTPUT]: Regression checks for cached scans, committed Codex appends, source reconciliation and live usage.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use serde_json::{json, Value};
 use std::{
@@ -12,7 +12,7 @@ use std::{
 };
 use tempfile::TempDir;
 use tokenory::{
-    collector::{collect_once, persist_with_cache, DiagnosticCache, ScanResult},
+    collector::{collect_live_changes, collect_once, persist_with_cache, DiagnosticCache, ScanResult},
     config::Config,
     db::{put_record, Database},
     queries::{self, Filter},
@@ -160,6 +160,118 @@ fn write_openclaw_mirror(path: &Path, thread_id: &str, turn_id: &str, input: i64
         }),
     ];
     write_jsonl(path, &lines);
+}
+
+fn append_codex_total(path: &Path, input: i64, output: i64) {
+    let mut log = fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(log, "{}", json!({
+        "timestamp":"2026-12-09T01:00:05.000Z",
+        "type":"event_msg",
+        "payload":{"type":"token_count","info":{"total_token_usage":{
+            "input_tokens":input,"output_tokens":output,"total_tokens":input + output
+        }}}
+    })).unwrap();
+}
+
+fn local_records(db: &Database) -> Vec<String> {
+    db.connection.prepare("SELECT body FROM usage_records WHERE source='local' ORDER BY item_key")
+        .unwrap().query_map([], |row| row.get(0)).unwrap()
+        .collect::<rusqlite::Result<_>>().unwrap()
+}
+
+#[tokio::test]
+async fn committed_codex_appends_reuse_full_inventory_without_losing_records_or_counts() {
+    let home = TempDir::new().unwrap();
+    let mut ledger = CachedLedger::new(home.path());
+    let dir = home.path().join(".codex/sessions");
+    let active = dir.join("active.jsonl");
+    let other = dir.join("other.jsonl");
+    write_codex_rollout(&active, "a", "turn-1", 1000, 500);
+    write_codex_rollout(&other, "b", "turn-2", 200, 100);
+    ledger.scan(2, 1800).await;
+    for i in 1..=3 {
+        append_codex_total(&active, 1000 + 10 * i, 500);
+        let live = collect_live_changes(&ledger.config, &mut ledger.cache, Some(vec![active.clone()])).await.unwrap();
+        let result = persist_with_cache(&mut ledger.db, live, &mut ledger.cache).unwrap();
+        assert_eq!((result.added, result.unchanged), (1, i as usize));
+        let next = collect_once(&ledger.config, &mut ledger.cache).await.unwrap();
+        assert!(next.records.is_empty(), "a proven append should not replay the whole client");
+        let status = next.result.sources.iter().find(|s| s.client == "codex").unwrap();
+        assert_eq!((status.files, status.records), (2, 2 + i as usize));
+        let repeated = persist_with_cache(&mut ledger.db, next, &mut ledger.cache).unwrap();
+        assert_eq!((repeated.changed, repeated.unchanged), (0, 2 + i as usize));
+        ledger.check_totals(2 + i, 1800 + 10 * i);
+    }
+
+    // No notification for the second file: discovery must still see it.
+    append_codex_total(&other, 250, 100);
+    assert_eq!(ledger.scan(6, 1880).await.added, 1);
+    let mut fresh = CachedLedger::new(home.path());
+    fresh.db = Database::open(&home.path().join("fresh-db")).unwrap();
+    fresh.scan(6, 1880).await;
+    assert_eq!(local_records(&ledger.db), local_records(&fresh.db));
+}
+
+#[tokio::test]
+async fn price_refresh_preserves_the_committed_prefix_and_prices_the_append() {
+    use tokenory::pricing::{active_snapshot, initialize, save_snapshot};
+    let home = TempDir::new().unwrap();
+    let mut ledger = CachedLedger::new(home.path());
+    initialize(&mut ledger.db).unwrap();
+    let file = home.path().join(".codex/sessions/active.jsonl");
+    write_codex_rollout(&file, "a", "turn-1", 1000, 500);
+    ledger.scan(1, 1500).await;
+    let original = local_records(&ledger.db).pop().unwrap();
+    let (old_id, mut prices) = active_snapshot(&ledger.db.connection).unwrap().unwrap();
+    prices.created_at = "2026-12-25T21:00:00Z".into();
+    let new_id = save_snapshot(&mut ledger.db, prices).unwrap();
+    assert_ne!(old_id, new_id);
+    append_codex_total(&file, 1010, 500);
+    let live = collect_live_changes(&ledger.config, &mut ledger.cache, Some(vec![file]))
+        .await.unwrap();
+    let result = persist_with_cache(&mut ledger.db, live, &mut ledger.cache).unwrap();
+    assert_eq!((result.added, result.unchanged), (1, 1));
+    ledger.check_totals(2, 1510);
+    let records = local_records(&ledger.db);
+    assert!(records.contains(&original));
+    let added = records.iter().find(|r| **r != original).unwrap();
+    let row: UsageRecord = serde_json::from_str(added).unwrap();
+    assert_eq!(row.price_snapshot_id.as_ref(), Some(&new_id));
+}
+
+#[tokio::test]
+async fn live_commit_cannot_hide_a_changed_tail_failed_write_or_mirror() {
+    let home = TempDir::new().unwrap();
+    let mut ledger = CachedLedger::new(home.path());
+    let thread = "0192f3a4-5b6c-7d8e-9f01-23456789abcd";
+    let file = home.path().join(format!(".codex/sessions/rollout-2026-12-09T01-00-00-{thread}.jsonl"));
+    write_codex_rollout(&file, thread, "turn-1", 1000, 500);
+    ledger.scan(1, 1500).await;
+
+    append_codex_total(&file, 1010, 500);
+    let live = collect_live_changes(&ledger.config, &mut ledger.cache, Some(vec![file.clone()])).await.unwrap();
+    append_codex_total(&file, 1020, 500);
+    persist_with_cache(&mut ledger.db, live, &mut ledger.cache).unwrap();
+    assert_eq!(ledger.scan(3, 1520).await.added, 1);
+
+    append_codex_total(&file, 1030, 500);
+    let live = collect_live_changes(&ledger.config, &mut ledger.cache, Some(vec![file.clone()])).await.unwrap();
+    ledger.db.connection.execute_batch("CREATE TRIGGER fail_live BEFORE INSERT ON usage_records BEGIN SELECT RAISE(FAIL, 'retry'); END").unwrap();
+    assert!(persist_with_cache(&mut ledger.db, live, &mut ledger.cache).is_err());
+    ledger.db.connection.execute_batch("DROP TRIGGER fail_live").unwrap();
+    assert_eq!(ledger.scan(4, 1530).await.added, 1);
+
+    let mirror = home.path().join(".openclaw/agents/main/sessions/session-1.jsonl");
+    write_openclaw_mirror(&mirror, thread, "turn-1", 1000, 500);
+    ledger.scan(5, 2580).await;
+    append_codex_total(&file, 1040, 500);
+    let live = collect_live_changes(&ledger.config, &mut ledger.cache, Some(vec![file])).await.unwrap();
+    persist_with_cache(&mut ledger.db, live, &mut ledger.cache).unwrap();
+    let next = collect_once(&ledger.config, &mut ledger.cache).await.unwrap();
+    assert!(next.records.iter().any(|r| r.client == "codex"));
+    assert!(next.records.iter().any(|r| r.client == "openclaw"));
+    persist_with_cache(&mut ledger.db, next, &mut ledger.cache).unwrap();
+    ledger.check_totals(6, 2590);
 }
 
 #[tokio::test]

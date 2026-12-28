@@ -1336,10 +1336,10 @@ final class MenuBarView: TopView {
         let unpriced: Int64
         let clients: [Client]
 
-        init(_ report: LiveUsage, _ turns: TurnPresentation?) {
+        init(_ report: LiveUsage, _ averageSpeed: Double?) {
             tokens = report.summary.tokens
             cost = report.summary.knownEstimatedCostUsd
-            speed = turns?.averageSpeed
+            speed = averageSpeed
             partialDays = report.summary.partialDays
             unpriced = report.summary.unpricedTokens
             clients = report.clients.map { Client(key: $0.key, tokens: $0.summary.tokens) }
@@ -1347,7 +1347,7 @@ final class MenuBarView: TopView {
     }
 
     private func updateReadings(notice: NSView?, key: NoticeKey?) {
-        let current = store.today.map { DisplayedReadings($0, store.todayTurns) }
+        let current = store.today.map { DisplayedReadings($0, store.todaySpeed) }
         let conversations = store.conversations.live
         if current != nil, current == displayedReadings, conversations == displayedConversations, key == displayedNotice { return }
         displayedNotice = key
@@ -1367,7 +1367,7 @@ final class MenuBarView: TopView {
             readings.addSubview(notice)
             y = notice.frame.height
         } else {
-            let summary = MenuBarSummary(summary: store.today?.summary, turns: store.today != nil ? store.todayTurns : nil)
+            let summary = MenuBarSummary(summary: store.today?.summary, averageSpeed: store.today != nil ? store.todaySpeed : nil)
             readings.addSubview(summary)
             y = summary.frame.height
         }
@@ -1857,7 +1857,7 @@ final class MenuBarSummary: TopView {
     private static let valueSlotHeight: CGFloat = 36
     private static let candidates: [CGFloat] = [21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11]
 
-    init(summary: UsageSummary?, turns: TurnPresentation?) {
+    init(summary: UsageSummary?, averageSpeed: Double?) {
         super.init(frame: NSRect(x: 0, y: 0, width: Self.available, height: Self.columnsHeight))
         let titles = [L("usage.tokens"), L("menubar.cost"), L("menubar.speed")]
         let values: [String]
@@ -1866,9 +1866,9 @@ final class MenuBarSummary: TopView {
             values = [
                 compactTokens(summary.tokens),
                 usd(summary.knownEstimatedCostUsd),
-                TurnFormat.number(turns?.averageSpeed),
+                TurnFormat.number(averageSpeed),
             ]
-            isPlaceholder = [false, summary.knownEstimatedCostUsd == nil, turns?.averageSpeed == nil]
+            isPlaceholder = [false, summary.knownEstimatedCostUsd == nil, averageSpeed == nil]
         } else {
             values = ["—", "—", "—"]
             isPlaceholder = [true, true, true]

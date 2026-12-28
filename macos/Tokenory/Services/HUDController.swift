@@ -1,4 +1,4 @@
-// [INPUT]: HUD preferences, shared usage store, display metrics, Dock cache version and drag gestures and native HUD menu tracking.
+// [INPUT]: HUD preferences, shared usage store, display metrics, Dock cache version and drag gestures, optional statistics warmup and native HUD menu tracking.
 // [OUTPUT]: Nonactivating instruments with one shared glass panel or independent cases with shared edge docking, Dock/menu-bar avoidance, and a pin captured when pointer following stops.
 // [POS]: Main-run-loop panel, stall alerts, paired interaction deadlines and motion owner; a HUD never changes the app's Dock activation policy.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -530,6 +530,7 @@ final class HUDController {
     private func handleHoverChanged(_ hovering: Bool) {
         guard visibility == .visible else { return }
         isHoveringHUD = hovering
+        if openStatistics == nil { (NSApp.delegate as? AppDelegate)?.dashboardHoverChanged(hovering) }
         if hovering {
             visibilityTask?.cancel()
             visibilityTask = nil

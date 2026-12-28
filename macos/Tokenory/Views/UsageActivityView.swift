@@ -1,6 +1,6 @@
 // [INPUT]: Aligned annual use for the current scope and per-device calendars.
 // [OUTPUT]: Native activity calendar with a Kubai close control, per-day inspection, keyboard and VoiceOver navigation.
-// [POS]: Overview annual panel. Only the weeks around changing dates are invalidated.
+// [POS]: Layer-backed card. Overview annual panel. Only the weeks around changing dates are invalidated.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 
@@ -8,7 +8,7 @@ final class UsageActivityView: OVSection {
     private let report: ActivityReport
     private let activity: UsageActivity
     private let grid: OVCalendarGrid
-    private let panel = OVBox()
+    private let panel = OVCardSurface()
     private let details = OVBox()
     var selectDay: ((String) -> Void)?
     var changed: ((String?) -> Void)?
@@ -21,9 +21,6 @@ final class UsageActivityView: OVSection {
         super.init(frame: CGRect(x: 0, y: 0, width: width, height: 1))
         title("activity.title", glyph: .activityCalendar, note: L("activity.year"))
         label(LF("activity.days", activity.activeDays), width / 2, 0, width / 2, 20, align: .right)
-        panel.surface = WorkspaceStyle.surface
-        panel.canDrawSubviewsIntoLayer = true
-        panel.bordered = true
         place(panel, 0, 36, width, 1)
         panel.place(grid, 18, 18, width - 36, ActivityCalendarLayout.height)
         grid.toggle = { [weak self] key in

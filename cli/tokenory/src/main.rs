@@ -1,6 +1,6 @@
 // [INPUT]: CLI 参数和本地账本目录。
 // [OUTPUT]: 单写者保护的账本命令、离线费率及别名目录校验。worker 和 restore 遇到写入锁争用时返回 75。
-// [POS]: 命令行入口。
+// [POS]: 命令行入口。macOS worker 使用系统分配器，IPC 在批次结束时回收空闲页。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -176,7 +176,15 @@ fn main() -> Result<ExitCode> {
         Command::Worker { stdio } => {
             anyhow::ensure!(stdio, "worker requires --stdio");
             let config = tokenory::config::Config::load(&directory)?;
-            let runtime = tokio::runtime::Runtime::new()?;
+            #[cfg(target_os = "macos")]
+            {
+                // Leave room for price refresh while the source parsers run.
+                rayon::ThreadPoolBuilder::new().num_threads(3).build_global()?;
+            }
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()?;
             let result = runtime.block_on(tokenory::ipc::run(&mut db, config));
             runtime.shutdown_timeout(std::time::Duration::from_millis(100));
             return result.map(|()| ExitCode::SUCCESS);

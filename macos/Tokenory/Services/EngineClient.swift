@@ -1,12 +1,24 @@
 // [INPUT]: Native requests and the bundled worker's JSON lines.
-// [OUTPUT]: Ordered diagnostics, recoverable startup timeouts, writer contention, typed results, per-record rates, complete device snapshots, annual recap queries, events and operation-specific timeout diagnostics.
-// [POS]: Process and request lifecycle at the native IPC boundary.
+// [OUTPUT]: Ordered diagnostics, recoverable startup timeouts, writer contention, directly decoded typed replies, per-record rates, complete device snapshots, annual recap queries, events and operation-specific timeout diagnostics.
+// [POS]: The resident client launches one compact worker. An optional statistics client forwards scoped reads and manual scans.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
 import OSLog
 
 actor EngineClient {
     private static let logger = Logger(subsystem: "ee.ryek.tokenory", category: "EngineIPC")
+
+    // Route the frame by ID without constructing a recursive JSONValue tree
+    // for each report. Stream chunks and unsolicited events keep their schema.
+    private struct Header: Decodable {
+        let version: Int
+        let id: String?
+    }
+
+    private struct Reply<Value: Decodable>: Decodable {
+        let result: Value?
+        let error: EngineError?
+    }
 
     private struct SnapshotRequest {
         let continuation: CheckedContinuation<Data, Error>
@@ -20,10 +32,63 @@ actor EngineClient {
     private var input: FileHandle?
     private var outputPipe: Pipe?
     private var errorPipe: Pipe?
-    private var pending: [String: CheckedContinuation<JSONValue, Error>] = [:]
+    private var pending: [String: CheckedContinuation<Data, Error>] = [:]
+    private var deadlines: [String: Task<Void, Never>] = [:]
     private var pendingSnapshots: [String: SnapshotRequest] = [:]
     private var generation = UUID()
     private var ready = false
+    private var dashboard: DashboardConnection?
+    private var dashboardIDs = Set<String>()
+    private var upstream: DashboardConnection?
+
+    private struct DashboardRequest: Decodable {
+        let version: Int
+        let id: String
+        let operation: String
+    }
+
+    // Dashboard controls cannot shut down or restore the shared writer.
+    private static let dashboardOperations: Set<String> = [
+        "overview", "activity", "status", "scan", "turnSpeed", "turnAnalytics", "liveUsage",
+        "conversationReport", "conversations", "detailPage", "recordPricing", "priceSnapshot",
+        "agentWorkHistory", "insightContext", "sources"
+    ]
+
+    func attachDashboard(_ link: DashboardConnection) {
+        dashboardIDs.removeAll()
+        dashboard = link
+    }
+
+    func detachDashboard(_ link: DashboardConnection) {
+        guard dashboard === link else { return }
+        dashboard = nil
+        dashboardIDs.removeAll()
+    }
+
+    func forwardDashboardRequest(_ data: Data, from link: DashboardConnection) {
+        guard dashboard === link, process?.isRunning == true, let input, data.count <= 1_048_576,
+              let request = try? JSONDecoder().decode(DashboardRequest.self, from: data),
+              request.version == 1, UUID(uuidString: request.id) != nil,
+              Self.dashboardOperations.contains(request.operation),
+              pending[request.id] == nil, pendingSnapshots[request.id] == nil,
+              dashboardIDs.count < 256, dashboardIDs.insert(request.id).inserted else {
+            link.disconnect()
+            return
+        }
+        var line = data
+        line.append(10)
+        do { try input.write(contentsOf: line) } catch { link.disconnect() }
+    }
+
+    func useHost(_ link: DashboardConnection) {
+        upstream = link
+    }
+
+    func receiveFromHost(_ data: Data) {
+        guard upstream != nil else { return }
+        receive(data, generation: generation)
+    }
+
     private let helper: URL
     private let directory: URL
     let requestTimeout: Duration
@@ -35,11 +100,16 @@ actor EngineClient {
     }
 
     func start() throws {
+        if DashboardConnection.isChild || upstream != nil { return }
         if process?.isRunning == true { return }
         let token = UUID(); generation = token; ready = false
         guard FileManager.default.isExecutableFile(atPath: helper.path) else { throw EngineError(code: "missingHelper", message: L("error.missing_helper")) }
         let child = Process(); let stdin = Pipe(); let stdout = Pipe(); let stderr = Pipe()
         child.executableURL = helper
+        // Direct launches (including Xcode) bypass the app's LSEnvironment.
+        var environment = ProcessInfo.processInfo.environment
+        if environment["MallocSpaceEfficient"] == nil { environment["MallocSpaceEfficient"] = "1" }
+        child.environment = environment
         child.arguments = ["--data-dir", directory.path, "worker", "--stdio"]
         child.standardInput = stdin; child.standardOutput = stdout; child.standardError = stderr
         let (chunks, sink) = AsyncStream<Data>.makeStream()
@@ -84,22 +154,31 @@ actor EngineClient {
         }
     }
 
-    func request(_ operation: String, payload: JSONValue = .object([:])) async throws -> JSONValue {
+    nonisolated func request(_ operation: String, payload: JSONValue = .object([:])) async throws -> JSONValue {
+        try await request(operation, payload: payload, as: JSONValue.self)
+    }
+
+    private func requestData(_ request: EngineRequest) async throws -> Data {
+        defer { deadlines.removeValue(forKey: request.id)?.cancel() }
+        return try await withCheckedThrowingContinuation { continuation in
+            pending[request.id] = continuation
+            do { try send(request) }
+            catch { pending.removeValue(forKey: request.id)?.resume(throwing: error) }
+        }
+    }
+
+    nonisolated func request<Result: Decodable & Sendable>(_ operation: String, payload: JSONValue = .object([:]), as type: Result.Type) async throws -> Result {
         let request = EngineRequest(id: UUID().uuidString, operation: operation, payload: payload)
         do {
-            return try await withCheckedThrowingContinuation { continuation in
-                pending[request.id] = continuation
-                do { try send(request) }
-                catch { pending.removeValue(forKey: request.id)?.resume(throwing: error) }
-            }
+            let data = try await requestData(request)
+            let reply = try JSONDecoder().decode(Reply<Result>.self, from: data)
+            if let error = reply.error { throw error }
+            guard let result = reply.result else { throw EngineError(code: "protocol", message: L("error.protocol")) }
+            return result
         } catch let error as EngineError {
             Self.logger.error("Request failed: operation=\(operation, privacy: .public) detail=\(error.message, privacy: .private)")
             throw EngineError(code: error.code, message: error.message, operation: operation)
         }
-    }
-
-    func request<Result: Decodable & Sendable>(_ operation: String, payload: JSONValue = .object([:]), as type: Result.Type) async throws -> Result {
-        try await request(operation, payload: payload).decode(type)
     }
 
     func recordPricing(for record: UsageDetail) async throws -> RecordPricing {
@@ -125,6 +204,7 @@ actor EngineClient {
     private func requestSnapshotData() async throws -> Data {
         try Task.checkCancellation()
         let request = EngineRequest(id: UUID().uuidString, operation: "deviceUsageSnapshot", payload: .object(["stream": .bool(true)]))
+        defer { deadlines.removeValue(forKey: request.id)?.cancel() }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 pendingSnapshots[request.id] = SnapshotRequest(continuation: continuation)
@@ -137,13 +217,17 @@ actor EngineClient {
     }
 
     private func send(_ request: EngineRequest) throws {
-        guard process?.isRunning == true, let input else { throw EngineError(code: "stopped", message: L("error.stopped")) }
         var data = try JSONEncoder().encode(request)
-        data.append(10)
-        try input.write(contentsOf: data)
+        if let upstream {
+            upstream.forward(data)
+        } else {
+            guard process?.isRunning == true, let input else { throw EngineError(code: "stopped", message: L("error.stopped")) }
+            data.append(10)
+            try input.write(contentsOf: data)
+        }
         let id = request.id
         let operation = request.operation
-        Task { [weak self, requestTimeout] in
+        deadlines[id] = Task { [weak self, requestTimeout] in
             do { try await Task.sleep(for: requestTimeout) } catch { return }
             await self?.expire(id, operation: operation)
         }
@@ -158,6 +242,7 @@ actor EngineClient {
     }
 
     func stop() async {
+        dashboard?.disconnect()
         guard let child = process else { return }
         try? input?.close(); input = nil
         // EOF is the shutdown contract. Waiting is asynchronous and bounded.
@@ -191,15 +276,24 @@ actor EngineClient {
     private func receive(_ data: Data, generation token: UUID) {
         guard token == generation else { return }
         do {
+            let header = try JSONDecoder().decode(Header.self, from: data)
+            guard header.version == 1 else { throw EngineError(code: "version", message: L("error.version")) }
+            if let id = header.id, dashboardIDs.remove(id) != nil {
+                dashboard?.forward(data)
+                return
+            }
+            if let id = header.id, let continuation = pending.removeValue(forKey: id) {
+                continuation.resume(returning: data)
+                return
+            }
+            // Stale requests can finish after the client has gone away. Avoid
+            // decoding an entire discarded report as a recursive JSON value.
+            if let id = header.id, pendingSnapshots[id] == nil { return }
             let message = try JSONDecoder().decode(EngineEnvelope.self, from: data)
-            guard message.version == 1 else { throw EngineError(code: "version", message: L("error.version")) }
             if let id = message.id, pendingSnapshots[id] != nil {
                 try receiveSnapshot(message, id: id)
-            } else if let id = message.id, let continuation = pending.removeValue(forKey: id) {
-                if let error = message.error { continuation.resume(throwing: error) }
-                else if let result = message.result { continuation.resume(returning: result) }
-                else { continuation.resume(throwing: EngineError(code: "protocol", message: L("error.protocol"))) }
             } else if message.event != nil {
+                dashboard?.forward(data)
                 if message.event == "ready" { ready = true }
                 eventSink.yield(message)
             }
@@ -245,6 +339,8 @@ actor EngineClient {
         snapshot?.continuation.resume(throwing: error)
     }
     private func failPending(_ error: EngineError) {
+        dashboard?.disconnect()
+        dashboardIDs.removeAll()
         for continuation in pending.values { continuation.resume(throwing: error) }
         pending.removeAll()
         for request in pendingSnapshots.values { request.continuation.resume(throwing: error) }

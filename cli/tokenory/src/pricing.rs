@@ -1,6 +1,6 @@
 // [INPUT]: 读取 UsageRecord、官方费率、按工具区分的模型别名和 SQLite 账本。
 // [OUTPUT]: 提供价格快照、逐请求及订阅等价估算、明细有效单价、按模型归档的上下文分档和缓存净节省。别名按快照保留原始 ID 和官方定价规则，首次补价前备份。
-// [POS]: 保存可追溯的计价依据。重估预览依次读取筛选后的原始记录，仅在用户确认后写入账本。
+// [POS]: 新增条目按需加载本地价格索引。保存可追溯的计价依据。重估预览依次读取筛选后的原始记录，仅在用户确认后写入账本。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     db::{advance_revision, put_record, Database},
@@ -692,6 +692,11 @@ pub(crate) fn save_snapshot_with_feeds(
         advance_revision(&tx)?;
     }
     tx.commit()?;
+    if changes.is_empty() {
+        if let Some(cache) = &mut db.persisted_records {
+            cache.prices_refreshed(&id);
+        }
+    }
     Ok(id)
 }
 pub fn load_snapshot(db: &rusqlite::Connection, id: &str) -> Result<PriceSnapshot> {
@@ -779,6 +784,32 @@ pub(crate) fn snapshot_with_feeds<'a>(
     feeds: impl IntoIterator<Item = &'a crate::remote_pricing::Feed>,
     aliases: &AliasFeed,
 ) -> Result<PriceSnapshot> {
+    build_snapshot(db, Some(service), feeds, aliases, None)
+}
+
+pub(crate) fn cached_service() -> PricingService {
+    PricingService::load_cached_any_age()
+        .unwrap_or_else(|| PricingService::new(Default::default(), Default::default()))
+}
+
+/// Ordinary scans extend only missing entries. Construct the upstream lookup
+/// index only if the local catalog and aliases cannot resolve a new model.
+pub(crate) fn additions(db: &Database, current: &PriceSnapshot, service: Option<&PricingService>) -> Result<PriceSnapshot> {
+    use crate::remote_pricing::{cached, Channel};
+    let standard = cached(&db.connection, Channel::Standard)?;
+    let tiers = cached(&db.connection, Channel::Tiers)?;
+    let aliases = AliasFeed::cached_or_bundled(&db.connection)?;
+    build_snapshot(db, service, standard.iter().chain(&tiers), &aliases, Some(current))
+}
+
+fn build_snapshot<'a>(
+    db: &Database,
+    service: Option<&PricingService>,
+    feeds: impl IntoIterator<Item = &'a crate::remote_pricing::Feed>,
+    aliases: &AliasFeed,
+    existing: Option<&PriceSnapshot>,
+) -> Result<PriceSnapshot> {
+    let lazy_service = std::cell::OnceCell::new();
     let mut bundled = PriceSnapshot::bundled_base();
     for feed in feeds {
         let at = chrono::DateTime::parse_from_rfc3339(&bundled.created_at)?;
@@ -812,8 +843,7 @@ pub(crate) fn snapshot_with_feeds<'a>(
         rows
     };
     for (provider, model, usage) in rows {
-        if p.entries
-            .iter()
+        if p.entries.iter().chain(existing.into_iter().flat_map(|p| &p.entries))
             .any(|e| e.provider == provider && e.model == model)
         {
             continue;
@@ -867,6 +897,7 @@ pub(crate) fn snapshot_with_feeds<'a>(
             p.entries.push(entry);
             continue;
         }
+        let service = service.unwrap_or_else(|| lazy_service.get_or_init(cached_service));
         let resolved = if provider_unknown || subscription {
             ["litellm", "models.dev"]
                 .into_iter()

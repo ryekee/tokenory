@@ -1,10 +1,12 @@
 // [INPUT]: The signed app's bilingual notice and the result of the Sparkle installation.
 // [OUTPUT]: An independent, nonactivating introduction or persistent recovery with retry and download.
-// [POS]: The preview uses a sample daily conversation summary. No usage subscriptions or remote content.
+// [POS]: The static example shows a local link to Overview. No usage subscriptions or remote content.
 import AppKit
 import SwiftUI
 
 struct UpdateNotice: Decodable {
+    static let overviewExample = "tokenory://overview"
+
     struct Copy: Decodable {
         let title, body: String
     }
@@ -277,34 +279,19 @@ private struct NoticeCloseButton: View {
 
 private struct NoticeHero: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 7) {
-                Image("Duo-messages-square").resizable().frame(width: 21, height: 21)
-                Text(L("range.today")).font(.headline)
-                Text(LF("conversation.requests", Int64(12))).font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                Text(L("notice.daily_example")).font(.caption).foregroundStyle(.secondary)
-            }
-            Divider()
-            HStack {
-                metric(L("usage.tokens"), compactTokens(243441))
-                Spacer()
-                metric(L("menubar.cost"), usd(0.44))
-                Spacer()
-                metric(L("turns.average_speed"), ConversationText.speed(28.8))
-            }
+        HStack(spacing: 6) {
+            Text(verbatim: UpdateNotice.overviewExample)
+                .font(.system(size: 14, weight: .medium, design: .monospaced))
+                .lineLimit(1).minimumScaleFactor(0.7)
+            Spacer(minLength: 0)
+            Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityHidden(true)
+            Spacer(minLength: 0)
+            Image("Duo-layout-dashboard").resizable().frame(width: 21, height: 21).accessibilityHidden(true)
+            Text(L("nav.overview")).font(.headline).fixedSize()
         }
         .padding(14)
         .background(.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
         .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    private func metric(_ title: String, _ reading: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(reading).font(.system(size: 17, weight: .semibold, design: .rounded)).monospacedDigit()
-        }
-        .lineLimit(1).minimumScaleFactor(0.8)
+        .accessibilityElement(children: .combine)
     }
 }

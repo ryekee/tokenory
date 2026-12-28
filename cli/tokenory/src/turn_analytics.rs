@@ -1,6 +1,6 @@
 // [INPUT]: Native transcripts, agent databases, and the client catalog.
-// [OUTPUT]: Completed turns, main and child activity snapshots, local titles, timing and source capabilities.
-// [POS]: Additional-client parsing boundary; never retain message or tool content.
+// [OUTPUT]: Weighted menu speed for a half-open interval. Completed turns, main and child activity snapshots, local titles, timing, local-day speed and source capabilities.
+// [POS]: Shared rollouts use a separate temporary cache. Database inputs still track their WAL.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 mod antigravity;
 mod cline;
@@ -20,7 +20,7 @@ use crate::{
 };
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OpenFlags};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -58,7 +58,7 @@ struct Pending {
 }
 /// One main turn per session and source. Keep terminal observations so an older
 /// open turn cannot resurface after a new one has finished.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TurnActivity {
     pub fast: bool,
     pub turn_id: String,
@@ -76,7 +76,7 @@ impl TurnActivity {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct ParseOutcome {
     pub turns: Vec<CodexTurn>,
     pub invalidated_ids: Vec<String>,
@@ -1236,10 +1236,21 @@ type CachedOutcome = (FileSignature, ParseOutcome);
 
 #[derive(Default)]
 pub struct Cache {
+    openclaw_rollouts: crate::rollout_cache::RolloutCache,
     files: HashMap<(String, PathBuf), CachedOutcome>,
 }
 impl Cache {
     pub fn read(&mut self, client: &str, path: &Path) -> Result<ParseOutcome> {
+        // The OpenClaw scan also sees the user's entire Codex history. Even
+        // empty results are worth caching, but not a heap entry per session.
+        // Keep this cache separate from Codex: the same file has two owners'
+        // interpretations. Database reads below must still include the WAL.
+        if client == "openclaw"
+            && matches!(path.extension().and_then(|s| s.to_str()), Some("jsonl" | "zst"))
+            && path.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.starts_with("rollout-"))
+        {
+            return self.openclaw_rollouts.read(path, || parse_openclaw_turns(path));
+        }
         let signature = || -> Result<FileSignature> {
             let mut paths = vec![path.to_owned()];
             if matches!(
@@ -1434,6 +1445,31 @@ pub(crate) fn selected_titles(
         }
         _ => HashMap::new(),
     }
+}
+
+/// Menu speed uses every completed turn starting in the local day. Weight by
+/// elapsed time, including estimated durations, just like TurnPresentation.
+pub(crate) fn average_speed(db: &Connection, from_ms: i64, to_ms: i64) -> Result<Option<f64>> {
+    ensure!(from_ms < to_ms, "speed window must have ordered bounds");
+    Ok(db.prepare_cached(
+        "SELECT total(json_extract(body,'$.generatedTokens')) * 1000.0
+                / nullif(total(json_extract(body,'$.durationMs')),0)
+         FROM codex_turns
+         WHERE json_extract(body,'$.startMs')>=?1 AND json_extract(body,'$.startMs')<?2",
+    )?.query_row(params![from_ms, to_ms], |row| row.get(0))?)
+}
+
+#[test]
+fn menu_speed_weights_completed_turns_in_half_open_window() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE codex_turns(body TEXT)").unwrap();
+    for (start, tokens, duration) in [(9, 999, 10), (10, 20, 500), (19, 30, 1500), (20, 999, 10)] {
+        let body = serde_json::json!({"startMs":start,"generatedTokens":tokens,"durationMs":duration});
+        c.execute("INSERT INTO codex_turns VALUES (?1)", [body.to_string()]).unwrap();
+    }
+    assert_eq!(average_speed(&c, 10, 20).unwrap(), Some(25.0));
+    assert_eq!(average_speed(&c, 21, 22).unwrap(), None);
+    assert!(average_speed(&c, 10, 10).is_err());
 }
 
 pub fn query(db: &mut Database, f: &Filter) -> Result<Report> {
