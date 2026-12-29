@@ -1,6 +1,6 @@
 // [INPUT]: Metadata, user input and attributed resumptions from plain and compressed Codex rollouts.
 // [OUTPUT]: Owned threads, spawn evidence, user turns and separately flagged live continuations and child progress.
-// [POS]: Log decoding and temporary activity cache. User messages are read only to recognize legacy input and are never retained.
+// [POS]: Log decoding and versioned activity cache. User messages are read only to recognize legacy input and are never retained.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use anyhow::Result;
 use serde_json::Value;
@@ -69,7 +69,7 @@ impl Outcome {
 }
 
 #[derive(Default)]
-pub(crate) struct Cache(crate::rollout_cache::RolloutCache);
+pub(crate) struct Cache(pub(crate) crate::rollout_cache::RolloutCache);
 
 impl Cache {
     pub(crate) fn read(&mut self, path: &Path) -> Result<Option<ThreadActivity>> {

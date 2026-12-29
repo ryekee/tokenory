@@ -1,6 +1,6 @@
 // [INPUT]: AppKit windows, fixture reports, collection states and native assets.
 // [OUTPUT]: Verify hover-only dismissal and sidebar spacing, mobile sharing, copy layout, QR and version dismissal, menu rotation and disclosure in native windows, status item sizing, labels, layout, theme colors and interaction state.
-// [POS]: Native presentation and window lifecycle regressions.
+// [POS]: Native presentation, trend redraw, bounded record restoration and window lifecycle regressions.
 import AppKit
 import CoreImage
 import CoreText
@@ -1066,6 +1066,48 @@ final class PresentationDataTests: XCTestCase {
                      knownEstimatedCostUsd: cost, unpricedTokens: cost == nil ? tokens : 0,
                      costStatus: cost == nil ? "unknown" : "complete", recordCount: 1, activeDays: 1, partialDays: 0, requests: 1)
     }
+    @MainActor func testTrendRedrawsCachedLabelsAndGridInTheCurrentAppearance() throws {
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let days = ["2026-01-01", "2026-01-02"].map { UsageGroup(key: $0, summary: summary(100, cost: 1)) }
+        let report = UsageReport(revision: 1, summary: summary(200, cost: 2), daily: days, clients: [], providers: [],
+                                 models: [], details: [], hourly: nil)
+        let marks = DashboardChartMarks.PlotView()
+        let chart = UsageTrendChart(width: 640, report: report, local: report, remote: [:], scope: .local,
+                                    timeZone: store.systemTimeZone, filter: .init(from: days[0].key, to: days[1].key),
+                                    store: store, marks: marks, transition: DashboardPlotTransition(), pinned: nil, animate: false)
+
+        // Draw only the chart's vector layer. The plot marks are independent subviews.
+        func pixels(in region: CGRect, dirty: CGRect) throws -> Data {
+            let context = try XCTUnwrap(CGContext(data: nil, width: Int(region.width), height: Int(region.height),
+                                                  bitsPerComponent: 8, bytesPerRow: Int(region.width) * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.translateBy(x: -region.minX, y: region.maxY)
+            context.scaleBy(x: 1, y: -1)
+            context.clear(region)
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+            chart.effectiveAppearance.performAsCurrentDrawingAppearance { chart.draw(dirty) }
+            return Data(bytes: try XCTUnwrap(context.data), count: context.bytesPerRow * context.height)
+        }
+
+        let plot = marks.frame
+        let label = CGRect(x: 0, y: floor(plot.midY) - 9, width: floor(plot.minX), height: 20)
+        let grid = CGRect(x: 100, y: floor(plot.midY) - 2, width: 300, height: 5)
+        for region in [label, grid] {
+            chart.appearance = NSAppearance(named: .aqua)
+            let light = try pixels(in: region, dirty: chart.bounds)
+            XCTAssertTrue(light.contains { $0 != 0 })
+            XCTAssertEqual(try pixels(in: region, dirty: region), light)
+            chart.appearance = NSAppearance(named: .darkAqua)
+            let dark = try pixels(in: region, dirty: region)
+            XCTAssertTrue(dark.contains { $0 != 0 })
+            XCTAssertNotEqual(dark, light)
+            XCTAssertEqual(try pixels(in: region, dirty: chart.bounds), dark)
+            XCTAssertTrue(try pixels(in: region, dirty: .init(x: 0, y: 0, width: 50, height: 10)).allSatisfy { $0 == 0 })
+        }
+    }
+
     func testHourlyPlotPreservesUnknownCostsAndFutureHours() {
         let hours = HourlyUsage(buckets: [
             UsageGroup(key: "2026-11-06T00:00:00+08:00", summary: summary(100, cost: nil)),
@@ -1216,6 +1258,34 @@ final class PresentationDataTests: XCTestCase {
         store.turnAnalytics = TurnPresentation(report: .init(revision: 1, models: [], turns: []))
         store.turnsLoading = true
         XCTAssertEqual(size(isSpeed: true), initial)
+    }
+
+    @MainActor func testRecordRestorationConstrainsBothAxesWhenTheWindowOrRowsChange() throws {
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let usage = summary(100, cost: 1)
+        let rows = (0..<24).map { index in
+            UsageDetail(source: "test", batchId: "batch", key: String(index), client: "codex", provider: "openai",
+                        model: "m", date: "2026-12-02", timezone: nil, sessionId: nil, timestampMs: nil,
+                        tokens: usage.tokenBreakdown, requests: 1, sourceCostUsd: nil, estimatedCostUsd: nil,
+                        costBasis: nil, priceSnapshotId: nil, metadata: .null)
+        }
+        let report = UsageReport(revision: 1, summary: usage, daily: [], clients: [], providers: [],
+                                 models: [], details: rows, hourly: nil)
+        let workspace = RecordWorkspace(store: store, report: report, openDatePicker: {})
+        workspace.frame = .init(x: 0, y: 0, width: 400, height: 360)
+        workspace.layoutSubtreeIfNeeded()
+        func restore(_ point: NSPoint) -> NSPoint {
+            workspace.restore(.init(filter: store.reportSelection, position: point, selectedID: nil))
+            return workspace.restoration().position
+        }
+        XCTAssertEqual(restore(.init(x: -30, y: -60)), .zero)
+        let end = restore(.init(x: 10_000, y: 10_000))
+        XCTAssertGreaterThan(end.x, 0)
+        XCTAssertGreaterThan(end.y, 0)
+        XCTAssertLessThanOrEqual(end.x, 512)
+        XCTAssertLessThanOrEqual(end.y, 24 * 39)
+        workspace.frame.size = .init(width: 760, height: 1400)
+        XCTAssertEqual(restore(end), .zero)
     }
 
     @MainActor func testRecordsFooterKeepsItsHeightNearTheWrapThreshold() {

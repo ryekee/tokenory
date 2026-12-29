@@ -1,13 +1,13 @@
 # macos/Tokenory/Services/
 > L2 | Parent: ../../../AGENTS.md
 
-独立统计进程用 navigate 和 navigationResult 传递本地请求 ID、目标与结果。回调 URL 只由主进程处理。
+独立统计进程用 navigate 和 navigationResult 传递本地请求 ID、目标与结果。回调 URL 只由主进程处理。visible 只表示窗口已显示。开启同步后，主进程接收导航状态和窗口可见性，隐藏的窗口保持隐藏。
 
 DashboardConnection.swift 通过标准输入继承双向 Unix 套接字。控制消息和 worker 帧按发送顺序分行传输。DashboardInbox 在窗口启动期间暂存控制消息，主线程按接收顺序处理，解码和创建视图时不持锁。EngineClient 仅将受支持的统计查询和手动扫描交给主进程已有的 worker，按请求 ID 返回原始字节，并向子进程转发事件。HUDController 在独立统计实验中区分短暂经过与有意停留。
 
 DeviceCloudSync.swift 按授权与账本版本批量更新年度资产，去掉子代理名称，复用未变化的历史文件，单机撤回时删除全部关联资产。
 UserFacingError.swift: 将本地文件、采集、导入导出和用量读取失败转换为对应操作指引。
-EngineClient.swift: 启动 worker 时补齐 MallocSpaceEfficient 并保留显式环境配置。普通回复按请求 ID 分派并直接解码目标类型，完成时取消超时任务。按顺序读取退出诊断，启动超时仅停止未就绪的 worker。保留请求操作名，隔离底层错误。区分账本占用与其他退出原因，按需探测写入锁。Rust worker 生命周期、IPC 请求和事件。使用选中的完整记录请求有效单价。按请求 ID 拼接有序快照分块，校验结束计数，在取消、超时或 worker 结束时释放请求。超时将操作名和请求 ID 写入 macOS 统一日志的 `ee.ryek.tokenory / EngineIPC`，不记录请求数据。
+EngineClient.swift: 启动 worker 和独立统计进程时补齐 MallocSpaceEfficient 并保留显式环境配置。按连接代次拒绝迟到的旧连接。普通回复按请求 ID 分派并直接解码目标类型，完成时取消超时任务。按顺序读取退出诊断，启动超时仅停止未就绪的 worker。保留请求操作名，隔离底层错误。区分账本占用与其他退出原因，按需探测写入锁。Rust worker 生命周期、IPC 请求和事件。使用选中的完整记录请求有效单价。按请求 ID 拼接有序快照分块，校验结束计数，在取消、超时或 worker 结束时释放请求。超时将操作名和请求 ID 写入 macOS 统一日志的 `ee.ryek.tokenory / EngineIPC`，不记录请求数据。
 DeviceCloudSync.swift: CloudFailure 区分账号限制、断网、配额与校验错误。私有 CloudKit 设备汇总、发布顺序、远端资产校验缓存。停传阻止新上传，确认前等待已提交的上传结束。明确区分新删除与核实上次删除；持久保留远端撤销状态。
 DeviceCloudErrors.xcstrings: 依照应用所选中英文显示同步与账号错误。
 LoginItemService.swift: 系统登录启动状态与操作。

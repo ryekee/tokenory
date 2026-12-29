@@ -228,8 +228,11 @@ fn cache_reuses_unchanged_file_and_refreshes_changed_file() {
         .join("\n");
     std::fs::write(&path, &body).unwrap();
     let mut cache = Cache::default();
-    assert_eq!(cache.read(&path).unwrap().len(), 1);
+    let expected = cache.read(&path).unwrap();
+    assert_eq!(expected.len(), 1);
+    assert_eq!(cache.read(&path).unwrap(), expected);
     let metadata = std::fs::metadata(&path).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
     std::fs::write(&path, " ".repeat(body.len())).unwrap();
     std::fs::File::options()
         .write(true)
@@ -237,11 +240,13 @@ fn cache_reuses_unchanged_file_and_refreshes_changed_file() {
         .unwrap()
         .set_times(std::fs::FileTimes::new().set_modified(metadata.modified().unwrap()))
         .unwrap();
-    assert_eq!(
-        cache.read(&path).unwrap().len(),
-        1,
-        "same metadata must reuse parsed turns"
+    #[cfg(unix)]
+    assert!(
+        cache.read(&path).unwrap().is_empty(),
+        "a same-length rewrite with restored mtime still changes ctime"
     );
+    std::fs::write(&path, &body).unwrap();
+    assert_eq!(cache.read(&path).unwrap(), expected);
     std::fs::write(&path, "").unwrap();
     assert!(cache.read(&path).unwrap().is_empty());
 }

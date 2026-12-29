@@ -1,12 +1,12 @@
 // [INPUT]: A local worker, the signed private CloudKit store and the selected reporting period.
-// [OUTPUT]: Named annual sources with ordinary snapshot fallback, revision-matched annual uploads, range-scoped insight inputs, named device scopes, per-device filter catalogs and reports, background-built reports and localized iCloud recovery guidance.
+// [OUTPUT]: Named annual sources with ordinary snapshot fallback, revision-matched annual uploads for years with local snapshot usage, range-scoped insight inputs, named device scopes, compact local and remote filter catalogs and reports, background-built reports and localized iCloud recovery guidance.
 // [POS]: Sync continues without building dashboard projections while the window is hidden.
 import CloudKit
 import Foundation
 import Observation
 import OSLog
 
-struct DeviceFilterCatalog: Sendable {
+struct DeviceFilterCatalog: Decodable, Sendable {
     let clients: [UsageGroup]
     let providers: [UsageGroup]
     let models: [UsageGroup]
@@ -49,13 +49,13 @@ private struct DeviceAnnualProjection: Sendable {
 final class DeviceSyncStore {
     private let service: DeviceCloudSync
     private let loadSnapshot: @Sendable () async throws -> DeviceUsageSnapshot
-    typealias RecapLoader = @Sendable () async throws -> [AnnualRecapDevicePayload]
-    private let loadRecaps: RecapLoader?
+    typealias RecapLoader = @Sendable (Int) async throws -> AnnualRecapDevicePayload
+    private let loadRecap: RecapLoader?
     @ObservationIgnored private var publishedRecaps: (revision: Int64, year: Int)?
     @ObservationIgnored private var recapTask: Task<Void, Never>?
     @ObservationIgnored private var nextRecapAttempt = ContinuousClock.now
     @ObservationIgnored var remoteRecapsChanged: (() -> Void)?
-    @ObservationIgnored private var recapPublication: DeviceCloudPublication?
+    @ObservationIgnored private var recapPublication: (token: DeviceCloudPublication, batch: RecapBatch)?
     let availableForLedger: Bool
     private(set) var enabled: Bool
     private(set) var busy = false
@@ -111,10 +111,10 @@ final class DeviceSyncStore {
         }
     }
 
-    func filterCatalogs(for scope: OverviewDeviceScope, local: UsageReport?) -> [DeviceFilterCatalog] {
+    func filterCatalogs(for scope: OverviewDeviceScope, local: DeviceFilterCatalog?) -> [DeviceFilterCatalog] {
         switch scope {
-        case .all: (local.map { [DeviceFilterCatalog($0)] } ?? []) + sources.map(\.catalog)
-        case .local: local.map { [DeviceFilterCatalog($0)] } ?? []
+        case .all: (local.map { [$0] } ?? []) + sources.map(\.catalog)
+        case .local: local.map { [$0] } ?? []
         case .remote(let id): sources.first { $0.id == id }.map { [$0.catalog] } ?? []
         }
     }
@@ -155,22 +155,15 @@ final class DeviceSyncStore {
     convenience init(engine: EngineClient, usesDefaultLedger: Bool) {
         self.init(service: DeviceCloudSync(),
                   availableForLedger: usesDefaultLedger && ProcessInfo.processInfo.environment["TOKENORY_TESTING"] != "1",
-                  loadRecaps: {
-            var payloads: [AnnualRecapDevicePayload] = []
-            for year in try await engine.availableRecapYears() {
-                try Task.checkCancellation()
-                payloads.append(try await engine.annualRecap(year: year))
-            }
-            return payloads
-        }) {
+                  loadRecap: { try await engine.annualRecap(year: $0) }) {
             try await engine.deviceUsageSnapshot()
         }
     }
 
     init(service: DeviceCloudSync, availableForLedger: Bool = true,
-         loadRecaps: RecapLoader? = nil,
+         loadRecap: RecapLoader? = nil,
          loadSnapshot: @escaping @Sendable () async throws -> DeviceUsageSnapshot) {
-        self.loadRecaps = loadRecaps
+        self.loadRecap = loadRecap
         self.loadSnapshot = loadSnapshot
         self.service = service
         self.availableForLedger = availableForLedger
@@ -425,24 +418,54 @@ final class DeviceSyncStore {
             }
         }
         if let publication, uploadPending, let snapshot = snapshots[id] {
-            let data = try await Task.detached(priority: .utility) {
+            let (data, batch) = try await Task.detached(priority: .utility) {
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.sortedKeys]
-                return try encoder.encode(snapshot)
+                return (try encoder.encode(snapshot), RecapBatch(snapshot))
             }.value
             guard ticket == generation else { return }
             try await service.publish(data, revision: snapshot.revision, publication: publication)
             guard ticket == generation else { return }
             uploadPending = false
-            recapPublication = publication
+            recapPublication = batch.map { (publication, $0) }
         }
         scheduleRecaps(ticket: ticket)
+    }
+
+    struct RecapBatch: Sendable {
+        let revision: Int64
+        let years: [Int]
+
+        // Local buckets sum nonnegative effective usage on the same Beijing dates as
+        // annual_recap::years_in. A zero-token record alone does not qualify a year.
+        init?(_ snapshot: DeviceUsageSnapshot) {
+            guard snapshot.schemaVersion == 1, snapshot.timezone == DeviceUsageSnapshot.reportingTimezone else { return nil }
+            revision = snapshot.revision
+            var years = Set<Int>()
+            for bucket in snapshot.buckets where bucket.summary.tokens > 0 {
+                guard let year = Int(bucket.date.prefix(4)) else { return nil }
+                if year > 0 { years.insert(year) }
+            }
+            self.years = years.sorted(by: >)
+        }
+
+        func load(using loadRecap: RecapLoader) async throws -> [AnnualRecapDevicePayload] {
+            var payloads: [AnnualRecapDevicePayload] = []
+            for year in years {
+                try Task.checkCancellation()
+                let payload = try await loadRecap(year)
+                guard payload.revision == revision else { throw DeviceCloudError.staleRevision }
+                payloads.append(payload)
+            }
+            return payloads
+        }
     }
 
     // A busy ledger can change several times per minute. Let the overview publish first,
     // then coalesce annual reads without delaying downloads, retries or pause.
     private func scheduleRecaps(ticket: Int) {
-        guard enabled, let loadRecaps, let publication = recapPublication, let revision = snapshots[service.deviceID]?.revision,
+        guard enabled, let loadRecap, let (publication, batch) = recapPublication,
+              let revision = snapshots[service.deviceID]?.revision, revision == batch.revision,
               recapTask == nil, ContinuousClock.now >= nextRecapAttempt else { return }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: DeviceUsageSnapshot.reportingTimezone)!
@@ -452,7 +475,7 @@ final class DeviceSyncStore {
         recapTask = Task(priority: .utility) { [weak self, service] in
             defer { if self?.generation == ticket { self?.recapTask = nil } }
             do {
-                let payloads = try await loadRecaps()
+                let payloads = try await batch.load(using: loadRecap)
                 guard self?.generation == ticket, !Task.isCancelled else { return }
                 try await service.replaceAnnualRecaps(payloads, revision: revision, publication: publication, currentYear: year)
                 guard self?.generation == ticket, !Task.isCancelled else { return }

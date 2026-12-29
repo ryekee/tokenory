@@ -1,5 +1,5 @@
 // [INPUT]: Daily client and model aggregates for the selected scope and annual range.
-// [OUTPUT]: Native stacked model history, pinned dates and delayed readouts.
+// [OUTPUT]: Native stacked model history, pinned dates, delayed readouts and lazy layout readiness.
 // [POS]: Layer-backed card. Annual overview chart. Paths are built on demand and reused during inspection.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -18,7 +18,7 @@ final class UsageHistoryChart: OVSection {
     private let store: UsageStore
     private let report: ActivityReport
     private let scope: OverviewDeviceScope
-    private var loaded = false
+    private(set) var isLoaded = false
     private lazy var clients = Array(Set(report.modelDays.map(\.client))).sorted()
     private let panel = OVCardSurface()
     private let footer = OVBox()
@@ -38,8 +38,8 @@ final class UsageHistoryChart: OVSection {
     required init?(coder: NSCoder) { nil }
 
     func loadIfNeeded() {
-        guard !loaded else { return }
-        loaded = true
+        guard !isLoaded else { return }
+        isLoaded = true
         if !state.client.isEmpty, !clients.contains(state.client) { state.client = "" }
         refresh()
     }

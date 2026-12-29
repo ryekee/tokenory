@@ -1,5 +1,5 @@
 // [INPUT]: Scanner roots for tools with turn evidence, configured paths and filesystem notifications.
-// [OUTPUT]: Tool-scoped transcript and SQLite changes. Keep tracked Codex JSONL observable across idle periods and ignore SQLite read locks.
+// [OUTPUT]: Tool-scoped transcript and SQLite changes. Ignore reader-created lock files and empty WALs, including in polling.
 // [POS]: Live ingestion trigger; periodic scans remain the recovery path.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::config::Config;
@@ -53,6 +53,35 @@ fn is_db_path(path: &Path) -> bool {
         path.extension().and_then(|s| s.to_str()),
         Some("db" | "sqlite" | "sqlite3")
     )
+}
+
+pub(crate) fn wal_path(db: &Path) -> PathBuf {
+    let mut path = db.as_os_str().to_owned();
+    path.push("-wal");
+    path.into()
+}
+
+// Even SQLITE_OPEN_READ_ONLY can create and unlink an empty WAL and its
+// shared-memory index on a closed database. Treat that pair as no data,
+// consistently in notifications, polling and committed scan inventories.
+pub(crate) fn wal_stamp(wal: &Path) -> std::io::Result<Option<(u64, SystemTime)>> {
+    match wal.metadata() {
+        Ok(meta) if meta.len() == 0 => Ok(None),
+        Ok(meta) => Ok(Some((meta.len(), meta.modified()?))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn reader_sidecar(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    name.ends_with("-shm")
+        || (name
+            .strip_suffix("-wal")
+            .is_some_and(|s| is_db_path(Path::new(s)))
+            && matches!(wal_stamp(path), Ok(None)))
 }
 
 fn is_jsonl_path(path: &Path) -> bool {
@@ -188,13 +217,9 @@ pub fn start(config: &Config) -> Result<(RecommendedWatcher, UnboundedReceiver<C
                 }
                 let mut paths = Vec::new();
                 for path in event.paths {
-                    // SQLite readers update shared-memory locks even when the data is
-                    // unchanged. React to database and WAL changes, not those locks.
-                    if path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.ends_with("-shm"))
-                    {
+                    // A checkpoint updates the main file. ActiveFiles also
+                    // observes a previously nonempty WAL becoming empty.
+                    if reader_sidecar(&path) {
                         continue;
                     }
                     if let Some((_, target)) = watch.classify_file(&path) {
@@ -236,11 +261,7 @@ fn file_stamp(path: &Path) -> std::io::Result<FileStamp> {
     let meta = path.metadata()?;
     let modified = meta.modified()?;
     let wal = if is_db_path(path) {
-        let wal_path = PathBuf::from(format!("{}-wal", path.display()));
-        match wal_path.metadata() {
-            Ok(w) => w.modified().ok().map(|t| (w.len(), t)),
-            Err(_) => None,
-        }
+        wal_stamp(&wal_path(path))?
     } else {
         None
     };
@@ -423,6 +444,52 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         assert!(files.changed().is_empty());
         assert!(files.files.is_empty());
+    }
+
+    #[test]
+    fn sqlite_readers_do_not_trigger_scans_but_commits_and_checkpoints_do() {
+        use rusqlite::{Connection, OpenFlags};
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".gemini/antigravity-cli/conversations");
+        std::fs::create_dir_all(&root).unwrap();
+        let db = root.join("session.db");
+        let wal = wal_path(&db);
+        let shm = root.join("session.db-shm");
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE usage(n INTEGER);")
+            .unwrap();
+        let mut files = ActiveFiles::new(&Config {
+            home_dir: home.path().into(),
+            ..Default::default()
+        });
+        files.track([db.clone()]);
+        assert!(!reader_sidecar(&db));
+        assert!(reader_sidecar(&shm));
+        for _ in 0..3 {
+            let reader =
+                Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            reader.execute_batch("SELECT * FROM usage").unwrap();
+            assert!(reader_sidecar(&wal));
+            assert!(files.changed().is_empty());
+            drop(reader);
+            assert!(reader_sidecar(&wal));
+            assert!(files.changed().is_empty());
+        }
+        let writer = Connection::open(&db).unwrap();
+        for _ in 0..2 {
+            writer.execute_batch("INSERT INTO usage VALUES(1)").unwrap();
+            assert!(!reader_sidecar(&wal));
+            assert_eq!(files.changed(), [normalized(&db)]);
+            assert!(files.changed().is_empty());
+        }
+        writer
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        assert!(reader_sidecar(&wal));
+        assert_eq!(files.changed(), [normalized(&db)]);
+        drop(writer);
+        assert!(files.changed().is_empty());
     }
 
     #[test]

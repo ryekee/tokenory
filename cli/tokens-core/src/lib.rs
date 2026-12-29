@@ -9,6 +9,7 @@ pub mod fs_atomic;
 pub mod http;
 pub mod mcp;
 mod message_cache;
+pub use message_cache::VerifiedCodexFiles;
 pub mod model_alias;
 pub mod model_normalization;
 pub mod opencode_model_name;
@@ -764,9 +765,12 @@ fn parse_all_messages_with_pricing(
     )
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SourceCachePolicy {
+#[derive(Debug, Clone, Copy)]
+enum SourceCachePolicy<'a> {
     Persistent,
+    Inventory(&'a VerifiedCodexFiles),
+    /// The worker can replay a bounded tail against the verified disk prefix.
+    Live,
     InMemory,
 }
 
@@ -1019,7 +1023,7 @@ fn parse_all_messages_with_pricing_with_cache_policy(
     pricing: Option<&pricing::PricingService>,
     use_env_roots: bool,
     scanner_settings: &scanner::ScannerSettings,
-    cache_policy: SourceCachePolicy,
+    cache_policy: SourceCachePolicy<'_>,
 ) -> Vec<UnifiedMessage> {
     let mut messages: Vec<UnifiedMessage> = Vec::new();
     parse_all_messages_streaming(
@@ -1042,7 +1046,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
     pricing: Option<&pricing::PricingService>,
     use_env_roots: bool,
     scanner_settings: &scanner::ScannerSettings,
-    cache_policy: SourceCachePolicy,
+    cache_policy: SourceCachePolicy<'_>,
     explicit_scan: Option<scanner::ScanResult>,
     sink: &mut S,
 ) {
@@ -1900,33 +1904,42 @@ fn parse_all_messages_streaming<S: MessageSink>(
         source_cache: &message_cache::SourceMessageCache,
         pricing: Option<&pricing::PricingService>,
         headless_roots: &[PathBuf],
+        cache_policy: SourceCachePolicy<'_>,
     ) -> CodexSourceOutcome {
         let identity = message_cache::CacheIdentity::for_client(ClientId::Codex);
         let is_headless = is_headless_path(path, headless_roots);
-        let cached = source_cache.take(identity, path);
-        if cached.is_none() {
-            // The post-parse cache build computes the authoritative fingerprint
-            // after reading the file. Avoid hashing an uncached source here
-            // only to discard that digest before parsing it.
-            return parse_full_log_source(path, pricing, is_headless);
-        }
-        let Some(fingerprint_status) = message_cache::SourceFingerprint::check_path(
-            path,
-            cached.as_ref().map(|entry| &entry.fingerprint),
-        ) else {
-            return parse_full_log_source(path, pricing, is_headless);
-        };
-        let fingerprint = match fingerprint_status {
-            message_cache::FingerprintStatus::Unchanged => cached
-                .as_ref()
-                .expect("an uncached source always builds a complete fingerprint")
-                .fingerprint
-                .clone(),
-            message_cache::FingerprintStatus::Changed(fingerprint) => fingerprint,
-        };
-        let fallback_timestamp = sessions::utils::file_modified_timestamp_ms(path);
-
-        if let Some(cached) = cached {
+        if let Some(cached) = source_cache.take(identity, path) {
+            let previous = &cached.fingerprint;
+            // Growth only selects the append path. The SHA-256 of every byte
+            // before the saved offset still has to match below.
+            // A periodic inventory can overlap the very same burst as a live
+            // pass. Both must apply the same checkpoint bounds, including after
+            // a worker restart. Explicit persistent CLI parses still flush.
+            let worker = matches!(cache_policy, SourceCachePolicy::Live | SourceCachePolicy::Inventory(_));
+            let live_append = if worker
+                && !sessions::codex::is_rollout_archive(path)
+                && message_cache::codex_cache_entry_matches_fingerprint(&cached, previous)
+            {
+                message_cache::LiveCodexVersion::read(path).filter(|v| v.size > previous.size)
+            } else {
+                None
+            };
+            let (size, unchanged) = if let Some(version) = &live_append {
+                (version.size, false)
+            } else {
+                let status = match cache_policy {
+                    SourceCachePolicy::Inventory(files) => files.check(path, previous),
+                    _ => message_cache::SourceFingerprint::check_path(path, Some(previous)),
+                };
+                match status {
+                    Some(message_cache::FingerprintStatus::Unchanged) => (previous.size, true),
+                    Some(message_cache::FingerprintStatus::Changed(next)) => {
+                        (next.size, next == *previous)
+                    }
+                    None => return parse_full_log_source(path, pricing, is_headless),
+                }
+            };
+            let fallback_timestamp = sessions::utils::file_modified_timestamp_ms(path);
             let reparse_from_start = |invalidate_cache: bool| {
                 let (mut outcome, turn_coverage) =
                     parse_full_log_source(path, pricing, is_headless);
@@ -1934,8 +1947,8 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 (outcome, turn_coverage)
             };
 
-            if cached.fingerprint == fingerprint {
-                if message_cache::codex_cache_entry_matches_fingerprint(&cached, &fingerprint) {
+            if unchanged {
+                if message_cache::codex_cache_entry_matches_fingerprint(&cached, previous) {
                     let turn_coverage = cached
                         .codex_incremental
                         .as_ref()
@@ -1966,7 +1979,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
                 .as_ref()
                 .filter(|_| !sessions::codex::is_rollout_archive(path))
             {
-                if fingerprint.size > codex_incremental.consumed_offset
+                if size > codex_incremental.consumed_offset
                     && message_cache::codex_prefix_matches(path, codex_incremental)
                 {
                     let parsed = sessions::codex::parse_codex_file_incremental(
@@ -1975,9 +1988,8 @@ fn parse_all_messages_streaming<S: MessageSink>(
                         codex_incremental.state.clone(),
                     );
                     if parsed.parse_succeeded && !parsed.unresolved_model_events {
-                        let mut raw_messages = cached.messages.clone();
-                        let mut fallback_timestamp_indices =
-                            cached.fallback_timestamp_indices.clone();
+                        let mut raw_messages = cached.messages;
+                        let mut fallback_timestamp_indices = cached.fallback_timestamp_indices;
                         let existing_len = raw_messages.len();
                         fallback_timestamp_indices.extend(
                             parsed
@@ -1987,41 +1999,63 @@ fn parse_all_messages_streaming<S: MessageSink>(
                         );
                         raw_messages.extend(parsed.messages);
                         let turn_coverage = parsed.state.turn_coverage.clone();
-                        let cache_entry = build_codex_cache_entry(
-                            path,
-                            raw_messages.clone(),
-                            parsed.consumed_offset,
-                            parsed.state,
-                            fallback_timestamp_indices.clone(),
-                            None,
-                        );
-                        if let Some(cache_entry) = cache_entry {
-                            let messages = finalize_codex_messages(
-                                raw_messages,
-                                pricing,
-                                is_headless,
-                                &fallback_timestamp_indices,
-                                fallback_timestamp,
-                            );
-
-                            return (
-                                CachedParseOutcome {
-                                    messages,
-                                    retained_message_keys: HashSet::new(),
-                                    cache_entry: Some(cache_entry),
-                                    invalidate_cache: false,
-                                },
-                                turn_coverage,
-                            );
+                        // Do not clone the history or hash the whole new file
+                        // merely to discard an optional checkpoint.
+                        let cache_entry = if live_append.as_ref().is_some_and(|v| {
+                            previous.can_replay_codex_tail(v.size, v.modified_ns)
+                        }) {
+                            None
+                        } else {
+                            let Some(entry) = build_codex_cache_entry(
+                                path,
+                                raw_messages.clone(),
+                                parsed.consumed_offset,
+                                parsed.state,
+                                fallback_timestamp_indices.clone(),
+                                None,
+                            ) else {
+                                return reparse_from_start(true);
+                            };
+                            // Platforms without a reliable file identity still
+                            // use the complete fingerprint to decide when to save.
+                            let defer = live_append.is_none()
+                                && worker
+                                && previous.can_replay_codex_tail(
+                                    entry.fingerprint.size,
+                                    entry.fingerprint.modified_ns,
+                                );
+                            (!defer).then_some(entry)
+                        };
+                        if live_append
+                            .is_some_and(|v| !v.complete(path, parsed.consumed_offset))
+                        {
+                            return reparse_from_start(true);
                         }
+                        let messages = finalize_codex_messages(
+                            raw_messages,
+                            pricing,
+                            is_headless,
+                            &fallback_timestamp_indices,
+                            fallback_timestamp,
+                        );
+                        return (
+                            CachedParseOutcome {
+                                messages,
+                                retained_message_keys: HashSet::new(),
+                                cache_entry,
+                                invalidate_cache: false,
+                            },
+                            turn_coverage,
+                        );
                     }
                 }
             }
 
-            return reparse_from_start(true);
+            reparse_from_start(true)
+        } else {
+            // Compute the first fingerprint only after parsing a cold source.
+            parse_full_log_source(path, pricing, is_headless)
         }
-
-        unreachable!("uncached Codex sources return before fingerprint validation")
     }
 
     let scan_result = explicit_scan.unwrap_or_else(|| {
@@ -2032,7 +2066,9 @@ fn parse_all_messages_streaming<S: MessageSink>(
     // scan can read one updated rollout without decoding every cached session
     // for that client. Missing files are pruned as their shard is read.
     let mut source_cache = match cache_policy {
-        SourceCachePolicy::Persistent => message_cache::SourceMessageCache::load(),
+        SourceCachePolicy::Persistent | SourceCachePolicy::Live | SourceCachePolicy::Inventory(_) => {
+            message_cache::SourceMessageCache::load()
+        }
         SourceCachePolicy::InMemory => message_cache::SourceMessageCache::default(),
     };
     let mut all_messages: Vec<UnifiedMessage> = Vec::new();
@@ -2260,7 +2296,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
         .map(|path| {
             (
                 path.clone(),
-                load_or_parse_codex_source(path, &source_cache, pricing, &headless_roots),
+                load_or_parse_codex_source(path, &source_cache, pricing, &headless_roots, cache_policy),
             )
         })
         .collect();
@@ -2649,7 +2685,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
             .map(|path| {
                 (
                     (*path).clone(),
-                    load_or_parse_codex_source(path, &source_cache, pricing, &headless_roots),
+                    load_or_parse_codex_source(path, &source_cache, pricing, &headless_roots, cache_policy),
                 )
             })
             .collect();
@@ -3632,7 +3668,7 @@ fn parse_all_messages_streaming<S: MessageSink>(
         }
     }
 
-    if cache_policy == SourceCachePolicy::Persistent {
+    if !matches!(cache_policy, SourceCachePolicy::InMemory) {
         source_cache.save_if_dirty();
     }
 
@@ -5268,7 +5304,7 @@ fn parse_local_unified_messages_resolved(
     home_dir: &str,
     clients: &[String],
     pricing: Option<&pricing::PricingService>,
-    cache_policy: SourceCachePolicy,
+    cache_policy: SourceCachePolicy<'_>,
 ) -> Result<Vec<UnifiedMessage>, String> {
     let messages = parse_all_messages_with_pricing_with_cache_policy(
         home_dir,
@@ -6611,6 +6647,37 @@ pub fn parse_scanned_files(
     clients: Vec<String>,
     persistent: bool,
 ) -> Result<ScannedMessages, String> {
+    let policy = if persistent { SourceCachePolicy::Persistent } else { SourceCachePolicy::InMemory };
+    parse_scanned_files_with_policy(options, scan, clients, policy)
+}
+
+/// A worker inventory may reuse a verified file and cache identity. Incremental
+/// scans still validate the complete prior prefix before accepting an append.
+pub fn parse_worker_inventory(
+    options: LocalParseOptions,
+    scan: scanner::ScanResult,
+    clients: Vec<String>,
+    files: &VerifiedCodexFiles,
+) -> Result<ScannedMessages, String> {
+    parse_scanned_files_with_policy(options, scan, clients, SourceCachePolicy::Inventory(files))
+}
+
+/// Worker-only targeted reads. Reuse a verified Codex prefix without
+/// rewriting the whole shared shard for each append in a burst.
+pub fn parse_live_scanned_files(
+    options: LocalParseOptions,
+    scan: scanner::ScanResult,
+    clients: Vec<String>,
+) -> Result<ScannedMessages, String> {
+    parse_scanned_files_with_policy(options, scan, clients, SourceCachePolicy::Live)
+}
+
+fn parse_scanned_files_with_policy(
+    options: LocalParseOptions,
+    scan: scanner::ScanResult,
+    clients: Vec<String>,
+    policy: SourceCachePolicy<'_>,
+) -> Result<ScannedMessages, String> {
     let (home_dir, _) = resolve_local_parse_request(&options)?;
     let mut parsed = ScannedMessages::default();
     parse_all_messages_streaming(
@@ -6619,11 +6686,7 @@ pub fn parse_scanned_files(
         None,
         false,
         &options.scanner_settings,
-        if persistent {
-            SourceCachePolicy::Persistent
-        } else {
-            SourceCachePolicy::InMemory
-        },
+        policy,
         Some(scan),
         &mut parsed,
     );
@@ -14362,6 +14425,104 @@ mod tests {
                 5,
             );
         }
+    }
+
+    #[test]
+    #[serial]
+    fn live_codex_checkpoints_keep_immediate_results_across_reopens_and_rewrites() {
+        use std::fs::{self, FileTimes, OpenOptions};
+        use std::time::{Duration, SystemTime};
+
+        let root = tempfile::tempdir().unwrap();
+        let _env = redirect_cache_home(root.path());
+        let path = root.path().join("active.jsonl");
+        let count = |total: u64| {
+            serde_json::json!({"type":"event_msg", "payload":{"type":"token_count",
+                "info":{"total_token_usage":{"input_tokens":total,"output_tokens":0,
+                                            "cached_input_tokens":0,"total_tokens":total}}}})
+                .to_string() + "\n"
+        };
+        let context = "{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5.4\"}}\n";
+        fs::write(&path, context.to_owned() + &count(10)).unwrap();
+        let read = |live, inventory| {
+            let mut files = scanner::ScanResult::default();
+            files.get_mut(ClientId::Codex).push(path.clone());
+            let clients = vec!["codex".to_string()];
+            let options = LocalParseOptions {
+                home_dir: Some(root.path().to_string_lossy().into_owned()),
+                clients: Some(clients.clone()),
+                ..Default::default()
+            };
+            let parsed = if inventory {
+                super::parse_worker_inventory(options, files, clients, &super::VerifiedCodexFiles::default())
+            } else if live {
+                super::parse_live_scanned_files(options, files, clients)
+            } else {
+                super::parse_scanned_files(options, files, clients, true)
+            }.unwrap();
+            parsed.messages.iter().map(|m| m.tokens.input).sum::<i64>()
+        };
+        let scan = |live| read(live, false);
+        let checkpoint = || {
+            message_cache::SourceMessageCache::load()
+                .get(message_cache::CacheIdentity::for_client(ClientId::Codex), &path)
+                .unwrap().fingerprint
+        };
+        // The hash counter is thread-local. Keep the parallel source reader
+        // on the same thread as both counter snapshots.
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let live_scan = |expected_hashes: usize| {
+            pool.install(|| {
+                let before = message_cache::full_hash_call_count();
+                let total = scan(true);
+                if cfg!(unix) {
+                    assert_eq!(message_cache::full_hash_call_count() - before, expected_hashes);
+                }
+                total
+            })
+        };
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        assert_eq!(scan(true), 10);
+        let prefix = checkpoint();
+        for n in 11..=30 {
+            file.write_all(count(n).as_bytes()).unwrap();
+            assert_eq!(live_scan(1), n as i64, "hash only the saved prefix");
+            assert_eq!(checkpoint(), prefix, "a burst must not rewrite the shared shard");
+        }
+        // A fresh worker must see the entire tail, even when a periodic
+        // scan runs in the middle of a burst and the shard stays unchanged.
+        assert_eq!(read(false, true), 30);
+        assert_eq!(checkpoint(), prefix);
+        // Explicit persistent CLI scans still checkpoint immediately.
+        assert_eq!(scan(false), 30);
+        assert_eq!(checkpoint().size, file.metadata().unwrap().len());
+        // A large tail forces a checkpoint even while the file remains active.
+        writeln!(file, "{{\"type\":\"ignored\",\"payload\":\"{}\"}}", "x".repeat(512 * 1024)).unwrap();
+        file.write_all(count(31).as_bytes()).unwrap();
+        assert_eq!(live_scan(2), 31, "also hash the new checkpoint");
+        assert_eq!(checkpoint().size, file.metadata().unwrap().len());
+
+        let recent = SystemTime::now() - Duration::from_secs(61);
+        fs::write(&path, context.to_owned() + &count(35)).unwrap();
+        file.set_times(FileTimes::new().set_modified(recent)).unwrap();
+        assert_eq!(scan(false), 35);
+        let saved = checkpoint();
+        file.write_all(count(36).as_bytes()).unwrap();
+        assert_eq!(read(false, true), 36);
+        assert_eq!(live_scan(1), 36);
+        assert_eq!(checkpoint(), saved);
+
+        let old = SystemTime::now() - Duration::from_secs(181);
+        fs::write(&path, context.to_owned() + &count(40)).unwrap();
+        file.set_times(FileTimes::new().set_modified(old)).unwrap();
+        assert_eq!(scan(false), 40);
+        file.write_all(count(41).as_bytes()).unwrap();
+        assert_eq!(live_scan(2), 41);
+        assert_eq!(checkpoint().size, file.metadata().unwrap().len());
+        // A prefix rewrite followed by growth cannot reuse the previous messages.
+        fs::write(&path, context.to_owned() + &count(50) + &count(51) + &count(52)).unwrap();
+        assert_eq!(scan(true), 52);
+        assert_eq!(checkpoint().size, file.metadata().unwrap().len());
     }
 
     #[test]

@@ -1,11 +1,69 @@
 // [INPUT]: 使用 IPC 消息、报告、分行器和 worker 管道。
 // [OUTPUT]: 核对整数和可空费用。验证统计进程共用 worker、私有套接字转发与异常断开。验证碎片消息、完整大目录、分块快照和协议错误。
-// [POS]: 原生解析边界、常驻 worker 的启动环境与统计进程启动期间的命令顺序。
+// [POS]: 原生解析边界、两个子进程的启动环境与统计进程启动、重连和移交时的命令顺序。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import XCTest
 @testable import Tokenory
 
 final class EngineClientTests: XCTestCase {
+    func testChildEnvironmentRespectsExplicitAllocatorPolicy() {
+        XCTAssertEqual(EngineClient.childEnvironment(["LANG": "C"]), ["LANG": "C", "MallocSpaceEfficient": "1"])
+        let custom = ["LANG": "C", "MallocSpaceEfficient": "0"]
+        XCTAssertEqual(EngineClient.childEnvironment(custom), custom)
+    }
+
+    func testDashboardDisconnectReplaysNavigationUntilMatchingResult() {
+        var session = DashboardPresentation()
+        let request = UUID()
+        session.request(.navigate(request, overview: true), duringHandoff: false)
+        session.visible()
+        session.finished(UUID())
+        session.request(.show, duringHandoff: false)
+        guard case .navigate(let id, true) = session.current else { return XCTFail("Lost overview request") }
+        XCTAssertEqual(id, request)
+        session.finished(request)
+        guard case .show = session.current else { return XCTFail("Completed navigation must not be repeated") }
+    }
+
+    func testDashboardCloseCancelsOnlyItsOwnNavigation() {
+        var session = DashboardPresentation()
+        let first = UUID()
+        session.request(.navigate(first, overview: false), duringHandoff: false)
+        session.visible()
+        session.finished(first, cancelled: true)
+        XCTAssertNil(session.current, "A disconnect after cancellation must not reopen the window")
+
+        let second = UUID()
+        session.request(.navigate(second, overview: true), duringHandoff: false)
+        session.snapshot(Data("earlier close".utf8), visible: false)
+        session.finished(first, cancelled: true)
+        guard case .navigate(let id, true) = session.current else { return XCTFail("Stale close erased new navigation") }
+        XCTAssertEqual(id, second)
+    }
+
+    func testDashboardHandoffKeepsSelectionAndLaterCommandsSeparateFromWindowState() throws {
+        var session = DashboardPresentation()
+        let saved = Data("records page 3".utf8)
+        let request = UUID()
+        session.request(.show, duringHandoff: false)
+        session.visible()
+        session.request(.navigate(request, overview: true), duringHandoff: true)
+        let frame = try JSONEncoder().encode(DashboardCommand.handoff(navigation: saved, visible: true))
+        guard case .handoff(let data, let visible) = try JSONDecoder().decode(DashboardCommand.self, from: frame) else {
+            return XCTFail("Missing handoff")
+        }
+        session.snapshot(data, visible: visible)
+        guard case .show = session.current else { return XCTFail("Lost visible window") }
+        session.snapshot(nil, visible: false)
+        XCTAssertNil(session.current, "Never reopen a closed window just to switch processes")
+        guard case .navigate(let id, true) = session.deferred else { return XCTFail("Lost later navigation") }
+        XCTAssertEqual(id, request)
+        session.reset()
+        XCTAssertNil(session.deferred)
+        XCTAssertEqual(session.takeNavigation(), saved)
+        XCTAssertNil(session.takeNavigation())
+    }
+
     func testDashboardLaunchKeepsPressOpenAndLinkInOrder() throws {
         let inbox = DashboardInbox()
         let request = UUID()
@@ -185,7 +243,13 @@ extension EngineClientTests {
             try FileManager.default.removeItem(at: directory)
         }
         try await resident.start()
-        await resident.attachDashboard(host)
+        await resident.attachDashboard(host, generation: 2)
+        // An older launch can arrive and then disconnect after the replacement
+        // has attached. The replacement must still use this exact worker.
+        let (stale, staleFile) = try DashboardConnection.pair()
+        defer { try? staleFile.close() }
+        await resident.attachDashboard(stale, generation: 1)
+        await resident.detachDashboard(stale)
         await client.useHost(child)
         host.read({ await resident.forwardDashboardRequest($0, from: host) },
                   ended: { await resident.detachDashboard(host) })

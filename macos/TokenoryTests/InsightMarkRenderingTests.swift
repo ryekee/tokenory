@@ -1,6 +1,6 @@
 // [INPUT]: Insight charts and revision-scoped queries hosted in a native window.
 // [OUTPUT]: Verifies failed insight layout, cost card order, comparison captions, forecast area and daily focus, calendar slots, request bars, Fast legend, focus, layer-only backgrounds, query reuse and idle eviction.
-// [POS]: Protects the overview's compact insight chart against clipping and focus overlays.
+// [POS]: Protects the overview's compact insight chart, dynamic card styling and lazy history scroll restoration.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import XCTest
@@ -345,6 +345,72 @@ final class InsightMarkRenderingTests: XCTestCase {
         XCTAssertTrue(bolts().isEmpty)
     }
 
+    func testOverviewRestoresTheBottomAfterTheExpandedHistoryLegendLoads() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "Tokenory-history-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let worker = directory.appending(path: "worker.py")
+        let engine = EngineClient(helper: worker, directory: directory, requestTimeout: .seconds(3))
+        addTeardownBlock {
+            await engine.stop()
+            try FileManager.default.removeItem(at: directory)
+        }
+        try #"""
+        #!/usr/bin/python3
+        import json, sys
+        for line in sys.stdin:
+            request = json.loads(line)
+            assert request['operation'] == 'activity'
+            p = request['payload']
+            summary = dict(tokens=100, tokenBreakdown=dict(input=100, output=0, cacheRead=0, cacheWrite=0, reasoning=0),
+                           unpricedTokens=100, costStatus='unknown', recordCount=1, activeDays=1)
+            models = [dict(date=p['to'], client='codex', model='model'+str(i), summary=summary) for i in range(30)]
+            result = dict(revision=1, daily=[dict(key=p['to'], summary=summary)], modelDays=models,
+                          **{'from': p['from'], 'to': p['to']})
+            print(json.dumps(dict(version=1, id=request['id'], result=result)), flush=True)
+        """#.write(to: worker, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: worker.path)
+        try await engine.start()
+        let store = UsageStore(engine: engine, directory: directory)
+        await store.retryAnnualActivity()
+        let activity = try XCTUnwrap(store.activity)
+        XCTAssertEqual(store.annualInsightAvailability(for: .local, filter: store.filter), .available)
+        let report = UsageReport(revision: 1, summary: try XCTUnwrap(activity.daily.first?.summary), daily: activity.daily,
+                                 clients: [], providers: [], models: [], details: [], hourly: nil)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 670, height: 550), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        func mount(_ saved: OverviewView.Restoration) throws -> (OverviewView, NSScrollView) {
+            let view = OverviewView(store: store, openDatePicker: {})
+            window.contentView = view
+            view.layoutSubtreeIfNeeded()
+            view.update(report: report, scope: .local, isActive: true, restoring: saved)
+            view.layoutSubtreeIfNeeded()
+            return (view, try XCTUnwrap(view.subviews.compactMap { $0 as? NSScrollView }.first))
+        }
+        func end(_ scroll: NSScrollView) throws -> CGFloat {
+            try XCTUnwrap(scroll.documentView).frame.height - scroll.contentSize.height
+        }
+        let (original, scroll) = try mount(.init(filter: store.filter, scope: .local, offset: 0, pinned: nil,
+                                                metric: .tokens, expanded: [], history: .init(pinned: nil, metric: .tokens,
+                                                average: false, client: "", expanded: true), previousRange: nil, inspected: nil))
+        let placeholderEnd = try end(scroll)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: placeholderEnd))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        original.needsLayout = true
+        original.layoutSubtreeIfNeeded()
+        let expandedEnd = try end(scroll)
+        XCTAssertGreaterThan(expandedEnd, placeholderEnd + 100)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: expandedEnd))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let saved = try XCTUnwrap(original.restoration())
+        XCTAssertTrue(saved.history.expanded)
+        XCTAssertEqual(saved.offset, expandedEnd, accuracy: 1)
+        let (_, restored) = try mount(saved)
+        XCTAssertEqual(try end(restored), expandedEnd, accuracy: 1)
+        XCTAssertEqual(restored.contentView.bounds.minY, expandedEnd, accuracy: 1)
+    }
+
     func testOverviewCardUpdatesItsLayerAcrossAppearancesWithoutARasterBackground() throws {
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 760, height: 430),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -354,6 +420,8 @@ final class InsightMarkRenderingTests: XCTestCase {
         try XCTUnwrap(window.contentView).addSubview(card)
         let label = card.label("Total", 10, 10, 90)
         window.orderBack(nil)
+        var fills: [CGColor] = []
+        var borders: [CGColor] = []
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             card.appearance = NSAppearance(named: appearance)
             card.layoutSubtreeIfNeeded()
@@ -361,12 +429,15 @@ final class InsightMarkRenderingTests: XCTestCase {
             let layer = try XCTUnwrap(card.layer)
             XCTAssertTrue(card.wantsUpdateLayer)
             XCTAssertNil(layer.contents)
-            XCTAssertNotNil(layer.backgroundColor)
-            XCTAssertNotNil(layer.borderColor)
+            fills.append(try XCTUnwrap(layer.backgroundColor))
+            borders.append(try XCTUnwrap(layer.borderColor))
+            XCTAssertEqual(layer.shadowOpacity, appearance == .aqua ? 0.045 : 0, accuracy: 0.0001)
             XCTAssertEqual(layer.cornerRadius, WorkspaceStyle.panelRadius)
             XCTAssertEqual(layer.borderWidth, 0.5)
             XCTAssertTrue(label.window === window)
         }
+        XCTAssertNotEqual(fills[0], fills[1])
+        XCTAssertNotEqual(borders[0], borders[1])
     }
 
     func testOverviewQueryWaitsForDemandAndReplacesOldRevisions() async throws {

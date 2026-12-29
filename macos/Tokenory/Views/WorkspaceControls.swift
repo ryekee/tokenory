@@ -1,8 +1,17 @@
 // [INPUT]: AppKit controls with closures, choices, native views and localized strings.
-// [OUTPUT]: Click-triggered icon motion, shared layout, cards with exterior shadows, selection, popovers retained through dismissal, Fast indicator, status and error controls.
+// [OUTPUT]: Click-triggered icon motion, bounded scroll restoration, shared layout, cards, selection, popovers, Fast indicator, status and error controls.
 // [POS]: Stateless building blocks for workspaces. Controllers own data and tasks.
 import AppKit
 import Observation
+
+extension NSScrollView {
+    // Saved positions may include elastic overscroll or belong to a longer document.
+    func restorePosition(_ origin: NSPoint) {
+        let proposed = NSRect(origin: origin, size: contentView.bounds.size)
+        contentView.scroll(to: contentView.constrainBoundsRect(proposed).origin)
+        reflectScrolledClipView(contentView)
+    }
+}
 
 @MainActor
 enum UI {
@@ -389,7 +398,7 @@ final class ChoiceRow: ActionButton {
 
 final class WorkspaceDropdown<Value: Hashable>: ActionButton {
     private var current: Value
-    private let options: [Value]
+    let options: [Value]
     private let name: (Value) -> String
     private let change: (Value) -> Void
     private let preferredWidth: CGFloat

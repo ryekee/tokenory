@@ -385,3 +385,144 @@ fn unpriced_zero_token_request_keeps_the_same_sample_cost_across_projections() {
         }
     }
 }
+
+#[test]
+fn overview_activity_and_insights_share_one_hour_projection_per_revision() {
+    use rusqlite::functions::FunctionFlags;
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    let root = tempfile::tempdir().unwrap();
+    let mut db = Database::open(root.path()).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&calls);
+    db.connection.create_scalar_function("local_usage_hour", 4, FunctionFlags::SQLITE_UTF8, move |ctx| {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Ok(if ctx.get::<i64>(0)? == 1 { "09" } else { "15" }.to_string())
+    }).unwrap();
+    for (key, provider, timestamp, tokens) in [("a", "p", 1, 10), ("b", "q", 2, 20), ("c", "p", 2, 40)] {
+        let row: UsageRecord = serde_json::from_value(json!({
+            "key": key, "date": "2026-12-01", "client": "codex", "provider": provider, "model": "m",
+            "timestampMs": timestamp, "sessionId": key,
+            "metadata": {"partialDay": key == "b", "inferenceSpeed": {"speed":"fast","source":"reported"}},
+            "estimatedCostUsd": 0.5, "requests": 1,
+            "tokens": {"input": tokens, "output": 0, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0}
+        })).unwrap();
+        put_record(&db.connection, "local", "", &row).unwrap();
+    }
+    db.connection.execute("INSERT INTO coverage_choices VALUES ('2026-12-01','codex','local','')", []).unwrap();
+    let f = Filter { from: Some("2026-12-01".into()), to: Some("2026-12-02".into()), ..Default::default() };
+    let first = activity(&mut db, &f).unwrap();
+    assert_eq!(first.model_days.len(), 1);
+    assert_eq!(first.model_days[0].summary.active_days, 1);
+    assert_eq!(first.model_days[0].summary.partial_days, 1);
+    assert_eq!(first.model_days[0].summary.fast_tokens, Some(70));
+    assert_eq!(first.hourly.buckets[1].summary.tokens, 60);
+    let initial = calls.load(Ordering::Relaxed);
+    assert_eq!(initial, 3);
+    let scoped = Filter { provider: Some("p".into()), ..f.clone() };
+    let raw = report(&mut db, &scoped).unwrap();
+    let cached = overview(&mut db, &scoped, root.path()).unwrap();
+    assert_eq!(serde_json::to_value(raw.summary).unwrap(), serde_json::to_value(cached.summary).unwrap());
+    let again = activity(&mut db, &scoped).unwrap();
+    assert_eq!(again.hourly.buckets[1].summary.tokens, 40);
+    let insight = tokenory::queries::insight_context(&mut db, &scoped).unwrap();
+    assert_eq!((insight.hourly_tokens[9], insight.hourly_tokens[15]), (10, 40));
+    assert_eq!(calls.load(Ordering::Relaxed), initial, "unchanged pages must not regroup raw events");
+
+    db.connection.execute("DELETE FROM usage_records WHERE provider='q'", []).unwrap();
+    advance_revision(&db.connection).unwrap();
+    let updated = activity(&mut db, &f).unwrap();
+    assert_eq!(updated.hourly.buckets[1].summary.tokens, 40);
+    assert_eq!(calls.load(Ordering::Relaxed), initial + 2);
+    let one = Filter { conversation: Some(ConversationId { client: "codex".into(), session_id: "a".into() }), ..f };
+    assert_eq!(activity(&mut db, &one).unwrap().hourly.buckets[0].summary.tokens, 10);
+}
+
+#[test]
+fn overview_reprojects_only_changed_archive_days_and_retries_after_rollback() {
+    use rusqlite::functions::FunctionFlags;
+    use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+    use tokenory::queries::insight_context;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut db = Database::open(root.path()).unwrap();
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let observed = Arc::clone(&calls);
+    let fail_once = Arc::new(AtomicBool::new(false));
+    let fail = Arc::clone(&fail_once);
+    db.connection.create_scalar_function("local_usage_hour", 4, FunctionFlags::SQLITE_UTF8, move |ctx| {
+        observed.lock().unwrap().push(ctx.get::<String>(2)?);
+        if fail.swap(false, Ordering::Relaxed) { return Err(rusqlite::Error::InvalidQuery); }
+        Ok("09".to_string())
+    }).unwrap();
+    let projected = || std::mem::take(&mut *calls.lock().unwrap());
+    let filter = Filter {
+        from: Some("2026-12-01".into()), to: Some("2026-12-03".into()), ..Default::default()
+    };
+    let put = |db: &Database, key: &str, date: &str, tokens: i64| {
+        let row: UsageRecord = serde_json::from_value(json!({
+            "key": key, "date": date, "client": "codex", "provider": "p", "model": "m",
+            "sessionId": key, "timestampMs": 1, "requests": 1,
+            "tokens": {"input": tokens, "output": 0, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0}
+        })).unwrap();
+        put_record(&db.connection, "local", "", &row).unwrap();
+    };
+    db.connection.execute_batch(
+        "INSERT INTO coverage_choices VALUES
+         ('2026-12-01','codex','local',''),('2026-12-02','codex','local',''),('2026-12-03','codex','local','');"
+    ).unwrap();
+    put(&db, "history", "2026-12-01", 100);
+    put(&db, "moving", "2026-12-02", 10);
+    put(&db, "root", "2026-12-03", 20);
+    assert_eq!(insight_context(&mut db, &filter).unwrap().hourly_tokens[9], 130);
+    assert_eq!(projected(), ["2026-12-01", "2026-12-02", "2026-12-03"]);
+
+    // An activity-only revision has no effect on the historical usage rows.
+    advance_revision(&db.connection).unwrap();
+    assert_eq!(activity(&mut db, &filter).unwrap().daily.len(), 3);
+    assert!(projected().is_empty());
+    // The first child requires session totals for dates before its discovery.
+    db.connection.execute_batch(
+        "INSERT INTO codex_activity_threads VALUES
+         ('root',NULL,0,NULL,'p',1,'2026-12-03'),('moving','root',1,NULL,'p',2,'2026-12-03');"
+    ).unwrap();
+    advance_revision(&db.connection).unwrap();
+    let report = overview(&mut db, &filter, root.path()).unwrap();
+    assert_eq!(report.codex_subagents.unwrap().tokens, 10);
+    assert_eq!(projected().len(), 3);
+    assert_eq!(insight_context(&mut db, &filter).unwrap().hourly_tokens[9], 130);
+
+    // Even with the same revision, the derived insight cache must follow
+    // the first reader that consumes these two changes to one date.
+    put(&db, "moving", "2026-12-02", 11);
+    put(&db, "moving", "2026-12-02", 12);
+    let report = overview(&mut db, &filter, root.path()).unwrap();
+    assert_eq!(report.codex_subagents.unwrap().tokens, 12);
+    assert_eq!(insight_context(&mut db, &filter).unwrap().hourly_tokens[9], 132);
+    assert_eq!(projected(), ["2026-12-02"]);
+
+    put(&db, "moving", "2026-12-03", 15);
+    advance_revision(&db.connection).unwrap();
+    let moved = activity(&mut db, &filter).unwrap();
+    assert_eq!(moved.daily.len(), 2);
+    assert_eq!(moved.daily[1].summary.tokens, 35);
+    assert_eq!(projected(), ["2026-12-03", "2026-12-03"]);
+    assert_eq!(overview(&mut db, &filter, root.path()).unwrap().codex_subagents.unwrap().tokens, 15);
+    assert!(projected().is_empty());
+
+    db.connection.execute("DELETE FROM usage_records WHERE item_key='moving'", []).unwrap();
+    advance_revision(&db.connection).unwrap();
+    fail_once.store(true, Ordering::Relaxed);
+    assert!(activity(&mut db, &filter).is_err());
+    assert_eq!(projected(), ["2026-12-03"]);
+    let prior: i64 = db.connection.query_row("SELECT sum(tokens) FROM temp.overview_days", [], |r| r.get(0)).unwrap();
+    assert_eq!(prior, 135, "failed refresh must roll back the deletion");
+    let retried = overview(&mut db, &filter, root.path()).unwrap();
+    assert_eq!(retried.summary.tokens, 120);
+    assert_eq!(retried.codex_subagents.unwrap().tokens, 0);
+    assert_eq!(projected(), ["2026-12-03"]);
+    db.connection.execute("DELETE FROM coverage_choices WHERE date='2026-12-03'", []).unwrap();
+    let after = insight_context(&mut db, &filter).unwrap();
+    assert_eq!(after.hourly_tokens[9], 100);
+    assert_eq!(after.history.len(), 1);
+    assert!(projected().is_empty(), "a deleted day should not rescan older dates");
+}

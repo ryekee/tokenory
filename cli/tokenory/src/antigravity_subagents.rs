@@ -1,6 +1,6 @@
 // [INPUT]: Antigravity transcript.jsonl files under ~/.gemini/*/brain/<parent>/.system_generated/logs/ and effective_usage records.
 // [OUTPUT]: Durable Antigravity invoke_subagent and Swarm launch evidence and tool-scoped reports in local and shared device dates.
-// [POS]: Local transcript evidence is committed with the ledger revision. Device exports aggregate it without identities.
+// [POS]: Local transcript evidence is committed with the ledger revision. Project session and cost fields before sorting local and shared reports.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     codex_subagents::{Agent, Conversation, Cost, ModelUsage, Report},
@@ -465,6 +465,34 @@ fn unique_children(mut raw_spawns: Vec<SpawnRecord>) -> HashMap<String, SpawnRec
     children
 }
 
+fn session_usage_sql(shared_days: bool) -> String {
+    let calendar_usage = if shared_days {
+        let date = reporting_date_sql("?11");
+        format!("WITH shared_usage AS (
+            SELECT r.body,r.client,r.provider,r.model,r.source,r.tokens,r.estimated_cost,{date} AS date
+            FROM effective_usage r WHERE r.client IN ('antigravity','antigravity-cli')
+        ) ")
+    } else {
+        String::new()
+    };
+    let source = if shared_days {
+        "shared_usage"
+    } else {
+        "effective_usage"
+    };
+
+    // Without this projection SQLite sorts the full JSON for each preset.
+    format!(
+        "{calendar_usage}SELECT session,model,sum(tokens),sum(estimated_cost),
+                sum(CASE WHEN estimated_cost IS NULL THEN tokens ELSE 0 END)
+         FROM (SELECT {SESSION_SQL} AS session,model,tokens,estimated_cost
+               FROM {source}{WHERE_SQL}
+               AND client IN ('antigravity', 'antigravity-cli')
+               LIMIT -1 OFFSET 0)
+         WHERE session IS NOT NULL GROUP BY session,model"
+    )
+}
+
 fn query_with_timezone(
     db: &Connection,
     f: &Filter,
@@ -495,28 +523,7 @@ fn query_with_timezone(
     let mut scoped = f.clone();
     scoped.source = Some("local".into());
     let mut usage = HashMap::<String, BTreeMap<String, Usage>>::new();
-    let calendar_usage = if shared_days {
-        let date = reporting_date_sql("?11");
-        format!("WITH shared_usage AS (
-            SELECT r.body,r.client,r.provider,r.model,r.source,r.tokens,r.estimated_cost,{date} AS date
-            FROM effective_usage r WHERE r.client IN ('antigravity','antigravity-cli')
-        ) ")
-    } else {
-        String::new()
-    };
-    let source = if shared_days {
-        "shared_usage"
-    } else {
-        "effective_usage"
-    };
-    let mut statement = db.prepare_cached(&format!(
-        "{calendar_usage}SELECT {SESSION_SQL},model,sum(tokens),sum(estimated_cost),
-                sum(CASE WHEN estimated_cost IS NULL THEN tokens ELSE 0 END)
-         FROM {source}{WHERE_SQL}
-         AND client IN ('antigravity', 'antigravity-cli')
-         AND {SESSION_SQL} IS NOT NULL
-         GROUP BY {SESSION_SQL},model"
-    ))?;
+    let mut statement = db.prepare_cached(&session_usage_sql(shared_days))?;
     let timezone = zone.name();
     let mut parameters = scoped.sql_parameters().to_vec();
     if shared_days {
@@ -645,6 +652,20 @@ mod tests {
         usage::{Tokens, UsageRecord},
     };
     use tempfile::TempDir;
+
+    #[test]
+    fn calendar_reports_project_session_fields_before_grouping() {
+        let root = TempDir::new().unwrap();
+        let db = Database::open(root.path()).unwrap();
+        for shared in [false, true] {
+            let sql = format!("EXPLAIN QUERY PLAN {}", session_usage_sql(shared));
+            let mut statement = db.connection.prepare(&sql).unwrap();
+            let plan = statement.query_map(params_from_iter(vec![rusqlite::types::Null; if shared { 11 } else { 10 }]),
+                |row| row.get::<_, String>(3)).unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>().unwrap().join("\n");
+            assert!(plan.contains("CO-ROUTINE") && plan.contains("GROUP BY"), "{plan}");
+        }
+    }
 
     fn write_transcript(home: &Path, dir: &str, parent_id: &str, lines: &[&str]) {
         let log_dir = home

@@ -1,5 +1,5 @@
 // [INPUT]: A private inherited Unix socket, dashboard commands and worker JSON lines.
-// [OUTPUT]: Ordered startup commands and messages between the menu app and its disposable statistics process.
+// [OUTPUT]: Ordered startup commands, results and a navigation-only handoff when the host takes over.
 // Link navigation carries only a local request ID and target, never a callback URL.
 // [POS]: No listener, file paths, second ledger connection or credentials.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -21,6 +21,8 @@ enum DashboardCommand: Codable, Sendable {
     case languageChanged
     case visible
     case closed(Data?)
+    case requestHandoff
+    case handoff(navigation: Data?, visible: Bool)
     case settings
     case recap(Int?)
     case update

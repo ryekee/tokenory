@@ -1,5 +1,5 @@
 // [INPUT]: Isolated client logs and SQLite ledgers, plus the worker's stdio protocol.
-// [OUTPUT]: Regression checks for cached scans, committed Codex appends, source reconciliation and live usage.
+// [OUTPUT]: Regression checks for cached scans, committed Codex appends across price refreshes, source reconciliation and live usage.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use serde_json::{json, Value};
 use std::{
@@ -237,6 +237,8 @@ async fn price_refresh_preserves_the_committed_prefix_and_prices_the_append() {
     let added = records.iter().find(|r| **r != original).unwrap();
     let row: UsageRecord = serde_json::from_str(added).unwrap();
     assert_eq!(row.price_snapshot_id.as_ref(), Some(&new_id));
+    let next = collect_once(&ledger.config, &mut ledger.cache).await.unwrap();
+    assert!(next.records.is_empty(), "price refresh invalidated the committed prefix");
 }
 
 #[tokio::test]
@@ -723,4 +725,28 @@ fn continuous_codex_appends_respect_live_min_gap() {
     writeln!(input, "{}", json!({"version":1,"id":"bye","operation":"shutdown"})).unwrap();
     input.flush().unwrap();
     let _ = child.wait();
+}
+
+#[tokio::test]
+async fn unpriced_live_write_is_covered_after_a_no_change_full_scan() {
+    use tokens_core::pricing::{ModelPricing, PricingService};
+    let home = TempDir::new().unwrap();
+    let mut ledger = CachedLedger::new(home.path());
+    tokenory::pricing::initialize(&mut ledger.db).unwrap();
+    let active = home.path().join(".codex/sessions/active.jsonl");
+    write_codex_rollout(&active, "a", "turn-1", 1000, 500);
+    let data = fs::read_to_string(&active).unwrap().replace("gpt-5.4", "unlisted-model");
+    fs::write(&active, data).unwrap();
+    let live = collect_live_changes(&ledger.config, &mut ledger.cache, Some(vec![active])).await.unwrap();
+    assert_eq!(persist_with_cache(&mut ledger.db, live, &mut ledger.cache).unwrap().added, 1);
+    let full = ledger.scan(1, 1500).await;
+    assert_eq!((full.added, full.updated), (0, 0));
+    let service = PricingService::new([("openai/unlisted-model".into(), ModelPricing {
+        input_cost_per_token: Some(2e-6),
+        output_cost_per_token: Some(8e-6),
+        ..Default::default()
+    })].into_iter().collect(), Default::default());
+    assert!(tokenory::price_coverage::extend_from_service(&mut ledger.db, &service).unwrap());
+    let row: UsageRecord = serde_json::from_str(&local_records(&ledger.db)[0]).unwrap();
+    assert!((row.estimated_cost_usd.unwrap() - 0.006).abs() < 1e-12);
 }

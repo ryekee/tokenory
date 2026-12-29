@@ -1,6 +1,6 @@
 // [INPUT]: Tool-scoped lifetime and full-day totals, paged usage, completed samples and dated Codex turns.
 // [OUTPUT]: Conversation history grouped by archive date, date-scoped drill-down, live clocks and independent timing pages.
-// [POS]: Restore per-depth scroll positions after a process restart when the matching conversation page arrives.
+// [POS]: Restore per-depth scroll positions within the bounds of the matching conversation page after a process restart.
 import AppKit
 import Observation
 import QuartzCore
@@ -269,8 +269,7 @@ final class ConversationsView: TopView {
             cursor = 80
         }
         body.frame.size = NSSize(width: contentWidth, height: max(0, cursor - 12))
-        viewport.contentView.scroll(to: NSPoint(x: 0, y: min(origin.y, max(0, body.frame.height - viewport.bounds.height))))
-        viewport.reflectScrolledClipView(viewport.contentView)
+        viewport.restorePosition(NSPoint(x: 0, y: origin.y))
         if let focused, let row = body.subviews.lazy.flatMap(\.subviews).first(where: { $0.identifier == focused }) {
             window?.makeFirstResponder(row)
         }

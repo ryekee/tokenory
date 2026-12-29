@@ -1,6 +1,6 @@
 // [INPUT]: 接收引擎报告、目录和设置协议。
 // [OUTPUT]: 标记自动采集新增量供仪表发声。日期支持按原跨度回到今天，账本占用时等待释放并自动恢复，启动超时则结束尚未就绪的 worker。菜单与时速表按需共享对话活动流。当日实时刷新只读取用量和工具分组。复用后台设备快照投影，按设备读取洞察、活动日历与历史趋势，区分所选维度的全年读取、空态与重试；后台整理回合与价格目录，按设置分区取数。
-// [POS]: 独立统计页使用主进程已核对修订的首屏，不启动采集或同步。仅保留可直接重开的总览所需的小型日历。原生界面与 worker 的状态边界。启动时预取首屏。隐藏时更新实时读数、同步与状态，仅保留当前筛选的一份报告。
+// [POS]: 独立统计页在确认展示后查询，不读取主进程的实时数据。筛选仅保留三个分组，共享加载任务。仅保留可直接重开的总览所需的小型日历。原生界面与 worker 的状态边界。启动时预取首屏。隐藏时更新实时读数、同步与状态，仅保留当前筛选的一份报告。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
 import Observation
@@ -171,7 +171,30 @@ final class UsageStore {
         historyCache[key] = data
         return data
     }
-    var catalog: UsageReport?
+    private(set) var catalog: DeviceFilterCatalog?
+    @ObservationIgnored private var catalogTask: Task<Void, Never>?
+    @ObservationIgnored private var isDashboardChild = false
+
+    // A conversation list can reopen without requesting a dashboard report.
+    // Readers of its filter popover share any pending catalog read with refresh().
+    func ensureCatalog() async {
+        guard dashboardIsVisible, catalog == nil else { return }
+        if let catalogTask { return await catalogTask.value }
+        let task = Task { [weak self, engine] in
+            let result = try? await engine.request("overview", as: DeviceFilterCatalog.self)
+            guard let self, !Task.isCancelled else { return }
+            self.catalog = result
+            self.catalogTask = nil
+        }
+        catalogTask = task
+        await task.value
+    }
+
+    private func cancelCatalogRead() {
+        catalogTask?.cancel()
+        catalogTask = nil
+    }
+
     var turnAnalytics: TurnPresentation?
     var turnsQuery: TurnQuery?
     var turnModel: String?
@@ -194,8 +217,12 @@ final class UsageStore {
                     publishReport(cached, for: selection)
                 }
                 initialReport = nil
+                if isDashboardChild {
+                    Task { [weak self] in await self?.refreshChildStatus() }
+                }
                 return
             }
+            cancelCatalogRead()
             pauseAgentTurns()
             conversations.pause()
             prefetchTask?.cancel()
@@ -338,6 +365,9 @@ final class UsageStore {
 
     func startDashboard(page: DashboardPage?) {
         guard eventTask == nil else { return }
+        isDashboardChild = true
+        dashboardIsVisible = false
+        dashboardNeedsRefresh = true
         connected = true
         if let page, page.filter == reportSelection {
             publishReport(page.report, for: page.filter)
@@ -346,7 +376,16 @@ final class UsageStore {
             for await event in engine.events { guard let self else { return }; await consume(event) }
         }
         scheduleDayRefresh()
-        Task { await refresh() }
+    }
+
+    private func refreshChildStatus() async {
+        guard dashboardIsVisible else { return }
+        do {
+            let current = try await engine.request("status", as: EngineStatus.self)
+            guard dashboardIsVisible else { return }
+            status = current
+            scanning = current.scanning
+        } catch { if dashboardIsVisible { fail(error, recovery: .status) } }
     }
 
     func start() {
@@ -535,6 +574,14 @@ final class UsageStore {
         dashboardNeedsRefresh = !visible
         refreshingDashboard = visible
         defer { if generation == refreshGeneration { refreshingDashboard = false } }
+        catalog = nil
+        if isDashboardChild {
+            guard visible else { return }
+            await refreshReport(reportSelection, now: now, force: true)
+            guard generation == refreshGeneration else { return }
+            await refreshActivity(for: filter, now: now, force: true)
+            return
+        }
         async let quick: Void = loadToday(window: localDay, generation: quickGeneration)
         guard visible else {
             do {
@@ -551,11 +598,11 @@ final class UsageStore {
         guard generation == refreshGeneration else { return }
         async let history: Void = refreshActivity(for: filter, now: now, force: true)
         do {
-            async let all = engine.request("overview", as: UsageReport.self)
-            async let engineStatus = engine.request("status", as: EngineStatus.self)
-            let (newCatalog, newStatus) = try await (all, engineStatus)
+            async let catalogRead: Void = ensureCatalog()
+            let newStatus = try await engine.request("status", as: EngineStatus.self)
+            await catalogRead
             if generation == refreshGeneration {
-                catalog = newCatalog; status = newStatus; scanning = newStatus.scanning; connected = true
+                status = newStatus; scanning = newStatus.scanning; connected = true
                 resolveFailure(previous, for: .statistics, .status)
             }
         } catch { if generation == refreshGeneration { fail(error, recovery: .statistics) } }
@@ -776,6 +823,7 @@ final class UsageStore {
         if prior != filter { await refresh(now: now); return }
         let window = LocalUsageDay(now: now)
         let generation = beginTodayRefresh(window: window)
+        guard !isDashboardChild else { return }
         await loadToday(window: window, generation: generation, collectionRevision: collectionRevision)
     }
     private func beginTodayRefresh(window: LocalUsageDay) -> Int {
@@ -856,6 +904,7 @@ final class UsageStore {
         activityFilter = nil
         activityFailure = nil
         activityCalendar = nil
+        cancelCatalogRead()
         catalog = nil
         priceGeneration += 1
         priceCatalog = nil
@@ -1030,6 +1079,12 @@ final class UsageStore {
         case "scanStarted": scanning = true
         case "conversationChanged": conversations.changed(revision: event.revision)
         case "scanFinished":
+            if isDashboardChild, !dashboardIsVisible {
+                scanning = false
+                scanRequested = false
+                dashboardNeedsRefresh = true
+                return
+            }
             let automaticRevision = awaitingInitialScan ? nil : event.payload?["revision"].int
             awaitingInitialScan = false
             conversations.changed(revision: event.payload?["revision"].int)
@@ -1060,6 +1115,7 @@ final class UsageStore {
             await refreshVisibleAgentTurns()
         case "todayUsageChanged": cloud.markDirty(); await refreshToday(collectionRevision: event.revision)
         case "usageChanged":
+            cancelCatalogRead()
             conversations.ledgerChanged(revision: event.revision)
             cloud.refresh(localChanged: true)
             await refresh()

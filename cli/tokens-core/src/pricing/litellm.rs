@@ -2,7 +2,7 @@ use super::{cache, describe_error, fetch};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-const CACHE_FILENAME: &str = "pricing-litellm.json";
+pub(super) const CACHE_FILENAME: &str = "pricing-litellm.json";
 const PRICING_URL: &str =
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
 

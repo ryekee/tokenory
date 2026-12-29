@@ -1,4 +1,5 @@
-// Verify navigation and the exact callback payload without opening apps or loading a ledger.
+// Verify navigation, the confirmation panel and the exact payload without opening apps or loading a ledger.
+import AppKit
 import XCTest
 @testable import Tokenory
 
@@ -149,6 +150,60 @@ final class TokenoryLinkTests: XCTestCase {
         }
     }
 
+    func testBusyWindowDoesNotQueueOrOpenThirdPartyErrors() throws {
+        var navigation = TokenoryNavigation()
+        for action in ["settings", "unknown"] {
+            let link = try XCTUnwrap(TokenoryLink(request(action, [.init(name: "x-error", value: "caller://error")])))
+            XCTAssertNil(navigation.begin(link))
+            XCTAssertEqual(navigation.startIfReady(true)?.id, link.id)
+            XCTAssertNil(navigation.finish(link.id, .unavailable, allowConfirmation: false))
+            XCTAssertNil(navigation.confirmation)
+            XCTAssertNil(navigation.pending)
+        }
+
+        let trusted = try XCTUnwrap(TokenoryLink(request("settings", callbacks())))
+        XCTAssertNil(navigation.begin(trusted))
+        XCTAssertEqual(navigation.startIfReady(true)?.id, trusted.id)
+        let response = navigation.finish(trusted.id, .unavailable, allowConfirmation: false)
+        XCTAssertEqual(response?.absoluteString, "gcontrol://callback/error?id=" + id + "&errorCode=503&errorMessage=Page%20unavailable")
+        XCTAssertNil(navigation.confirmation)
+    }
+
+    @MainActor
+    func testLongErrorAddressScrollsWithoutMovingTheConfirmationControls() throws {
+        let target = "caller://error?state=" + String(repeating: "a", count: 7900)
+        let link = try XCTUnwrap(TokenoryLink(request("unknown", [.init(name: "x-error", value: target)])))
+        var navigation = TokenoryNavigation()
+        XCTAssertNil(navigation.begin(link))
+        _ = navigation.startIfReady(true)
+        XCTAssertNil(navigation.finish(link.id, .unsupported))
+        let prompt = try XCTUnwrap(navigation.confirmation)
+        var decisions: [Bool] = []
+        let panel = LinkConfirmationPanel(prompt) { decisions.append($0) }
+        let content = try XCTUnwrap(panel.contentView)
+        content.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first)
+        let text = try XCTUnwrap(scroll.documentView as? NSTextView)
+        XCTAssertTrue(scroll.hasVerticalScroller)
+        XCTAssertTrue(text.isSelectable)
+        XCTAssertFalse(text.isEditable)
+        XCTAssertEqual(text.string, target + "&errorCode=404&errorMessage=Unsupported%20action")
+        XCTAssertLessThan(panel.frame.height, 400)
+        let buttons = content.subviews.compactMap { $0 as? NSButton }
+        XCTAssertEqual(buttons.count, 2)
+        XCTAssertTrue(buttons.allSatisfy { content.bounds.contains($0.frame) && !$0.frame.intersects(scroll.frame) })
+        XCTAssertEqual(panel.defaultButtonCell?.title, L("action.cancel"))
+        XCTAssertTrue(decisions.isEmpty)
+        panel.cancelOperation(nil)
+        XCTAssertEqual(decisions, [false])
+
+        let accepted = LinkConfirmationPanel(prompt) { decisions.append($0) }
+        let open = try XCTUnwrap(accepted.contentView?.subviews.compactMap { $0 as? NSButton }
+            .first { $0.title == L("link.confirm.open") })
+        open.performClick(nil)
+        XCTAssertEqual(decisions, [false, true])
+    }
+
     func testDecliningIsTerminalAndCannotOpenCancelOrReplaceThePrompt() throws {
         let link = try XCTUnwrap(TokenoryLink(request("settings", [
             .init(name: "x-success", value: "my.app-v2://done"),
@@ -209,6 +264,7 @@ final class TokenoryLinkTests: XCTestCase {
             "TOKENORY://settings", "file://host/path", "HTTPS://example.com", "data://text", "javascript://eval",
             "tel://123", "sms://123", "mailto://example", "shortcuts://run-shortcut", "x-apple.systempreferences://open",
             "itms-apps://apps", "ftp://file", "facetime://name", "app-prefs://privacy", "ssh://host",
+            "CIFS://host/share", "nwnode://host", "macAppStores://apps",
             "caller:done", "caller://", "caller://name@done", "caller://a:b@host", "caller://done:443",
             "caller://done:", "caller://done#other", "caller://done/../admin", "caller://done//other",
             "caller://done/%2E%2E", "caller://done/%0A", "caller://done?state=x&%73tate=y",

@@ -1,6 +1,6 @@
 // [INPUT]: Native requests and the bundled worker's JSON lines.
 // [OUTPUT]: Ordered diagnostics, recoverable startup timeouts, writer contention, directly decoded typed replies, per-record rates, complete device snapshots, annual recap queries, events and operation-specific timeout diagnostics.
-// [POS]: The resident client launches one compact worker. An optional statistics client forwards scoped reads and manual scans.
+// [POS]: Both child processes inherit the same allocator policy. Only the latest statistics connection can forward reads and manual scans.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
 import OSLog
@@ -38,6 +38,7 @@ actor EngineClient {
     private var generation = UUID()
     private var ready = false
     private var dashboard: DashboardConnection?
+    private var dashboardGeneration: UInt64 = 0
     private var dashboardIDs = Set<String>()
     private var upstream: DashboardConnection?
 
@@ -54,7 +55,10 @@ actor EngineClient {
         "agentWorkHistory", "insightContext", "sources"
     ]
 
-    func attachDashboard(_ link: DashboardConnection) {
+    func attachDashboard(_ link: DashboardConnection, generation: UInt64) {
+        // Attachment tasks can reach this actor out of launch order, even after detach.
+        guard generation > dashboardGeneration else { link.disconnect(); return }
+        dashboardGeneration = generation
         dashboardIDs.removeAll()
         dashboard = link
     }
@@ -99,6 +103,13 @@ actor EngineClient {
         (events, eventSink) = AsyncStream.makeStream()
     }
 
+    static func childEnvironment(_ inherited: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        // Direct launches (including Xcode) bypass the app's LSEnvironment.
+        var environment = inherited
+        if environment["MallocSpaceEfficient"] == nil { environment["MallocSpaceEfficient"] = "1" }
+        return environment
+    }
+
     func start() throws {
         if DashboardConnection.isChild || upstream != nil { return }
         if process?.isRunning == true { return }
@@ -106,10 +117,7 @@ actor EngineClient {
         guard FileManager.default.isExecutableFile(atPath: helper.path) else { throw EngineError(code: "missingHelper", message: L("error.missing_helper")) }
         let child = Process(); let stdin = Pipe(); let stdout = Pipe(); let stderr = Pipe()
         child.executableURL = helper
-        // Direct launches (including Xcode) bypass the app's LSEnvironment.
-        var environment = ProcessInfo.processInfo.environment
-        if environment["MallocSpaceEfficient"] == nil { environment["MallocSpaceEfficient"] = "1" }
-        child.environment = environment
+        child.environment = Self.childEnvironment()
         child.arguments = ["--data-dir", directory.path, "worker", "--stdio"]
         child.standardInput = stdin; child.standardOutput = stdout; child.standardError = stderr
         let (chunks, sink) = AsyncStream<Data>.makeStream()

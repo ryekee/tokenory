@@ -1,6 +1,6 @@
 // [INPUT]: 使用真实 helper、临时源日志和 UsageStore。
 // [OUTPUT]: 验证采集增量发声、日期跨度回到今天、账本状态更新、筛选请求、客户端目录、费率刷新与预览的独立结果、扫描失败重试、超时恢复及还原后重连失败。
-// [POS]: 跨 Rust 和 Swift 的集成测试边界，包含窗口隐藏时的请求、弹窗、页面资源生命周期和进程间导航恢复。
+// [POS]: 跨 Rust 和 Swift 的集成测试边界，包含窗口隐藏时的请求、弹窗目录、实页回收、慢刷新首屏与错误视图挂载、语言切换和独立统计进程预热。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import XCTest
@@ -838,7 +838,7 @@ final class UsageStoreTests: XCTestCase {
             }
             return nil
         }
-        weak var original = overview(dashboard)
+        let original = overview(dashboard)
         XCTAssertNotNil(original)
         store.dashboardIsVisible = false
         await Task.yield()
@@ -900,42 +900,270 @@ final class UsageStoreTests: XCTestCase {
     private static let scanFinished = EngineEnvelope(version: 1, id: nil, result: nil, error: nil,
                                                      event: "scanFinished", payload: nil, message: nil, revision: nil)
 
-    private func makeScanRecoveryStore() async throws -> (UsageStore, URL) {
+    private func dashboardWindow(_ store: UsageStore, order: Bool = true) -> (NSWindow, DashboardView) {
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1240, height: 610),
+                              styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let dashboard = DashboardView(store: store, hiddenRetention: .milliseconds(60))
+        window.contentView = dashboard
+        if order { window.orderBack(nil) }
+        dashboard.layoutSubtreeIfNeeded()
+        return (window, dashboard)
+    }
+
+    private func descendants<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+        if let match = view as? T { return [match] }
+        return view.subviews.flatMap { descendants(type, in: $0) }
+    }
+
+    private func waitForDashboard(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+        for _ in 0..<200 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Dashboard state did not settle", file: file, line: line)
+    }
+
+    func testConversationFiltersRepopulateInPlaceAfterRealPageEviction() async throws {
+        let (store, root) = try await makeScanRecoveryStore(dashboard: true)
+        await store.refresh()
+        XCTAssertEqual(store.catalog?.clients.first?.key, "codex")
+        XCTAssertEqual(store.activity?.daily.count, 1)
+        let (window, dashboard) = dashboardWindow(store)
+        defer { store.dashboardIsVisible = false; window.contentView = nil; window.close() }
+        dashboard.show(.conversations)
+        try await waitForDashboard { store.conversations.report != nil }
+        let original = try XCTUnwrap(descendants(ConversationsView.self, in: dashboard).first)
+        store.dashboardIsVisible = false
+        try await waitForDashboard { store.report == nil && original.superview == nil }
+        XCTAssertNil(store.activity)
+        XCTAssertNil(store.catalog)
+        XCTAssertNil(store.conversations.report)
+        // A changed ledger invalidates the independent, bounded first-screen cache.
+        try Data().write(to: root.appending(path: "new-revision"))
+        await store.refresh()
+        dashboard.prepareForDisplay()
+        try await waitForDashboard { store.conversations.report != nil }
+        let rebuilt = try XCTUnwrap(descendants(ConversationsView.self, in: dashboard).first)
+        XCTAssertFalse(rebuilt === original)
+        XCTAssertNil(store.report)
+        try Data().write(to: root.appending(path: "hold-catalog"))
+        let button = try XCTUnwrap(window.toolbar?.items.compactMap { $0.view as? DashboardFilterButton }.first)
+        button.invoke()
+        let popup = try XCTUnwrap(button.popup)
+        popup.animates = false
+        defer { popup.close() }
+        let panel = try XCTUnwrap(popup.contentViewController?.view)
+        try await waitForDashboard { FileManager.default.fileExists(atPath: root.appending(path: "catalog-waiting").path) }
+        XCTAssertTrue(descendants(WorkspaceDropdown<String>.self, in: panel).isEmpty)
+        let duplicate = Task { await store.ensureCatalog() }
+        await Task.yield()
+        try Data().write(to: root.appending(path: "resume"))
+        await duplicate.value
+        try await waitForDashboard { self.descendants(WorkspaceDropdown<String>.self, in: panel).count == 3 }
+        XCTAssertTrue(button.popup === popup)
+        XCTAssertEqual(descendants(WorkspaceDropdown<String>.self, in: panel).map(\.options),
+                       [["", "codex"], ["", "openai"], ["", "test-model"]])
+        let reads = try String(contentsOf: root.appending(path: "catalog-reads"), encoding: .utf8)
+        XCTAssertEqual(reads.split(separator: "\n").count, 2)
+        XCTAssertNil(store.report, "The conversation filter must not restore the whole overview")
+    }
+
+    func testCatalogFailureRetriesWithoutReopeningAndHiddenReadCannotRepopulate() async throws {
+        let (store, root) = try await makeScanRecoveryStore(dashboard: true)
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 300, height: 120),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let button = DashboardFilterButton(store: store) { _ in }
+        button.refresh(speed: false, scope: .all)
+        button.frame = .init(x: 16, y: 50, width: 110, height: 28)
+        window.contentView?.addSubview(button)
+        window.orderBack(nil)
+        defer { button.popup?.close(); window.close() }
+        try Data().write(to: root.appending(path: "fail-first-catalog"))
+        button.invoke()
+        let panel = try XCTUnwrap(button.popup?.contentViewController?.view)
+        try await waitForDashboard { self.descendants(ActionButton.self, in: panel).contains { $0.title == L("action.retry") } }
+        let devices = try XCTUnwrap(descendants(WorkspaceDropdown<OverviewDeviceScope>.self, in: panel).first)
+        XCTAssertEqual(devices.options, [.all, .local])
+        let retry = try XCTUnwrap(descendants(ActionButton.self, in: panel).first { $0.title == L("action.retry") })
+        try Data().write(to: root.appending(path: "hold-catalog"))
+        retry.invoke()
+        try await waitForDashboard { FileManager.default.fileExists(atPath: root.appending(path: "catalog-waiting").path) }
+        store.dashboardIsVisible = false
+        store.releaseHiddenDashboard()
+        try Data().write(to: root.appending(path: "resume"))
+        _ = try await store.engine.request("status", as: EngineStatus.self)
+        XCTAssertNil(store.catalog)
+        store.dashboardIsVisible = true
+        await store.ensureCatalog()
+        XCTAssertEqual(store.catalog?.models.map(\.key), ["test-model"])
+    }
+
+    func testRetainedOverviewSurvivesSlowNewRevisionOnlyForSameSelection() async throws {
+        let (store, root) = try await makeScanRecoveryStore(dashboard: true)
+        await store.refresh()
+        let (window, dashboard) = dashboardWindow(store)
+        defer { store.dashboardIsVisible = false; window.contentView = nil; window.close() }
+        let original = try XCTUnwrap(descendants(OverviewView.self, in: dashboard).first)
+        XCTAssertTrue(original.isActive)
+        store.dashboardIsVisible = false
+        try await waitForDashboard { store.report == nil }
+        XCTAssertNotNil(original.superview)
+        XCTAssertEqual(store.activity?.daily.count, 1)
+        try Data().write(to: root.appending(path: "new-revision"))
+        await store.refresh()
+        XCTAssertEqual(store.today?.revision, 2)
+        try Data().write(to: root.appending(path: "hold-report"))
+        dashboard.prepareForDisplay()
+        try await waitForDashboard { FileManager.default.fileExists(atPath: root.appending(path: "report-waiting").path) }
+        XCTAssertFalse(original.isHidden)
+        try await Task.sleep(for: .milliseconds(360))
+        XCTAssertFalse(original.isHidden)
+        XCTAssertNil(store.report)
+        try Data().write(to: root.appending(path: "resume"))
+        try await waitForDashboard { original.isActive && store.report?.revision == 2 }
+        XCTAssertFalse(original.isHidden)
+        store.dashboardIsVisible = false
+        try await waitForDashboard { store.report == nil }
+        store.filter.client = "other"
+        try Data().write(to: root.appending(path: "fail-report"))
+        dashboard.prepareForDisplay()
+        // A filter change hides the retained page before the error view is mounted.
+        try await waitForDashboard {
+            store.reportLoadError != nil && original.isHidden
+                && !self.descendants(WorkspaceRecoveryView.self, in: dashboard).isEmpty
+        }
+        XCTAssertNil(store.report)
+        XCTAssertEqual(self.descendants(WorkspaceRecoveryView.self, in: dashboard).count, 1)
+    }
+
+    func testLanguageReplacementRestoresSelectedRecordAndScroll() async throws {
+        let (store, _) = try await makeScanRecoveryStore(dashboard: true)
+        await store.refresh()
+        let (window, dashboard) = dashboardWindow(store)
+        defer { store.dashboardIsVisible = false; window.contentView = nil; window.close() }
+        dashboard.show(.details)
+        dashboard.layoutSubtreeIfNeeded()
+        let workspace = try XCTUnwrap(descendants(RecordWorkspace.self, in: dashboard).first)
+        let item = try XCTUnwrap(store.report?.details.last)
+        workspace.restore(.init(filter: store.reportSelection, position: .init(x: 0, y: 170), selectedID: item.id))
+        let before = workspace.restoration(cancelRequests: false)
+        XCTAssertGreaterThan(before.position.y, 0)
+        XCTAssertEqual(before.selectedID, item.id)
+        dashboard.changeLanguage()
+        let replacement = try XCTUnwrap(window.contentView as? DashboardView)
+        replacement.layoutSubtreeIfNeeded()
+        let current = try XCTUnwrap(descendants(RecordWorkspace.self, in: replacement).first)
+        let after = current.restoration(cancelRequests: false)
+        XCTAssertEqual(after.selectedID, before.selectedID)
+        XCTAssertEqual(after.position.y, before.position.y, accuracy: 1)
+    }
+
+    func testSpeculativeChildCanMountHostChartWithoutAnyAdditionalRead() async throws {
+        let (store, root) = try await makeScanRecoveryStore(dashboard: true)
+        let cached = try await store.engine.request("overview", payload: .encode(store.reportSelection), as: UsageReport.self)
+        let log = root.appending(path: "operations")
+        let before = try String(contentsOf: log, encoding: .utf8)
+        store.startDashboard(page: DashboardPage(filter: store.reportSelection, report: cached))
+        let (window, dashboard) = dashboardWindow(store, order: false)
+        defer { store.dashboardIsVisible = false; window.contentView = nil; window.close() }
+        dashboard.prepareCachedOverview()
+        dashboard.layoutSubtreeIfNeeded()
+        let overview = try XCTUnwrap(descendants(OverviewView.self, in: dashboard).first)
+        let chart = try XCTUnwrap(descendants(UsageTrendChart.self, in: overview).first)
+        XCTAssertGreaterThan(chart.bounds.width, 0)
+        XCTAssertFalse(overview.isActive)
+        XCTAssertFalse(store.dashboardIsVisible)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), before)
+        dashboard.prepareForDisplay()
+        try await waitForDashboard { overview.isActive && store.activity != nil }
+        XCTAssertTrue(descendants(OverviewView.self, in: dashboard).first === overview)
+        XCTAssertNil(store.todaySpeed)
+    }
+
+    func testChildWaitsForPresentationAndLeavesLiveReadingsToHost() async throws {
+        let (store, root) = try await makeScanRecoveryStore(dashboard: true)
+        store.startDashboard(page: nil)
+        let (window, dashboard) = dashboardWindow(store)
+        defer { store.dashboardIsVisible = false; window.contentView = nil; window.close() }
+        await store.consume(Self.scanFinished)
+        await store.refreshToday()
+        let log = root.appending(path: "operations")
+        XCTAssertFalse(store.dashboardIsVisible)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: log.path))
+        dashboard.prepareForDisplay()
+        try await waitForDashboard { store.activity != nil && store.status != nil }
+        XCTAssertNotNil(store.report)
+        let operations = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(operations.filter { $0 == "overview" }.count, 1)
+        XCTAssertFalse(operations.contains("liveUsage"))
+        XCTAssertFalse(operations.contains("turnSpeed"))
+        XCTAssertNil(store.catalog)
+    }
+
+    private func makeScanRecoveryStore(dashboard: Bool = false) async throws -> (UsageStore, URL) {
         let root = FileManager.default.temporaryDirectory.appending(path: "Tokenory-recovery-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        if dashboard { try Data().write(to: root.appending(path: "dashboard")) }
         let helper = root.appending(path: "worker.py")
         try #"""
         #!/usr/bin/python3
-        import json, pathlib, sys
+        import json, pathlib, sys, time
         root = pathlib.Path(sys.argv[2])
         seen = set()
+        dashboard = (root / 'dashboard').exists()
+        def wait_for(name):
+            if (root / ('hold-' + name)).exists():
+                (root / (name + '-waiting')).touch()
+                for _ in range(500):
+                    if (root / 'resume').exists(): return
+                    time.sleep(0.01)
         for line in sys.stdin:
             request = json.loads(line)
             op, payload = request['operation'], request['payload']
             response = dict(version=1, id=request['id'])
+            revision = 2 if (root / 'new-revision').exists() else 1
+            summary = dict(tokens=0, tokenBreakdown=dict(input=0, output=0, cacheRead=0, cacheWrite=0, reasoning=0),
+                           unpricedTokens=0, costStatus='unknown', recordCount=0, activeDays=0)
+            def groups(key): return [dict(key=key, summary=summary)] if dashboard else []
             with (root / 'operations').open('a') as log: print(op, file=log)
             if op == 'scan' and (root / 'queue-scan').exists():
                 response['result'] = dict(started=False, queued=True)
                 (root / 'scan-queued').touch()
-            elif op in ('scan', 'activity') and op not in seen:
+            elif op in ('scan', 'activity') and op not in seen and not dashboard:
                 response['error'] = dict(code='timeout', message=op.capitalize() + ' timed out')
             elif op == 'scan':
                 (root / 'scan-accepted').touch()
                 response['result'] = dict(started=True)
             elif op == 'status':
-                response['result'] = dict(scanning=False, dataDirectory=str(root), revision=1, refreshingPrices=False)
+                response['result'] = dict(scanning=False, dataDirectory=str(root), revision=revision, refreshingPrices=False)
             elif op == 'activity':
                 (root / 'activity-retried').touch()
-                response['result'] = dict(revision=1, daily=[], modelDays=[], **{'from':payload['from'], 'to':payload['to']})
+                response['result'] = dict(revision=revision, daily=groups(payload['to']), modelDays=[], **{'from':payload['from'], 'to':payload['to']})
             elif op == 'liveUsage' and (root / 'fail-today').exists():
                 response['error'] = dict(code='timeout', message='Today timed out')
             elif op == 'turnSpeed':
                 assert payload['timestampToMs'] > payload['timestampFromMs']
                 response['result'] = dict(averageSpeed=12.5)
+            elif op == 'overview' and not payload and (root / 'fail-first-catalog').exists() and op not in seen:
+                response['error'] = dict(code='timeout', message='Catalog timed out')
             elif op in ('overview', 'liveUsage'):
-                summary = dict(tokens=0, tokenBreakdown=dict(input=0, output=0, cacheRead=0, cacheWrite=0, reasoning=0),
-                               unpricedTokens=0, costStatus='unknown', recordCount=0, activeDays=0)
-                response['result'] = dict(revision=1, summary=summary, daily=[], clients=[], providers=[], models=[], details=[])
+                if op == 'overview' and dashboard:
+                    if not payload:
+                        with (root / 'catalog-reads').open('a') as log: print(op, file=log)
+                    wait_for('report' if payload else 'catalog')
+                if op == 'overview' and payload and (root / 'fail-report').exists():
+                    response['error'] = dict(code='timeout', message='Report timed out')
+                else:
+                    rows = [dict(source='test', batchId='b', key=str(i), client='codex', provider='openai',
+                                 model='test-model', date='2026-12-10', tokens=summary['tokenBreakdown'], metadata={})
+                            for i in range(40)] if dashboard and op == 'overview' else []
+                    response['result'] = dict(revision=revision, summary=summary, daily=[], clients=groups('codex'),
+                                              providers=groups('openai'), models=groups('test-model'), details=rows)
+            elif op == 'conversationReport':
+                response['result'] = dict(revision=revision, total=0, sessions=[], turns=[], details=[], timings=[])
             elif op == 'turnAnalytics':
                 if 'timestampFromMs' not in payload:
                     with (root / 'page-turns').open('a') as log: print('page', file=log)

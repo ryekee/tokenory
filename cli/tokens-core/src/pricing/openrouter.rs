@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
-const CACHE_FILENAME: &str = "pricing-openrouter.json";
+pub(super) const CACHE_FILENAME: &str = "pricing-openrouter.json";
 /// Root of the OpenRouter REST API. Both requests this module makes — the
 /// model list and the per-model endpoint lookup — are built from this one
 /// value so a test can point the whole fetch at a local fixture server. The

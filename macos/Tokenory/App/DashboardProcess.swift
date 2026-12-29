@@ -1,17 +1,61 @@
 // [INPUT]: Statistics requests from the menu app and its one resident worker.
-// [OUTPUT]: At most one disposable dashboard, with short-lived reuse and correlated navigation results.
+// [OUTPUT]: At most one disposable dashboard. A disconnect replays unconfirmed navigation. Enabling sync hands the page back to the host.
 // [POS]: The host owns launch, navigation and idle expiry. No shared files or second ledger.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import Darwin
+import Observation
+
+/// A visible window has not necessarily reached the requested destination.
+/// Keep commands received during handoff separate from replies still in flight.
+struct DashboardPresentation {
+    private(set) var current: DashboardCommand?
+    private(set) var deferred: DashboardCommand?
+    private(set) var navigation: Data?
+
+    mutating func request(_ command: DashboardCommand, duringHandoff: Bool) {
+        if case .show = command, case .navigate = deferred ?? current { return }
+        if duringHandoff { deferred = command } else { current = command }
+    }
+
+    mutating func visible() {
+        if case .navigate = current { return }
+        current = .show
+    }
+
+    mutating func finished(_ id: UUID, cancelled: Bool = false) {
+        if case .navigate(id, _) = current { current = cancelled ? nil : .show }
+        if case .navigate(id, _) = deferred { deferred = .show }
+    }
+
+    mutating func snapshot(_ data: Data?, visible: Bool) {
+        navigation = data ?? navigation
+        // The child reports cancellation before closing. A navigation still
+        // pending here belongs to a newer request than this snapshot.
+        if case .navigate = current { return }
+        if !visible { current = nil }
+    }
+
+    mutating func takeNavigation() -> Data? {
+        defer { navigation = nil }
+        return navigation
+    }
+
+    mutating func reset() {
+        current = nil
+        deferred = nil
+    }
+}
 
 @MainActor
 final class DashboardProcess {
     private var link: DashboardConnection?
-    private var navigation: Data?
+    private var attachmentGeneration: UInt64 = 0
+    private var observingCloud = false
+    private var handoffTimeout: Task<Void, Never>?
     private var hover: Task<Void, Never>?
     private var idle: Task<Void, Never>?
-    private var presentation: DashboardCommand?
+    private var presentation = DashboardPresentation()
     private weak var delegate: AppDelegate?
 
     init(delegate: AppDelegate) { self.delegate = delegate }
@@ -27,11 +71,18 @@ final class DashboardProcess {
     }
 
     func languageChanged() { link?.send(.languageChanged) }
+    func takeNavigation() -> Data? { presentation.takeNavigation() }
+    func finishedNavigation(_ id: UUID) { presentation.finished(id) }
 
     // A nil request is speculative. A fast reopen must reuse the same window.
     func open(_ request: DashboardCommand?) -> Bool {
         hover?.cancel()
         let store = UsageStore.shared
+        if let link, !store.connected || store.cloud.enabled || handoffTimeout != nil {
+            if let request { presentation.request(request, duringHandoff: true) }
+            requestHandoff(from: link)
+            return true
+        }
         guard store.connected, !store.cloud.enabled else {
             stop()
             return false
@@ -43,6 +94,7 @@ final class DashboardProcess {
                 defer { try? child.close() }
                 let process = Process()
                 process.executableURL = executable
+                process.environment = EngineClient.childEnvironment()
                 process.qualityOfService = .userInitiated
                 var arguments = [DashboardConnection.childArgument]
                 for key in ["-AppleLanguages", "-AppleInterfaceStyle", "-AppleLocale"] {
@@ -55,20 +107,24 @@ final class DashboardProcess {
                 try process.run()
                 link = host
                 connect(host, engine: store.engine)
-                host.send(.prepare(navigation: navigation, page: store.dashboardPage))
+                host.send(.prepare(navigation: presentation.navigation, page: store.dashboardPage))
                 scheduleExpiry()
+                if !observingCloud { observeCloud() }
             } catch { return false }
         }
         if let request {
             idle?.cancel()
-            presentation = request
+            presentation.request(request, duringHandoff: false)
             link?.send(request)
         }
         return true
     }
 
     private func connect(_ host: DashboardConnection, engine: EngineClient) {
-        let attached = Task { await engine.attachDashboard(host) }
+        attachmentGeneration += 1
+        let attached = Task { [attachmentGeneration] in
+            await engine.attachDashboard(host, generation: attachmentGeneration)
+        }
         host.read({ [weak self] frame in
             await attached.value
             if frame.first == 33 {
@@ -92,12 +148,15 @@ final class DashboardProcess {
         switch message {
         case .visible:
             idle?.cancel()
-            presentation = .show
+            presentation.visible()
         case .closed(let data):
-            navigation = data
-            presentation = nil
-            scheduleExpiry()
+            presentation.snapshot(data, visible: false)
+            if handoffTimeout == nil { scheduleExpiry() }
+        case .handoff(let data, let visible) where handoffTimeout != nil:
+            presentation.snapshot(data, visible: visible)
+            resumeLocally()
         case .navigationResult(let id, let result):
+            presentation.finished(id, cancelled: result == .cancelled)
             delegate?.finishLink(id, result)
         case .settings: delegate?.showSettings()
         case .recap(let year): delegate?.showAnnualRecap(year: year)
@@ -107,11 +166,33 @@ final class DashboardProcess {
         }
     }
 
+    private func observeCloud() {
+        observingCloud = true
+        let enabled = withObservationTracking {
+            UsageStore.shared.cloud.enabled
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeCloud() }
+        }
+        if enabled, let link { requestHandoff(from: link) }
+    }
+
+    private func requestHandoff(from host: DashboardConnection) {
+        guard handoffTimeout == nil else { return }
+        idle?.cancel()
+        host.send(.requestHandoff)
+        // A stalled or exiting child must not prevent opening the local window.
+        handoffTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self, link === host else { return }
+            resumeLocally()
+        }
+    }
+
     private func scheduleExpiry() {
         idle?.cancel()
         idle = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            guard let self, presentation == nil else { return }
+            guard let self, presentation.current == nil, handoffTimeout == nil else { return }
             stop()
         }
     }
@@ -120,15 +201,28 @@ final class DashboardProcess {
         // The last worker reply and the framing buffer have now left the socket.
         DispatchQueue.global(qos: .utility).async { _ = malloc_zone_pressure_relief(nil, 0) }
         guard link === host else { return }
-        let interrupted = presentation
+        resumeLocally()
+    }
+
+    private func resumeLocally() {
+        let interrupted = presentation.deferred ?? presentation.current
+        let migrating = handoffTimeout != nil && presentation.deferred == nil
         stop()
-        if let interrupted { delegate?.presentLocally(interrupted) }
+        guard let interrupted else { return }
+        // A transfer initiated from Settings must leave Settings in front.
+        if migrating, case .show = interrupted {
+            delegate?.presentLocally(interrupted, activate: false)
+        } else {
+            delegate?.presentLocally(interrupted)
+        }
     }
 
     func stop() {
         hover?.cancel()
         idle?.cancel()
-        presentation = nil
+        handoffTimeout?.cancel()
+        handoffTimeout = nil
+        presentation.reset()
         link?.disconnect()
         link = nil
     }

@@ -255,7 +255,144 @@ pub(crate) enum FingerprintStatus {
     Changed(SourceFingerprint),
 }
 
+/// A worker can checkpoint verified identities. An inventory can skip random sample reads
+/// only for the same file version and the same previously verified entry.
+#[derive(Debug, Default)]
+pub struct VerifiedCodexFiles(Mutex<HashSet<[u8; 32]>>);
+
+impl VerifiedCodexFiles {
+    const LIMIT: usize = 8192;
+    pub const MAX_CHECKPOINT_BYTES: usize = Self::LIMIT * 32;
+
+    /// Fixed-size opaque keys only. Never persist log paths, content, or the
+    /// live append state. The caller checks the checkpoint checksum first.
+    pub fn from_checkpoint(bytes: &[u8]) -> Self {
+        let (keys, remainder) = bytes.as_chunks::<32>();
+        if bytes.len() > Self::MAX_CHECKPOINT_BYTES || !remainder.is_empty() {
+            return Self::default();
+        }
+        Self(Mutex::new(keys.iter().copied().collect()))
+    }
+
+    /// Avoid rewriting an entire inventory for a few recently changed files.
+    /// Misses always take the normal sample verification path next time.
+    pub fn checkpoint(&self, prior_bytes: usize) -> Option<Vec<u8>> {
+        let files = self.0.lock().ok()?;
+        let size = files.len() * 32;
+        if size == 0 || (prior_bytes > 0 && size.abs_diff(prior_bytes) < 64 * 32) {
+            return None;
+        }
+        let mut data = Vec::with_capacity(size);
+        for key in files.iter() {
+            data.extend_from_slice(key);
+        }
+        Some(data)
+    }
+
+    #[cfg(unix)]
+    fn key(path: &Path, cached: &SourceFingerprint) -> Option<[u8; 32]> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = path.metadata().ok()?;
+        let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+        if !meta.is_file() || meta.len() != cached.size || modified != cached.modified_ns as u128
+            || !cached.related_files.is_empty()
+        {
+            return None;
+        }
+        let mut key = Sha256::new();
+        key.update(meta.dev().to_le_bytes());
+        key.update(meta.ino().to_le_bytes());
+        key.update(meta.ctime().to_le_bytes());
+        key.update(meta.ctime_nsec().to_le_bytes());
+        key.update(meta.len().to_le_bytes());
+        key.update(modified.to_le_bytes());
+        key.update(cached.content_hash);
+        for sample in &cached.sample_hashes {
+            key.update(sample.offset.to_le_bytes());
+            key.update(sample.len.to_le_bytes());
+            key.update(sample.hash.to_le_bytes());
+        }
+        Some(key.finalize().into())
+    }
+
+    #[cfg(not(unix))]
+    fn key(_: &Path, _: &SourceFingerprint) -> Option<[u8; 32]> {
+        None
+    }
+
+    pub(crate) fn check(&self, path: &Path, cached: &SourceFingerprint) -> Option<FingerprintStatus> {
+        let Some(key) = Self::key(path, cached) else {
+            return SourceFingerprint::check_path(path, Some(cached));
+        };
+        if self.0.lock().is_ok_and(|files| files.contains(&key)) {
+            return Some(FingerprintStatus::Unchanged);
+        }
+        let status = SourceFingerprint::check_path(path, Some(cached))?;
+        if status == FingerprintStatus::Unchanged && Self::key(path, cached) == Some(key) {
+            if let Ok(mut files) = self.0.lock() {
+                if files.len() >= Self::LIMIT {
+                    files.clear();
+                }
+                files.insert(key);
+            }
+        }
+        Some(status)
+    }
+}
+
+/// A live read can avoid building a new fingerprint if the same file
+/// remained stable while we hashed its entire cached prefix and read its tail.
+/// This version is never persisted and cannot establish prefix equality.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct LiveCodexVersion {
+    pub(crate) size: u64,
+    pub(crate) modified_ns: u64,
+    // Device, inode and change time distinguish rotation and restored mtimes.
+    identity: (u64, u64, i64, i64),
+}
+
+impl LiveCodexVersion {
+    #[cfg(unix)]
+    pub(crate) fn read(path: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = path.metadata().ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        Some(Self {
+            size: meta.len(),
+            modified_ns: u64::try_from(modified.as_nanos()).ok()?,
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn read(_: &Path) -> Option<Self> {
+        None
+    }
+
+    pub(crate) fn complete(&self, path: &Path, consumed_offset: u64) -> bool {
+        consumed_offset == self.size
+            && file_ends_with_newline(path, consumed_offset)
+            && Self::read(path).as_ref() == Some(self)
+    }
+}
+
 impl SourceFingerprint {
+    /// Measure from the last persisted source fingerprint, not the last
+    /// event, so continuous appends cannot starve checkpoints.
+    pub(crate) fn can_replay_codex_tail(&self, size: u64, modified_ns: u64) -> bool {
+        const MAX_TAIL: u64 = 512 * 1024;
+        const MAX_AGE_NS: u64 = 180 * 1_000_000_000;
+        let Some(now) = UNIX_EPOCH.elapsed().ok().and_then(|d| u64::try_from(d.as_nanos()).ok())
+        else { return false };
+        size > self.size
+            && size - self.size < MAX_TAIL
+            && (self.modified_ns..=now).contains(&modified_ns)
+            && now - self.modified_ns < MAX_AGE_NS
+    }
+
     pub(crate) fn from_path(path: &Path) -> Option<Self> {
         Self::from_path_with_related(path, std::iter::empty())
     }
@@ -3316,7 +3453,7 @@ fn hash_prefix(path: &Path, len: u64) -> Option<[u8; 32]> {
 }
 
 #[cfg(test)]
-fn full_hash_call_count() -> usize {
+pub(crate) fn full_hash_call_count() -> usize {
     FULL_HASH_CALLS.with(std::cell::Cell::get)
 }
 
@@ -3737,6 +3874,67 @@ mod tests {
         reopened.flush().unwrap();
 
         assert!(codex_prefix_matches(file.path(), &incremental_cache,));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verified_codex_files_are_scoped_to_file_and_cached_contents() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("rollout-live.jsonl");
+        fs::write(&path, "first\n").unwrap();
+        let old = fs::metadata(&path).unwrap().modified().unwrap();
+        let cached = SourceFingerprint::from_path(&path).unwrap();
+        let files = VerifiedCodexFiles::default();
+        let key = VerifiedCodexFiles::key(&path, &cached).unwrap();
+        assert_eq!(files.check(&path, &cached), Some(FingerprintStatus::Unchanged));
+        assert!(files.0.lock().unwrap().contains(&key));
+        let checkpoint = files.checkpoint(0).unwrap();
+        assert_eq!(checkpoint.len(), 32);
+        let files = VerifiedCodexFiles::from_checkpoint(&checkpoint);
+        assert!(files.0.lock().unwrap().contains(&key));
+        assert!(files.checkpoint(checkpoint.len()).is_none());
+        assert!(VerifiedCodexFiles::from_checkpoint(&checkpoint[1..]).checkpoint(0).is_none());
+        let oversized = vec![0; VerifiedCodexFiles::MAX_CHECKPOINT_BYTES + 32];
+        assert!(VerifiedCodexFiles::from_checkpoint(&oversized).checkpoint(0).is_none());
+        let mut different = cached.clone();
+        different.sample_hashes[0].hash ^= 1;
+        assert!(matches!(files.check(&path, &different), Some(FingerprintStatus::Changed(_))));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        fs::write(&path, "other\n").unwrap();
+        File::open(&path).unwrap().set_modified(old).unwrap();
+        assert_ne!(VerifiedCodexFiles::key(&path, &cached), Some(key));
+        assert!(matches!(files.check(&path, &cached), Some(FingerprintStatus::Changed(_))));
+        fs::write(&path, "other\nappend\n").unwrap();
+        assert!(matches!(files.check(&path, &cached), Some(FingerprintStatus::Changed(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_codex_version_rejects_incomplete_growing_and_rotated_files() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("live.jsonl");
+        fs::write(&path, "one\ntwo").unwrap();
+        let partial = LiveCodexVersion::read(&path).unwrap();
+        assert!(!partial.complete(&path, partial.size));
+
+        fs::write(&path, "one\ntwo\n").unwrap();
+        let before = LiveCodexVersion::read(&path).unwrap();
+        assert!(before.complete(&path, before.size));
+        assert!(!before.complete(&path, before.size - 1));
+        fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        assert!(!before.complete(&path, before.size));
+        let grown = LiveCodexVersion::read(&path).unwrap();
+        assert!(!before.complete(&path, grown.size));
+
+        let replacement = dir.path().join("next.jsonl");
+        fs::write(&replacement, "ONE\nTWO\nTHREE\n").unwrap();
+        let old_time = path.metadata().unwrap().modified().unwrap();
+        File::open(&replacement).unwrap().set_modified(old_time).unwrap();
+        fs::rename(&replacement, &path).unwrap();
+        assert!(!grown.complete(&path, grown.size));
+        let rotated = LiveCodexVersion::read(&path).unwrap();
+        fs::write(&path, "one\n").unwrap();
+        assert!(!rotated.complete(&path, rotated.size));
     }
 
     #[test]

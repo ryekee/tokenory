@@ -3,7 +3,7 @@ use super::{cache, fetch};
 use serde::Deserialize;
 use std::collections::HashMap;
 
-const CACHE_FILENAME: &str = "pricing-models-dev.json";
+pub(super) const CACHE_FILENAME: &str = "pricing-models-dev.json";
 const MODELS_DEV_URL: &str = "https://models.dev/api.json";
 const PER_MILLION: f64 = 1_000_000.0;
 

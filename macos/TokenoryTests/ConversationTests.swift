@@ -1,5 +1,5 @@
 // [INPUT]: Isolated Codex and Claude logs, the bundled engine, real AppKit views and controlled asynchronous replies.
-// [OUTPUT]: Live navigation, full-day headers across pages, midnight drill-down, aligned readings and lifecycle regressions.
+// [OUTPUT]: Live navigation, bounded page restoration, full-day headers across pages, midnight drill-down, aligned readings and lifecycle regressions.
 import AppKit
 import XCTest
 @testable import Tokenory
@@ -50,6 +50,37 @@ final class ConversationTests: XCTestCase {
     }
 
     private func views(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(views) }
+
+    func testConversationRestorationDoesNotReapplyElasticOverscroll() async throws {
+        let sessions = (0..<12).map { index in
+            ConversationSummary(client: "codex", id: String(index), title: nil, model: nil, lastMs: 0,
+                                expiresMs: nil, turnCount: 1, durationMs: 1_000, speed: nil, averageSpeed: nil,
+                                tokens: 12, cost: nil, partial: false, requests: 1, records: 1)
+        }
+        let state = ConversationStore { _ in
+            .init(revision: 1, total: sessions.count, sessions: sessions, turns: [], details: [], timings: [])
+        }
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
+                               conversations: state)
+        state.showPage(filter: store.filter)
+        try await waitFor { state.report != nil }
+        func mount(_ saved: ConversationsView.Restoration? = nil) throws -> (ConversationsView, NSScrollView) {
+            let view = ConversationsView(store: store, restoring: saved)
+            view.frame = .init(x: 0, y: 0, width: 760, height: 360)
+            view.activate(filter: store.filter)
+            view.layoutSubtreeIfNeeded()
+            return (view, try XCTUnwrap(view.subviews.compactMap { $0 as? NSScrollView }.first))
+        }
+        let (first, scroll) = try mount()
+        XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).frame.height, scroll.contentSize.height)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: -30))
+        XCTAssertLessThan(scroll.contentView.bounds.minY, 0)
+        let saved = first.restoration()
+        first.pause()
+        let (second, restored) = try mount(saved)
+        defer { second.pause() }
+        XCTAssertEqual(restored.contentView.bounds.minY, 0)
+    }
 
     func testLiveToolsRefreshOnActivityAndExpireWithoutALedgerWrite() async throws {
         actor Activity {

@@ -1,5 +1,5 @@
 // [INPUT]: Selected-range and annual reports for all Macs, this Mac, or a specific synced Mac.
-// [OUTPUT]: Device-scoped overview that preserves the visible insight row through report and annual-history updates.
+// [OUTPUT]: Device-scoped overview that preserves the visible insight row and restores positions through lazy history layout. A hidden child can lay out the supplied chart without requesting data.
 // [POS]: The overview drops offscreen sections while paused. Only value-type navigation crosses a process restart.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -69,6 +69,12 @@ final class OverviewView: NSView {
                            previousRange: previousRange, inspected: inspected)
     }
 
+    func canKeepFirstScreen(for filter: UsageFilter, scope: OverviewDeviceScope) -> Bool {
+        guard let signature, scope != .all || store.cloud.sources.isEmpty else { return false }
+        return !multiDevice && !selectedRemote && signature.filter == filter && signature.scope == scope
+            && signature.timeZone == reportingCalendar.timeZone && signature.language == Localization.identifier
+    }
+
     // Rebuilding the visible cards and their backing surfaces delays the
     // next click. Reuse one bounded, local viewport while its queries pause.
     func retainFirstScreen() -> Bool {
@@ -100,6 +106,7 @@ final class OverviewView: NSView {
     private var report: UsageReport!
     private var scope = OverviewDeviceScope.all
     private(set) var isActive = false
+    private var preparedFirstScreen = false
     private let state = OVSummaryState()
     private let rankings = OVRankingState()
     private var historyState = OVHistoryState()
@@ -193,6 +200,22 @@ final class OverviewView: NSView {
             if wasActive { endHover(document) }
             return
         }
+        applyReport(restoring: saved)
+        if preparedFirstScreen {
+            preparedFirstScreen = false
+            demand()
+        }
+    }
+
+    func prepareFirstScreen(report: UsageReport, scope: OverviewDeviceScope, restoring saved: Restoration?) {
+        guard !isActive, self.report == nil else { return }
+        preparedFirstScreen = true
+        self.report = report
+        self.scope = scope
+        applyReport(restoring: saved)
+    }
+
+    private func applyReport(restoring saved: Restoration?) {
         let annual = store.overviewActivity(for: scope)
         let current = Signature(filter: reportFilter, scope: scope, revision: overview.revision, total: overview.summary.tokens,
                                 initial: store.reportIsProvisional, projection: store.cloud.annualVersion, annual: annual?.revision,
@@ -249,9 +272,6 @@ final class OverviewView: NSView {
     }
     private var multiDevice: Bool { scope == .all && !remoteReports.isEmpty }
     private var reportFilter: UsageFilter { selectedRemote ? store.filter : (store.reportFilter ?? store.filter) }
-    private var range: DashboardDateSpan? {
-        isActive ? DashboardDateSpan(from: reportFilter.from, to: reportFilter.to) : nil
-    }
 
     private var annualCalendar: UsageActivity? {
         store.overviewCalendar(for: scope)
@@ -399,10 +419,10 @@ final class OverviewView: NSView {
         var next = point.y
         if let offset = restoredOffset {
             next = offset
-            // The annual sections can arrive after the selected range. Do not clamp
-            // the saved position to the shorter interim document and lose it.
+            // Both a pending annual report and a history footer that has not
+            // laid out its expanded legend can make the document too short.
             if desired >= offset + scroll.contentSize.height ||
-                store.annualInsightAvailability(for: scope, filter: reportFilter) != .loading {
+                (timeline?.isLoaded != false && store.annualInsightAvailability(for: scope, filter: reportFilter) != .loading) {
                 restoredOffset = nil
             }
         } else if let day = calendarDrillDown, reportFilter.from == day && reportFilter.to == day {
@@ -425,9 +445,11 @@ final class OverviewView: NSView {
         defer { updating = false; demand() }
         let old = anchor()
         let contentWidth = width - 44
+        let range = DashboardDateSpan(from: reportFilter.from, to: reportFilter.to)
         if insightsRequested { query() }
         sections.removeAll()
         grid = nil
+        timeline = nil
         if previousRange != nil {
             let back = OVButton("←  " + L("overview.back")) { [weak self] in self?.restoreRange() }
             back.sizeToFit()

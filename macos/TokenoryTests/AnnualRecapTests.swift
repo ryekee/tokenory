@@ -1,4 +1,4 @@
-// [INPUT]: Synthetic wire JSON, legacy cloud manifests, multi-Mac annual recap payloads, and bundled 2026 chronicle.
+// [INPUT]: Synthetic wire JSON, local usage buckets, legacy cloud manifests, multi-Mac annual recap payloads, and bundled 2026 chronicle.
 // [OUTPUT]: Verification of wire decoding, versioned CloudKit sync, atomic withdrawal, device selection, deterministic multi-Mac merge, chronicle matching, light-user degradation and cover motion lifetime.
 import AppKit
 import SwiftUI
@@ -433,9 +433,20 @@ final class AnnualRecapTests: XCTestCase {
         try await macA.enable()
         try await macB.enable()
         let payload = try wirePayload()
-        let snapshot = try JSONDecoder().decode(DeviceUsageSnapshot.self, from: Data(
-            #"{"schemaVersion":1,"revision":42,"timezone":"Asia/Shanghai","buckets":[],"subagentStarts":[]}"#.utf8))
-        let store = DeviceSyncStore(service: macA, loadRecaps: { [payload] in [payload] }) { snapshot }
+        let summary = UsageSummary(tokens: payload.totalTokens,
+                                   tokenBreakdown: .init(input: payload.totalInput, output: payload.totalOutput,
+                                                         cacheRead: payload.totalCacheRead, cacheWrite: payload.totalCacheWrite,
+                                                         reasoning: payload.totalReasoning),
+                                   knownEstimatedCostUsd: payload.totalCostUsd, unpricedTokens: 0, costStatus: "complete",
+                                   recordCount: 1, activeDays: 1, partialDays: 0, requests: payload.totalRequests)
+        let bucket = DeviceUsageSnapshot.Bucket(date: "2026-01-09", hour: 9, client: "codex", provider: "openai",
+                                                model: "gpt-5.2-codex", source: "local", isSubagent: false, summary: summary)
+        let snapshot = DeviceUsageSnapshot(schemaVersion: 1, revision: payload.revision, timezone: payload.timezone,
+                                           buckets: [bucket], subagentStarts: [])
+        let store = DeviceSyncStore(service: macA, loadRecap: { year in
+            XCTAssertEqual(year, payload.year)
+            return payload
+        }) { snapshot }
         store.refresh()
         for _ in 0..<100 {
             if try await macB.remoteRecapYears() == [2026] { break }
@@ -448,6 +459,7 @@ final class AnnualRecapTests: XCTestCase {
         let viewer = DeviceSyncStore(service: macB) { snapshot }
         let visible = await viewer.fetchRemoteAnnualRecaps(year: 2026)
         XCTAssertEqual(visible.count, 1)
+        XCTAssertNotEqual(visible.first?.payload.isFallback, true)
         XCTAssertEqual(visible.first?.id, macA.deviceID)
         XCTAssertEqual(visible.first?.name, macA.deviceName)
         var invalidated = false

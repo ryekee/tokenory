@@ -1,5 +1,5 @@
 // [INPUT]: Typed turn fixtures and IPC-shaped JSON.
-// [OUTPUT]: Verifies summaries, search control spacing, Fast indicators, pagination, chart and detail layout.
+// [OUTPUT]: Verifies summaries, search control spacing, Fast indicators, pagination, async scroll restoration, chart and detail layout.
 // [POS]: Native turn analytics contract; no synthetic observations in gaps.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -72,6 +72,81 @@ final class TurnAnalyticsTests: XCTestCase {
             heights.append(try XCTUnwrap(chart(in: page)).frame.height)
         }
         XCTAssertEqual(heights, [190, 190])
+    }
+
+    @MainActor
+    private func restoredTurns(order: TurnSort, page: Int, offset: NSPoint) throws -> (TurnsView, NSScrollView) {
+        let store = UsageStore(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let day = "2026-11-18"
+        store.filter = UsageFilter(from: day, to: day)
+        let start = Int64(try XCTUnwrap(Localization.date(day)).timeIntervalSince1970 * 1000)
+        let query = TurnsView.selectedQuery(in: store)
+        let rows = (0..<9).map { index in
+            turn("turn-\(index)", start: start + Int64(index) * 10_000, duration: 2_000, tokens: 100 - Int64(index))
+        }
+        store.turnAnalytics = TurnPresentation(report: .init(revision: 1, models: [], turns: rows), query: query)
+        store.turnsQuery = query
+        let saved = TurnsView.Restoration(query: query, order: order, search: "", page: page,
+                                          selectedID: nil, chartID: nil, bucket: nil, offset: offset)
+        let decoded = try JSONDecoder().decode(TurnsView.Restoration.self, from: JSONEncoder().encode(saved))
+        let view = TurnsView(store: store, restoring: decoded, openDatePicker: {})
+        view.frame = CGRect(x: 0, y: 0, width: 1000, height: 420)
+        view.update()
+        view.layoutSubtreeIfNeeded()
+        return (view, try XCTUnwrap(view.subviews.compactMap { $0 as? NSScrollView }.first))
+    }
+
+    @MainActor
+    func testTurnsClampRestoredPageAndScrollPositionToTheCurrentResults() throws {
+        let (first, _) = try restoredTurns(order: .newest, page: -1, offset: .init(x: -30, y: -50))
+        XCTAssertEqual(first.restoration().page, 0)
+        XCTAssertEqual(first.restoration().offset, .zero)
+
+        let (last, scroll) = try restoredTurns(order: .newest, page: .max, offset: .init(x: 500, y: 10_000))
+        let end = try XCTUnwrap(scroll.documentView).frame.height - scroll.contentSize.height
+        XCTAssertGreaterThan(end, 0)
+        XCTAssertEqual(last.restoration().page, 1)
+        XCTAssertEqual(last.restoration().offset.x, 0, accuracy: 1)
+        XCTAssertEqual(last.restoration().offset.y, end, accuracy: 1)
+    }
+
+    @MainActor
+    func testUserScrollWinsOverPendingTurnSortRestoration() async throws {
+        let (view, scroll) = try restoredTurns(order: .speed, page: 0, offset: .init(x: 0, y: 300))
+        func rowButton(in view: NSView) -> ActionButton? {
+            if let button = view as? ActionButton, button.frame.height == 52 { return button }
+            return view.subviews.lazy.compactMap { rowButton(in: $0) }.first
+        }
+        XCTAssertFalse(try XCTUnwrap(rowButton(in: view)).isEnabled)
+        XCTAssertEqual(view.restoration().offset.y, 300)
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 72))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while rowButton(in: view)?.isEnabled != true, .now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(try XCTUnwrap(rowButton(in: view)).isEnabled)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 72, accuracy: 1)
+        XCTAssertEqual(view.restoration().offset.y, 72, accuracy: 1)
+    }
+
+    @MainActor
+    func testChartSelectionReplacesThePendingTurnSortRestoration() throws {
+        let (view, scroll) = try restoredTurns(order: .duration, page: 0, offset: .init(x: 0, y: 300))
+        let window = NSWindow(contentRect: view.bounds, styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { view.pause(); window.close() }
+        window.contentView = view
+        let chart = try XCTUnwrap(scroll.documentView?.subviews.flatMap(\.subviews).compactMap { $0 as? TurnSpeedChart }.first)
+        let mark = try XCTUnwrap(chart.accessibilityChildren()?.first as? NSAccessibilityElement)
+        XCTAssertEqual(view.restoration().offset.y, 300)
+        XCTAssertTrue(mark.accessibilityPerformPress())
+        XCTAssertNotNil(view.restoration().bucket)
+        XCTAssertEqual(view.restoration().offset, scroll.contentView.bounds.origin)
+        XCTAssertTrue(mark.accessibilityPerformPress())
+        XCTAssertNil(view.restoration().bucket)
     }
 
     @MainActor

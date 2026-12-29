@@ -1,5 +1,5 @@
 // [INPUT]: 临时账本、配置和真正的 worker 进程。
-// [OUTPUT]: 校验普通请求、明细有效费率与原始目录、错误、退出、进程锁、异步年度请求和完整多帧快照。
+// [OUTPUT]: 校验按回合时长加权的半开窗口查询、普通请求、明细有效费率与原始目录、错误、退出、进程锁、异步年度请求和完整多帧快照。
 // [POS]: Rust worker 的进程级 IPC 回归。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use serde_json::{json, Value};
@@ -384,9 +384,18 @@ fn worker_drains_annual_queries_by_id_after_stdin_closes() {
     ] {
         writeln!(input, "{}", json!({"version":1,"id":id,"operation":operation,"payload":payload})).unwrap();
     }
+    let replies = run_requests(data.path(), input);
+    assert_eq!(replies["first"]["result"]["year"], 2026);
+    assert_eq!(replies["first"]["result"], replies["repeat"]["result"]);
+    assert_eq!(replies["years"]["result"]["years"], json!([]));
+    assert!(replies["status"]["result"]["revision"].is_number());
+    assert_eq!(replies["bad"]["error"]["code"], "invalidRequest");
+}
+
+fn run_requests(data: &std::path::Path, input: Vec<u8>) -> std::collections::HashMap<String, Value> {
     let response = assert_cmd::Command::new(assert_cmd::cargo::cargo_bin!("tokenory"))
         .arg("--data-dir")
-        .arg(data.path())
+        .arg(data)
         .args(["worker", "--stdio"])
         .write_stdin(input)
         .timeout(Duration::from_secs(15))
@@ -399,9 +408,42 @@ fn worker_drains_annual_queries_by_id_after_stdin_closes() {
             assert!(replies.insert(id.to_owned(), message).is_none());
         }
     }
-    assert_eq!(replies["first"]["result"]["year"], 2026);
-    assert_eq!(replies["first"]["result"], replies["repeat"]["result"]);
-    assert_eq!(replies["years"]["result"]["years"], json!([]));
-    assert!(replies["status"]["result"]["revision"].is_number());
-    assert_eq!(replies["bad"]["error"]["code"], "invalidRequest");
+    replies
+}
+
+#[test]
+fn worker_reports_only_weighted_turn_speed_for_a_half_open_window() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    tokenory::config::Config {
+        home_dir: home.path().into(),
+        ..Default::default()
+    }
+    .save(data.path())
+    .unwrap();
+    let db = Database::open(data.path()).unwrap();
+    for (client, start, tokens, duration) in [
+        ("codex", 9, 999, 10),
+        ("codex", 10, 20, 500),
+        ("claude", 19, 30, 1500),
+        ("claude", 20, 999, 10),
+    ] {
+        let body = json!({"startMs":start,"generatedTokens":tokens,"durationMs":duration});
+        db.connection.execute(
+            "INSERT INTO codex_turns(id, date, model, body, client) VALUES (?1, '1970-01-01', 'm', ?2, ?3)",
+            rusqlite::params![start.to_string(), body.to_string(), client],
+        ).unwrap();
+    }
+    drop(db);
+    let mut input = Vec::new();
+    for (id, from, to) in [("window", 10, 20), ("empty", 21, 22), ("invalid", 10, 10)] {
+        writeln!(input, "{}", json!({
+            "version":1, "id":id, "operation":"turnSpeed",
+            "payload":{"timestampFromMs":from, "timestampToMs":to}
+        })).unwrap();
+    }
+    let replies = run_requests(data.path(), input);
+    assert_eq!(replies["window"]["result"], json!({"averageSpeed":25.0}));
+    assert_eq!(replies["empty"]["result"], json!({"averageSpeed":null}));
+    assert_eq!(replies["invalid"]["error"]["code"], "invalidRequest");
 }

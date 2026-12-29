@@ -1,5 +1,5 @@
 // [INPUT]: Scope, available dimensions, agent capabilities and conversation lookup results.
-// [OUTPUT]: Fixed-width filter trigger, searchable native popovers and conversation selection.
+// [OUTPUT]: Fixed-width filter trigger, in-place catalog loading and retry, searchable popovers and conversation selection.
 // [POS]: No report work runs during typing except a cancellable debounced conversation lookup.
 import AppKit
 
@@ -62,16 +62,51 @@ final class DashboardFilterButton: ActionButton {
         populate(root)
         present(root)
     }
-    private func populate(_ root: NSStackView) {
+    private func populate(_ root: NSStackView, retry: Bool = false) {
         root.clearRows()
         let store = store
-        let catalogs = store.cloud.filterCatalogs(for: scope ?? .local, local: store.catalog)
         func add(_ label: String, _ dropdown: NSView, extra: NSView? = nil) {
             dropdown.setAccessibilityLabel(L(label))
             var controls: [NSView] = [UI.label(L(label))]
             if let extra { controls.append(extra) }
             root.addWide(UI.row(controls + [UI.gap(), dropdown], gap: 5))
         }
+        // Keep the device selector usable if the local worker is unavailable.
+        defer {
+            if let scope {
+                add(
+                    "filter.device_source",
+                    WorkspaceDropdown(
+                        value: scope, options: store.cloud.deviceScopes, width: 180,
+                        title: store.cloud.scopeTitle
+                    ) { [weak self, weak root] selected in
+                        self?.scopeChange(selected)
+                        self?.scope = selected
+                        if let root { self?.populate(root) }
+                    })
+            }
+            if popup?.contentViewController?.view === root { popup?.contentSize = root.fittingSize }
+        }
+        if !speed, store.catalog == nil, scope == nil || scope == .all || scope == .local {
+            if retry {
+                root.addWide(UI.row([UI.label(L("error.refresh_failed")), UI.gap(),
+                    ActionButton(L("action.retry")) { [weak self, weak root] in
+                        if let root { self?.populate(root) }
+                    }]))
+            } else {
+                let progress = UI.spinner()
+                root.addWide(UI.row([progress, UI.label(L("usage.loading")), UI.gap()]))
+                progress.startAnimation(nil)
+                Task { [weak self, weak root, weak progress] in
+                    await store.ensureCatalog()
+                    guard let self, let root, progress?.isDescendant(of: root) == true,
+                          self.popup?.contentViewController?.view === root, store.dashboardIsVisible else { return }
+                    self.populate(root, retry: store.catalog == nil)
+                }
+            }
+            return
+        }
+        let catalogs = store.cloud.filterCatalogs(for: scope ?? .local, local: store.catalog)
         func choices(
             _ values: [String], _ key: WritableKeyPath<UsageFilter, String?>,
             _ selected: String?, _ kind: BrandKind, _ all: String
@@ -129,18 +164,6 @@ final class DashboardFilterButton: ActionButton {
             choices(
                 Set(models).sorted { $0.localizedStandardCompare($1) == .orderedAscending },
                 \.model, speed ? store.turnModel : store.filter.model, .model, "filter.models"))
-        if let scope {
-            add(
-                "filter.device_source",
-                WorkspaceDropdown(
-                    value: scope, options: store.cloud.deviceScopes, width: 180,
-                    title: store.cloud.scopeTitle
-                ) { [weak self, weak root] selected in
-                    self?.scopeChange(selected)
-                    self?.scope = selected
-                    if let root { self?.populate(root) }
-                })
-        }
     }
 }
 

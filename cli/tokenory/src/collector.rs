@@ -1,6 +1,6 @@
 // [INPUT]: 读取各客户端日志和当前价格快照。
 // [OUTPUT]: 全量或按变更来源采集，生成规范化用量、主回合和子代理活动、完成回合、代理归因与诊断。
-// [POS]: 采集与账本边界；同轮解析关联来源，按已确认的事件消除 Devin 重复项，并在写入成功后缓存输入与有界会话摘要。
+// [POS]: 采集与账本边界；同轮解析关联来源，按已确认的事件消除 Devin 重复项。稳定的历史日志按文件复用解析与已验证的文件身份。转换期间按批释放输入，实时 Codex 追加可延后更新消息分片，账本与已提交会话摘要仍逐批更新。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     clients::{source_paths, CLIENTS},
@@ -138,6 +138,7 @@ fn record_fingerprint(record: &UsageRecord) -> u64 {
 pub struct DiagnosticCache {
     recent: HashMap<PathBuf, SystemTime>,
     diagnostics: crate::rollout_cache::RolloutCache,
+    verified_codex_files: Option<tokens_core::VerifiedCodexFiles>,
     persistent: bool,
     turns: crate::codex_turns::Cache,
     codex_activity: crate::codex_subagents::Cache,
@@ -148,6 +149,29 @@ pub struct DiagnosticCache {
     full_scan_clients: HashMap<tokens_core::ClientId, CachedClientScan>,
 }
 impl DiagnosticCache {
+    pub(crate) fn worker(directory: &Path) -> Self {
+        let mut cache = Self::persistent();
+        for (name, lane) in cache.rollout_caches() {
+            lane.enable_history(directory, name);
+        }
+        cache
+    }
+
+    fn rollout_caches(&mut self) -> [(&'static str, &mut crate::rollout_cache::RolloutCache); 4] {
+        [
+            ("diagnostics.sqlite", &mut self.diagnostics),
+            ("turns.sqlite", &mut self.turns.0),
+            ("activity.sqlite", &mut self.codex_activity.0),
+            ("openclaw.sqlite", &mut self.other_turns.openclaw_rollouts),
+        ]
+    }
+
+    pub(crate) fn finish_history(&mut self) {
+        for (_, lane) in self.rollout_caches() {
+            lane.finish();
+        }
+    }
+
     pub fn recent_files(&mut self) -> Vec<PathBuf> {
         self.recent.retain(|_, modified| modified.elapsed().unwrap_or_default().as_secs() < 120);
         self.recent.keys().cloned().collect()
@@ -216,6 +240,7 @@ fn diagnose(
     client: tokens_core::ClientId,
     paths: &[PathBuf],
     cache: &mut DiagnosticCache,
+    prime_history: bool,
 ) -> SourceStatus {
     let mut status = SourceStatus {
         client: client.as_str().into(),
@@ -239,7 +264,7 @@ fn diagnose(
         }
     }
     for path in paths {
-        match diagnose_file(path, cache) {
+        match diagnose_file(path, cache, prime_history) {
             Ok(errors) => status.errors.extend(errors),
             Err(e) => status.errors.push(format!("{}: {e}", path.display())),
         }
@@ -250,7 +275,7 @@ fn diagnose(
     status
 }
 
-fn diagnose_file(path: &Path, cache: &mut DiagnosticCache) -> Result<Vec<String>> {
+fn diagnose_file(path: &Path, cache: &mut DiagnosticCache, prime_history: bool) -> Result<Vec<String>> {
     let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     if matches!(extension, "db" | "sqlite" | "sqlite3") {
         // WAL content can change while the main file's mtime stays fixed.
@@ -261,12 +286,9 @@ fn diagnose_file(path: &Path, cache: &mut DiagnosticCache) -> Result<Vec<String>
         db.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))?;
         if let Ok(m) = std::fs::metadata(path) {
             let mut modified = m.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            if let Ok(wal) = std::fs::metadata(format!("{}-wal", path.display())) {
-                if let Ok(wal_mod) = wal.modified() {
-                    if wal_mod > modified {
-                        modified = wal_mod;
-                    }
-                }
+            let wal = crate::codex_watch::wal_path(path);
+            if let Ok(Some((_, wal_mod))) = crate::codex_watch::wal_stamp(&wal) {
+                modified = modified.max(wal_mod);
             }
             cache.track_recent(path, modified);
         }
@@ -275,7 +297,19 @@ fn diagnose_file(path: &Path, cache: &mut DiagnosticCache) -> Result<Vec<String>
     let m = std::fs::metadata(path)?;
     let modified = m.modified()?;
     cache.track_recent(path, modified);
-    cache.diagnostics.read(path, || read_diagnostics(path, extension))
+    let errors = cache.diagnostics.read(path, || {
+        let errors = read_diagnostics(path, extension)?;
+        // On a cold inventory the same large file feeds all three adapters.
+        // Populate them together while its pages are hot. The normal passes
+        // still own source ordering, revalidation, diagnostics and retries.
+        if prime_history && path.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"rollout-")) {
+            let _ = cache.codex_activity.read(path);
+            let _ = cache.turns.read(path);
+            let _ = cache.other_turns.read("openclaw", path);
+        }
+        Ok(errors)
+    })?;
+    Ok(errors.into_iter().map(|suffix| format!("{}{suffix}", path.display())).collect())
 }
 
 fn read_diagnostics(path: &Path, extension: &str) -> Result<Vec<String>> {
@@ -286,11 +320,7 @@ fn read_diagnostics(path: &Path, extension: &str) -> Result<Vec<String>> {
             let line = line?;
             if !line.trim().is_empty() && serde_json::from_str::<serde_json::Value>(&line).is_err()
             {
-                errors.push(format!(
-                    "{}:{} invalid or incomplete JSON",
-                    path.display(),
-                    i + 1
-                ));
+                errors.push(format!(":{} invalid or incomplete JSON", i + 1));
                 if errors.len() == 5 {
                     break;
                 }
@@ -299,7 +329,7 @@ fn read_diagnostics(path: &Path, extension: &str) -> Result<Vec<String>> {
     } else if extension == "json"
         && serde_json::from_reader::<_, serde_json::Value>(BufReader::new(file)).is_err()
     {
-        errors.push(format!("{}: invalid or incomplete JSON", path.display()));
+        errors.push(": invalid or incomplete JSON".into());
     }
     Ok(errors)
 }
@@ -603,9 +633,12 @@ async fn collect(
         clients: Some(active_clients.clone()),
         ..options.clone()
     };
+    let prime_history = !is_live && cache.persistent
+        && active_selected.contains(&tokens_core::ClientId::OpenClaw);
     let mut sources: Vec<_> = active_selected
         .iter()
-        .map(|c| diagnose(config, *c, &source_paths(&scan, *c), cache))
+        .map(|c| diagnose(config, *c, &source_paths(&scan, *c), cache,
+            prime_history && *c == tokens_core::ClientId::Codex))
         .collect();
     let mut codex_turns = Vec::new();
     let mut codex_activity = Vec::new();
@@ -699,12 +732,30 @@ async fn collect(
     let incomplete_copilot_sdk_sessions;
     let mut covered_devin_keys = HashSet::new();
     {
-        let parsed = tokens_core::parse_scanned_files(
-            active_options,
-            scan,
-            active_clients,
-            cache.persistent,
-        )
+        let parsed = if is_live && cache.persistent {
+            tokens_core::parse_live_scanned_files(active_options, scan, active_clients)
+        } else if cache.persistent {
+            // Checkpoint the first full Codex inventory only. No per-event
+            // disk writes, and a cache miss always verifies the source samples.
+            let first = cache.verified_codex_files.is_none() && active_clients.iter().any(|c| c == "codex");
+            let mut prior_bytes = 0;
+            if first {
+                let bytes = cache.diagnostics.verified_keys().unwrap_or_default();
+                prior_bytes = bytes.len();
+                cache.verified_codex_files = Some(tokens_core::VerifiedCodexFiles::from_checkpoint(&bytes));
+            }
+            let empty = tokens_core::VerifiedCodexFiles::default();
+            let verified = cache.verified_codex_files.as_ref().unwrap_or(&empty);
+            let result = tokens_core::parse_worker_inventory(active_options, scan, active_clients, verified);
+            if first && result.is_ok() {
+                if let Some(data) = verified.checkpoint(prior_bytes) {
+                    cache.diagnostics.save_verified_keys(&data);
+                }
+            }
+            result
+        } else {
+            tokens_core::parse_scanned_files(active_options, scan, active_clients, false)
+        }
         .map_err(|e| anyhow!(e))?;
         incomplete_copilot_sdk_sessions = parsed.incomplete_copilot_sdk_sessions;
         for (client, error) in parsed.source_errors {
@@ -737,7 +788,14 @@ async fn collect(
                 ))
         });
         let mut positions: HashMap<(String, String), usize> = HashMap::new();
-        for m in messages {
+        // IntoIter retains the full input allocation until the last row.
+        // Pop in stable sorted order and release emptied capacity geometrically.
+        messages.reverse();
+        records.reserve_exact(messages.len());
+        while let Some(m) = messages.pop() {
+            if messages.capacity() > 4096 && messages.len() <= messages.capacity() / 2 {
+                messages.shrink_to_fit();
+            }
             let snapshot = !matches!(m.client.as_str(), "claude" | "codex");
             let pi_keys = if m.client == "pi" {
                 m.dedup_key
@@ -897,7 +955,7 @@ async fn collect(
         let after_scan = discover();
         for (source, client) in sources.iter_mut().zip(&active_selected) {
             let after_paths = source_paths(&after_scan, *client);
-            let after = diagnose(config, *client, &after_paths, cache);
+            let after = diagnose(config, *client, &after_paths, cache, false);
             if after.status == "partial" {
                 source.status = after.status;
                 source.errors.extend(after.errors);

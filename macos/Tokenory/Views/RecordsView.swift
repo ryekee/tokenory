@@ -1,6 +1,6 @@
 // [INPUT]: Paged records, filter identity, selected record and archived time zone.
 // [OUTPUT]: Price recovery with a trailing retry action, rounded, clipped table and footer inside a shadowed card, with exact totals and a revision-aware inspector shared with conversation requests.
-// [POS]: Restore the selected row by ID after eviction or relaunch. Fetch the full archived catalog only for Copy JSON.
+// [POS]: Restore the selected row by ID and constrain both scroll axes after eviction or relaunch. Fetch the full archived catalog only for Copy JSON.
 import AppKit
 import Observation
 
@@ -495,10 +495,8 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
     fileprivate var position: NSPoint {
         get { NSPoint(x: horizontal.contentView.bounds.minX, y: scroll.contentView.bounds.minY) }
         set {
-            horizontal.contentView.scroll(to: .init(x: newValue.x, y: 0))
-            scroll.contentView.scroll(to: .init(x: 0, y: newValue.y))
-            horizontal.reflectScrolledClipView(horizontal.contentView)
-            scroll.reflectScrolledClipView(scroll.contentView)
+            horizontal.restorePosition(.init(x: newValue.x, y: 0))
+            scroll.restorePosition(.init(x: 0, y: newValue.y))
         }
     }
     func update(_ next: UsageReport, active: Bool, selected: UsageDetail.ID?, inspector: Bool) {

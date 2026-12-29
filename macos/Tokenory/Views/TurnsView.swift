@@ -1,6 +1,6 @@
 // [INPUT]: Whole-range turn presentation, active query, bucket, ordering and selected ID.
 // [OUTPUT]: Centered first-load recovery, compact speed estimates, timeline, compact search and sort control with a moving chevron, and turn titles with a trailing Fast symbol.
-// [POS]: Restore selection and ordering by ID after relaunch without retaining previous reports or chart layers.
+// [POS]: Restore selection and ordering by ID after relaunch. User input takes priority while the rows are sorting.
 import AppKit
 
 final class AgentCoveragePopover: OVBox {
@@ -195,8 +195,12 @@ final class TurnsView: TopView {
         scroll.drawsBackground = false
         scroll.automaticallyAdjustsContentInsets = false
         addSubview(scroll)
+        NotificationCenter.default.addObserver(self, selector: #selector(beginScroll),
+                                               name: NSScrollView.willStartLiveScrollNotification, object: scroll)
         picker.invoke = { [weak self] in self?.openPicker() }
     }
+    @objc private func beginScroll() { restoring = nil }
+
     static func selectedQuery(in store: UsageStore) -> TurnQuery {
         TurnQuery(from: store.filter.from, to: store.filter.to, model: store.turnModel, client: store.turnClient)
     }
@@ -395,6 +399,7 @@ final class TurnsView: TopView {
         sortAndRender()
     }
     private func selectChart(_ turn: AgentTurn, bucket: Date?) {
+        restoring = nil
         if let bucket {
             if bucket == bucketStart {
                 clearChart()
@@ -412,6 +417,7 @@ final class TurnsView: TopView {
         }
     }
     private func clearChart() {
+        restoring = nil
         if chartSelection != nil {
             chartSelection = nil
             renderRows()
@@ -456,7 +462,7 @@ final class TurnsView: TopView {
             if let id = selectedID, let index = sorted.firstIndex(where: { $0.id == id }) { page = index / 6 }
         }
         let pages = max(1, (sorted.count + 5) / 6)
-        page = min(page, pages - 1)
+        page = max(0, min(page, pages - 1))
         let visible = Array(sorted.dropFirst(page * 6).prefix(6))
         let chosen = chartSelection ?? visible.first { $0.id == selectedID } ?? visible.first
         timeline?.setSelection(chosen, bucket: bucketStart, pinned: chartSelection != nil || bucketStart != nil)
@@ -574,11 +580,11 @@ final class TurnsView: TopView {
         }
         if resolve, let saved = restoring {
             restoring = nil
-            scroll.contentView.scroll(to: saved.offset)
-            scroll.reflectScrolledClipView(scroll.contentView)
+            scroll.restorePosition(saved.offset)
         }
     }
     private func updateSearch(_ value: String) {
+        restoring = nil
         search = value
         page = 0
         selectedID = nil
@@ -598,6 +604,7 @@ final class TurnsView: TopView {
         let rows = UI.column([], gap: 2, inset: 6)
         for option in TurnSort.allCases {
             let b = ChoiceRow(option.title, selected: option == order) { [weak self] in
+                self?.restoring = nil
                 self?.picker.popup?.close()
                 self?.order = option
                 self?.sortAndRender()

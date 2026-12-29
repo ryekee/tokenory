@@ -1,6 +1,6 @@
 // [INPUT]: Local Codex plain and compressed JSONL events, independently of priced usage records.
 // [OUTPUT]: Completed main turns, OpenClaw rollout activity including resumed tasks, inference speed and scoped reports.
-// [POS]: External-event validation, temporary unchanged-file cache and private-text-free storage.
+// [POS]: External-event validation, versioned unchanged-file cache and private-text-free storage.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     codex_subagents::{human_input_turn, legacy_human_input, resumes_main_task},
@@ -452,7 +452,7 @@ pub(crate) fn parse_client(
 }
 
 #[derive(Default)]
-pub struct Cache(crate::rollout_cache::RolloutCache);
+pub struct Cache(pub(crate) crate::rollout_cache::RolloutCache);
 
 impl Cache {
     pub fn read(&mut self, path: &Path) -> Result<Vec<CodexTurn>> {

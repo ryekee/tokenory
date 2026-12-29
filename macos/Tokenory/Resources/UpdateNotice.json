@@ -1,41 +1,41 @@
 {
-  "version": "0.5.2",
-  "build": 48,
+  "version": "0.5.3",
+  "build": 49,
   "items": [
     {
-      "category": "new",
-      "icon": "workflow",
+      "category": "improved",
+      "icon": "gauge",
       "zh-Hans": {
-        "title": "用快捷指令直达总览或设置",
-        "body": "在「打开 URL」操作中填入上方地址即可查看总览。要打开设置，改用 tokenory://settings。"
+        "title": "总览刷新更快",
+        "body": "有新用量时，总览和设备同步只重新汇总有变化的日期。"
       },
       "en": {
-        "title": "Open Tokenory from Shortcuts",
-        "body": "In the Open URLs action, use the address above for Overview or tokenory://settings for Settings."
+        "title": "Faster Overview refreshes",
+        "body": "As usage comes in, Overview and device sync recalculate totals only for days that changed."
       }
     },
     {
       "category": "improved",
-      "icon": "layers",
+      "icon": "hard-drive",
       "zh-Hans": {
-        "title": "关窗后占用更少内存",
-        "body": "关闭统计窗口后，Tokenory 会逐步释放缓存，继续采集用量并更新菜单栏读数。"
+        "title": "减少后台读写",
+        "body": "采集 Codex 用量时，Tokenory 会复用已核对的历史日志结果，合并写入缓存。菜单栏读数照常更新。"
       },
       "en": {
-        "title": "Less memory use in the background",
-        "body": "After you close the dashboard, Tokenory frees up memory while tracking usage and updating the menu bar."
+        "title": "Less disk activity",
+        "body": "Tokenory reuses results from verified Codex logs and batches cache writes. Menu bar readings stay up to date."
       }
     },
     {
-      "category": "improved",
+      "category": "fixed",
       "icon": "app-window",
       "zh-Hans": {
-        "title": "接着看上次的图表",
-        "body": "如果关窗时正在看总览，双击里程表就能回到刚才浏览的位置。"
+        "title": "回到上次浏览的位置",
+        "body": "修复了重新打开统计窗口或切换语言后，滚动位置偏移或选中记录丢失的问题。"
       },
       "en": {
-        "title": "Pick up where you left off",
-        "body": "If you closed the dashboard while viewing Overview, double-click the odometer to return to the same spot."
+        "title": "Keep your place",
+        "body": "Reopening the dashboard or switching languages could reset your scroll position or clear your selection. This is fixed."
       }
     }
   ]

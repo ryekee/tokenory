@@ -20,6 +20,8 @@ tokenory://x-callback-url/settings?x-source=Example&x-success=caller%3A%2F%2Fdon
 
 把 `caller` 换成调用方注册的自定义 URL scheme。同一次请求的返回地址必须使用同一 scheme。每个地址都需要非空的 ASCII 主机名，可带简单路径和查询项。成功、错误、取消三类结果都需要用户确认。弹窗显示期间，新链接不会替换待确认的地址。
 
+在 Mac 上，确认窗口可滚动查看和复制完整地址，菜单栏及用量表仍可用。关掉确认窗口等同于取消。若 Tokenory 正在等待另一个应用级对话框的答复，本次第三方回调会直接结束，关闭对话框后可重新打开链接。
+
 `x-source`、`x-success`、`x-error`、`x-cancel` 都可以省略。`x-source` 仅作标签，不能证明调用方身份。用 `URLComponents` 和 `URLQueryItem` 把完整返回地址作为参数值传入。嵌套查询中的 `&` 和 `%` 需按层编码。返回地址会原样展示，避免在其中放入密钥或私人数据。
 
 ## Ground Control 自动返回
@@ -44,4 +46,4 @@ tokenory://x-callback-url/overview?x-source=Ground%20Control&x-success=gcontrol%
 
 错误回调保留已有查询项。例如 `gcontrol://callback/error?id=83F43E26-7C4C-4795-93B4-1F62E8058CC1&errorCode=404&errorMessage=Unsupported%20action`。
 
-重复参数（含大小写和编码变体）、控制字符、凭据、端口、片段和路径中的 `..` 会使整个请求失效。禁止返回 Tokenory 自身，也不接受网页、文件、脚本、电话、系统设置或快捷指令等目标。返回地址不能预填错误字段或再嵌入 `x-*` 参数。无效请求不导航、不回调。
+重复参数（含大小写和编码变体）、控制字符、凭据、端口、片段和路径中的 `..` 会使整个请求失效。禁止返回 Tokenory 自身，也不接受网页、文件、网络共享、应用商店、脚本、电话、系统设置或快捷指令等目标。返回地址不能预填错误字段或再嵌入 `x-*` 参数。无效请求不导航、不回调。

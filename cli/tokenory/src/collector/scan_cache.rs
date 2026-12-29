@@ -1,6 +1,6 @@
 // [INPUT]: Discovered client files, their dependencies and committed scan results.
 // [OUTPUT]: Clients that can skip parsing and a scan limited to the remaining inputs.
-// [POS]: Reuse committed client scans and proven Codex appends. Unknown dependencies stay with tokens-core.
+// [POS]: Reuse committed client scans and proven Codex appends. Only nonempty SQLite WALs affect the input stamp.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use super::{DiagnosticCache, SourceStatus};
 use crate::{clients::source_paths, config::Config};
@@ -195,10 +195,11 @@ pub(super) fn inputs(
             path.extension().and_then(|e| e.to_str()),
             Some("db" | "sqlite" | "sqlite3")
         ) {
-            // Keep both timestamps independently, including WAL creation and removal.
-            let mut wal = path.as_os_str().to_owned();
-            wal.push("-wal");
-            optional_stamp(Path::new(&wal), &mut related)?;
+            // Keep data-bearing WAL changes independent of the database timestamp.
+            let wal = crate::codex_watch::wal_path(path);
+            if let Some((size, modified)) = crate::codex_watch::wal_stamp(&wal).ok()? {
+                related.push((wal, size, modified));
+            }
         }
         if client == Kiro {
             if let Some(messages) = tokens_core::sessions::kiro::kiro_related_messages_path(path) {
@@ -404,6 +405,9 @@ mod tests {
         assert!(next.get(Codex).is_empty());
         assert!(next.antigravity_dbs.is_empty());
 
+        fs::write(root.path().join("usage.db-wal"), "").unwrap();
+        let empty = plan(&config, &mut scan.clone(), &selected, &mut cache, false);
+        assert!(!empty.active.contains(&Antigravity));
         fs::write(root.path().join("usage.db-wal"), "delta").unwrap();
         let wal = plan(&config, &mut scan, &selected, &mut cache, false);
         assert!(wal.active.contains(&Antigravity));

@@ -1,6 +1,6 @@
 // [INPUT]: 读取 UsageRecord、官方费率、按工具区分的模型别名和 SQLite 账本。
 // [OUTPUT]: 提供价格快照、逐请求及订阅等价估算、明细有效单价、按模型归档的上下文分档和缓存净节省。别名按快照保留原始 ID 和官方定价规则，首次补价前备份。
-// [POS]: 新增条目按需加载本地价格索引。保存可追溯的计价依据。重估预览依次读取筛选后的原始记录，仅在用户确认后写入账本。
+// [POS]: 全量刷新覆盖历史模型，普通扩价仅为待计价且未匹配工具别名的模型按需加载本地价格索引。保存可追溯的计价依据。重估预览依次读取筛选后的原始记录，仅在用户确认后写入账本。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     db::{advance_revision, put_record, Database},
@@ -708,16 +708,12 @@ pub(crate) fn find_snapshot(db: &rusqlite::Connection, id: &str) -> Result<Optio
     ).optional()?;
     Ok(body.map(|raw| serde_json::from_str(&raw)).transpose()?)
 }
+pub(crate) fn active_snapshot_id(c: &rusqlite::Connection) -> Result<Option<String>> {
+    Ok(c.query_row("SELECT value FROM app_state WHERE key='activePrice'", [], |r| r.get(0))
+        .optional()?)
+}
 pub fn active_snapshot(c: &rusqlite::Connection) -> Result<Option<(String, PriceSnapshot)>> {
-    let id: Option<String> = c
-        .query_row(
-            "SELECT value FROM app_state WHERE key='activePrice'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    id.map(|id| Ok((id.clone(), load_snapshot(c, &id)?)))
-        .transpose()
+    active_snapshot_id(c)?.map(|id| Ok((id.clone(), load_snapshot(c, &id)?))).transpose()
 }
 pub fn initialize(db: &mut Database) -> Result<()> {
     const CATALOG_PREFIX: &str = "2026-12-26-pricing-aliases-v";
@@ -784,7 +780,8 @@ pub(crate) fn snapshot_with_feeds<'a>(
     feeds: impl IntoIterator<Item = &'a crate::remote_pricing::Feed>,
     aliases: &AliasFeed,
 ) -> Result<PriceSnapshot> {
-    build_snapshot(db, Some(service), feeds, aliases, None)
+    let rows = model_usage(db, false)?;
+    build_snapshot(rows, || service, feeds, aliases, None)
 }
 
 pub(crate) fn cached_service() -> PricingService {
@@ -792,24 +789,80 @@ pub(crate) fn cached_service() -> PricingService {
         .unwrap_or_else(|| PricingService::new(Default::default(), Default::default()))
 }
 
-/// Ordinary scans extend only missing entries. Construct the upstream lookup
-/// index only if the local catalog and aliases cannot resolve a new model.
-pub(crate) fn additions(db: &Database, current: &PriceSnapshot, service: Option<&PricingService>) -> Result<PriceSnapshot> {
+#[derive(PartialEq)]
+pub(crate) struct ModelUsage {
+    client: String,
+    provider: String,
+    model: String,
+    usage: tokens_core::TokenBreakdown,
+}
+
+pub(crate) fn model_usage(db: &Database, pending: bool) -> Result<Vec<ModelUsage>> {
+    // Keep client identity for pending rows: a tool-specific alias must not
+    // suppress another tool's lookup for the same provider and model.
+    let sql = if pending {
+        "SELECT client,provider,model,sum(input),sum(output),sum(cache_read),sum(cache_write),sum(reasoning)
+         FROM usage_records WHERE estimated_cost IS NULL
+         GROUP BY provider,model,client ORDER BY provider,model,client"
+    } else {
+        "SELECT '',provider,model,sum(input),sum(output),sum(cache_read),sum(cache_write),sum(reasoning)
+         FROM usage_records GROUP BY provider,model"
+    };
+    let mut stmt = db.connection.prepare_cached(sql)?;
+    let rows = stmt.query_map([], |r| Ok(ModelUsage {
+        client: r.get(0)?,
+        provider: r.get(1)?,
+        model: r.get(2)?,
+        usage: tokens_core::TokenBreakdown {
+            input: r.get(3)?,
+            output: r.get(4)?,
+            cache_read: r.get(5)?,
+            cache_write: r.get(6)?,
+            reasoning: r.get(7)?,
+        },
+    }))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub(crate) fn additions<'s>(
+    db: &Database,
+    current: &PriceSnapshot,
+    pending: &[ModelUsage],
+    service: impl Fn() -> &'s PricingService,
+) -> Result<PriceSnapshot> {
     use crate::remote_pricing::{cached, Channel};
     let standard = cached(&db.connection, Channel::Standard)?;
     let tiers = cached(&db.connection, Channel::Tiers)?;
     let aliases = AliasFeed::cached_or_bundled(&db.connection)?;
-    build_snapshot(db, service, standard.iter().chain(&tiers), &aliases, Some(current))
+    let mut models = Vec::<ModelUsage>::new();
+    for row in pending {
+        // The quote path only accepts official prices for scoped aliases.
+        if current.aliases.as_ref().is_some_and(|feed| {
+            feed.target(&row.client, &row.provider, &row.model).is_some()
+        }) {
+            continue;
+        }
+        if let Some(last) = models.last_mut().filter(|m| m.provider == row.provider && m.model == row.model) {
+            last.usage += &row.usage;
+        } else {
+            models.push(ModelUsage {
+                client: String::new(),
+                provider: row.provider.clone(),
+                model: row.model.clone(),
+                usage: row.usage.clone(),
+            });
+        }
+    }
+    build_snapshot(models, service, standard.iter().chain(&tiers), &aliases, Some(current))
 }
 
-fn build_snapshot<'a>(
-    db: &Database,
-    service: Option<&PricingService>,
+fn build_snapshot<'a, 's>(
+    rows: Vec<ModelUsage>,
+    service: impl Fn() -> &'s PricingService,
     feeds: impl IntoIterator<Item = &'a crate::remote_pricing::Feed>,
     aliases: &AliasFeed,
     existing: Option<&PriceSnapshot>,
 ) -> Result<PriceSnapshot> {
-    let lazy_service = std::cell::OnceCell::new();
     let mut bundled = PriceSnapshot::bundled_base();
     for feed in feeds {
         let at = chrono::DateTime::parse_from_rfc3339(&bundled.created_at)?;
@@ -823,26 +876,7 @@ fn build_snapshot<'a>(
     }
     let mut p = bundled.clone();
     p.aliases = Some(aliases.clone());
-    let rows = {
-        let mut stmt=db.connection.prepare("SELECT provider,model,sum(input),sum(output),sum(cache_read),sum(cache_write),sum(reasoning) FROM usage_records GROUP BY provider,model")?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    tokens_core::TokenBreakdown {
-                        input: r.get(2)?,
-                        output: r.get(3)?,
-                        cache_read: r.get(4)?,
-                        cache_write: r.get(5)?,
-                        reasoning: r.get(6)?,
-                    },
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows
-    };
-    for (provider, model, usage) in rows {
+    for ModelUsage { provider, model, usage, .. } in rows {
         if p.entries.iter().chain(existing.into_iter().flat_map(|p| &p.entries))
             .any(|e| e.provider == provider && e.model == model)
         {
@@ -897,7 +931,7 @@ fn build_snapshot<'a>(
             p.entries.push(entry);
             continue;
         }
-        let service = service.unwrap_or_else(|| lazy_service.get_or_init(cached_service));
+        let service = service();
         let resolved = if provider_unknown || subscription {
             ["litellm", "models.dev"]
                 .into_iter()

@@ -1,6 +1,6 @@
 // [INPUT]: Native transcripts, agent databases, and the client catalog.
 // [OUTPUT]: Weighted menu speed for a half-open interval. Completed turns, main and child activity snapshots, local titles, timing, local-day speed and source capabilities.
-// [POS]: Shared rollouts use a separate temporary cache. Database inputs still track their WAL.
+// [POS]: Shared rollouts use a separate versioned cache. Database inputs still track their WAL.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 mod antigravity;
 mod cline;
@@ -1236,7 +1236,7 @@ type CachedOutcome = (FileSignature, ParseOutcome);
 
 #[derive(Default)]
 pub struct Cache {
-    openclaw_rollouts: crate::rollout_cache::RolloutCache,
+    pub(crate) openclaw_rollouts: crate::rollout_cache::RolloutCache,
     files: HashMap<(String, PathBuf), CachedOutcome>,
 }
 impl Cache {
@@ -1252,20 +1252,13 @@ impl Cache {
             return self.openclaw_rollouts.read(path, || parse_openclaw_turns(path));
         }
         let signature = || -> Result<FileSignature> {
-            let mut paths = vec![path.to_owned()];
+            let main = std::fs::metadata(path)?;
+            let mut out = vec![(main.len(), main.modified()?)];
             if matches!(
                 path.extension().and_then(|s| s.to_str()),
                 Some("db" | "sqlite" | "sqlite3")
             ) {
-                paths.push(PathBuf::from(format!("{}-wal", path.display())));
-            }
-            let mut out = vec![];
-            for p in paths {
-                match std::fs::metadata(p) {
-                    Ok(m) => out.push((m.len(), m.modified()?)),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e.into()),
-                }
+                out.extend(crate::codex_watch::wal_stamp(&crate::codex_watch::wal_path(path))?);
             }
             Ok(out)
         };

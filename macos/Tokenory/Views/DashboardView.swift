@@ -1,6 +1,6 @@
 // [INPUT]: Observable ledger, device scope, menu selections with tool and session IDs, visibility and toolbar actions.
-// [OUTPUT]: Speed HUD opens the list or one conversation. Back to Today preserves the selected span. Sidebar collection status owns scan feedback. 32 pt mobile download sidebar entry, sidebar retry for retained conversations, centered page recovery, retained pages, separate Conversations and Details sidebar entries, a unified native toolbar and a resizable sidebar.
-// [POS]: Pause on hide and retain a bounded warm viewport. Only navigation is handed back to the resident process.
+// [OUTPUT]: Speed HUD opens the list or one conversation. Back to Today preserves the selected span. Sidebar collection status owns scan feedback. 32 pt mobile download sidebar entry, sidebar retry for retained conversations, centered page recovery, revision-safe first screen and language restoration, separate Conversations and Details sidebar entries, a unified native toolbar and a resizable sidebar.
+// [POS]: Pause on hide and retain a bounded warm viewport. A hidden child can mount the supplied chart. Only navigation is handed back to the resident process.
 import AppKit
 import Observation
 
@@ -572,9 +572,8 @@ final class DashboardView: TopView, NSToolbarDelegate {
     }
     func changeLanguage() {
         guard let window else { return }
-        let replacement = DashboardView(store: store, defaults: defaults, hiddenRetention: hiddenRetention)
-        window.contentView = replacement
-        replacement.show(section)
+        window.contentView = DashboardView(store: store, defaults: defaults, hiddenRetention: hiddenRetention,
+                                           restoring: processState())
     }
 
     override func viewDidMoveToWindow() {
@@ -598,6 +597,19 @@ final class DashboardView: TopView, NSToolbarDelegate {
         store.recordsAreActive = section == .details
         observing = true
         refresh()
+    }
+
+    // Only the speculative child calls this. Mount the verified local chart
+    // without activating any page query or constructing an offscreen history.
+    func prepareCachedOverview() {
+        guard !store.dashboardIsVisible, section == .overview, currentPage == nil,
+              let report = store.report, store.reportFilter == store.reportSelection,
+              (savedOverview?.offset ?? 0) == 0 else { return }
+        let view = OverviewView(store: store) { [weak self] in self?.dates.performClick(nil) }
+        overview = view
+        retainedOverview = report
+        displayPage(view)
+        view.prepareFirstScreen(report: report, scope: scope, restoring: savedOverview)
     }
 
     func prepareForDisplay() {
@@ -633,7 +645,10 @@ final class DashboardView: TopView, NSToolbarDelegate {
     private func releaseHiddenPages() {
         guard !store.dashboardIsVisible, window?.attachedSheet == nil else { return }
         if let overview, savedOverview == nil { savedOverview = overview.restoration() }
-        if let records, savedRecords == nil { savedRecords = records.restoration() }
+        if let records {
+            let current = records.restoration()
+            if savedRecords == nil || current.filter == store.reportSelection { savedRecords = current }
+        }
         if let turns { savedTurns = turns.restoration() }
         if let conversationPage { savedConversation = conversationPage.restoration() }
         // Removing only the current page leaves the other visited tabs in the view hierarchy.
@@ -871,7 +886,12 @@ final class DashboardView: TopView, NSToolbarDelegate {
         }
         let error = threads || (allowPreview && store.reportIsProvisional && store.reportFilter == filter) ? nil : store.reportLoadError
         let waiting = section != .turns && !threads && error == nil && (report == nil || (!remote && store.loading))
-        setProgress(waiting && report == nil)
+        // A retained local viewport is a visual placeholder only. Never publish
+        // its old revision to the store, or use it for a different selection.
+        let keepFirstScreen = waiting && report == nil && section == .overview && !remote
+            && currentPage === overview && retainedOverview != nil && savedOverview != nil
+            && overview?.canKeepFirstScreen(for: filter, scope: scope) == true
+        setProgress(waiting && report == nil && !keepFirstScreen)
         showToolbarItem("reconnect", show: !store.connected && !store.needsConnection && error == nil)
         var issues: [WorkspaceWarning] = []
         if threads, let error = store.conversations.error, store.conversations.report != nil {
@@ -903,6 +923,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
         warning.isHidden = issues.isEmpty
         statusTrigger.isHidden = !issues.isEmpty
         updateSidebarStatus()
+        if keepFirstScreen { return }
         let openDate: () -> Void = { [weak self] in self?.dates.performClick(nil) }
         if threads {
             let page = conversationPage ?? ConversationsView(store: store, restoring: savedConversation)

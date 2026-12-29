@@ -1,5 +1,5 @@
 // [INPUT] Untrusted tokenory:// navigation URLs. Keep this contract identical on iOS and macOS.
-// [OUTPUT] A navigation result. Only correlated Ground Control replies bypass confirmation. No ledger access.
+// [OUTPUT] A navigation result. Reject system schemes. Only correlated Ground Control replies bypass confirmation. No ledger access.
 import Foundation
 
 struct TokenoryLink: Sendable {
@@ -112,12 +112,13 @@ struct TokenoryLink: Sendable {
     }
 
     private static let blockedSchemes: Set<String> = [
-        "tokenory", "http", "https", "ftp", "ftps", "sftp", "ssh", "telnet", "smb", "afp", "nfs", "vnc",
+        "tokenory", "http", "https", "ftp", "ftps", "sftp", "ssh", "telnet", "smb", "cifs", "nwnode", "afp", "nfs", "vnc",
         "ws", "wss", "webdav", "webdavs", "file", "data", "blob", "filesystem", "about", "javascript",
         "vbscript", "intent", "shell", "command", "exec", "terminal", "x-man-page", "mailto", "tel",
         "telprompt", "sms", "smsto", "mms", "imessage", "facetime", "facetime-audio", "sip", "sips",
         "maps", "music", "photos", "message", "webcal", "webcals", "calshow", "prefs", "app-prefs",
-        "shortcuts", "shortcutsapp", "workflow", "appstore", "macappstore", "market", "x-man-page-service", "help", "disk", "jar", "news", "nntp", "rtsp"
+        "shortcuts", "shortcutsapp", "workflow", "appstore", "macappstore", "macappstores", "market",
+        "x-man-page-service", "help", "disk", "jar", "news", "nntp", "rtsp"
     ]
     private static let blockedPrefixes = ["itms", "x-apple", "apple", "com.apple.", "x-web-", "x-safari-"]
 
@@ -177,14 +178,14 @@ struct TokenoryNavigation {
         return pending
     }
 
-    mutating func finish(_ id: UUID, _ result: TokenoryLink.Result) -> URL? {
+    mutating func finish(_ id: UUID, _ result: TokenoryLink.Result, allowConfirmation: Bool = true) -> URL? {
         guard let link = pending, link.id == id else { return nil }
         guard started || result == .superseded || result == .cancelled else { return nil }
         pending = nil
         started = false
         guard let url = link.reply(link.action == nil ? .unsupported : result) else { return nil }
         if link.mayReturnAutomatically { return url }
-        if result != .superseded { confirmation = Confirmation(url: url) }
+        if allowConfirmation && result != .superseded { confirmation = Confirmation(url: url) }
         return nil
     }
 

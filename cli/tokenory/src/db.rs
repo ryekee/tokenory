@@ -1,5 +1,5 @@
 // [INPUT]: Ledger records, turn and subagent activity evidence, and SQLite backups.
-// [OUTPUT]: Migrated analytics schema, local hour conversion, monotonic revisions across restore bounded transient storage and conversation indexes scoped by tool.
+// [OUTPUT]: Migrated analytics schema, local hour conversion, monotonic revisions and cache invalidation across restore, bounded transient storage and indexes for pending prices and tool-scoped conversations.
 // [POS]: SQLite persistence and backup boundary.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::usage::UsageRecord;
@@ -12,7 +12,7 @@ use std::{
 
 pub struct Database {
     pub(crate) conversations: crate::conversations::Activity,
-    pub(crate) overview_rollup_revision: Option<i64>,
+    pub(crate) overview_rollup: Option<(i64, &'static str)>,
     pub(crate) daily_insights: Option<crate::queries::DailyInsightCache>,
     pub(crate) persisted_records: Option<crate::collector::PersistedRecordCache>,
     pub connection: Connection,
@@ -39,7 +39,7 @@ impl Database {
         let mut db = Self {
             conversations: Default::default(),
             daily_insights: None,
-            overview_rollup_revision: None,
+            overview_rollup: None,
             persisted_records: None,
             connection,
             directory: directory.to_owned(),
@@ -170,6 +170,9 @@ impl Database {
             .checked_add(1)
             .context("ledger revision cannot advance after restore")?;
         self.backup_before("restore")?;
+        crate::usage_changes::reset(&self.connection)?;
+        self.overview_rollup = None;
+        self.daily_insights = None;
         // Keep the validated source read transaction open while copying it.
         // SQLite applies the replacement as one destination transaction.
         {
@@ -296,6 +299,8 @@ pub fn prune_previews(connection: &Connection) -> Result<()> {
 fn index_tool_usage(connection: &Connection) -> Result<()> {
     connection.execute_batch(
         "CREATE INDEX IF NOT EXISTS usage_tool_source_date ON usage_records(client,source,date);
+         CREATE INDEX IF NOT EXISTS usage_pending_price
+           ON usage_records(provider,model,client) WHERE estimated_cost IS NULL;
          CREATE INDEX IF NOT EXISTS usage_local_session_snapshots
            ON usage_records(client, json_extract(body, '$.sessionId'))
            WHERE source = 'local' AND batch_id = ''

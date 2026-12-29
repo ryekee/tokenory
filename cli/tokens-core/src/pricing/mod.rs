@@ -20,6 +20,65 @@ pub use litellm::ModelPricing;
 
 static PRICING_SERVICE: OnceCell<Arc<PricingService>> = OnceCell::const_new();
 
+/// Cheap change detector for repeated offline coverage checks. Cache writers
+/// replace files atomically. Record all legacy candidates when the primary
+/// file is absent, matching the loader's fallback order.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PricingCacheStamp {
+    upstream: [Vec<FileStamp>; 3],
+    custom: Option<FileStamp>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct FileStamp(std::path::PathBuf, u64, std::time::SystemTime);
+
+impl PricingCacheStamp {
+    pub fn current() -> std::io::Result<Self> {
+        fn stamp(path: std::path::PathBuf) -> std::io::Result<Option<FileStamp>> {
+            match std::fs::metadata(&path) {
+                Ok(m) => Ok(Some(FileStamp(path, m.len(), m.modified()?))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        }
+        fn dataset(name: &str) -> std::io::Result<Vec<FileStamp>> {
+            if let Some(file) = stamp(cache::get_cache_path(name))? {
+                return Ok(vec![file]);
+            }
+            cache::legacy_cache_paths(name)
+                .into_iter()
+                .filter_map(|path| stamp(path).transpose())
+                .collect()
+        }
+        Ok(Self {
+            upstream: [
+                dataset(litellm::CACHE_FILENAME)?,
+                dataset(openrouter::CACHE_FILENAME)?,
+                dataset(models_dev::CACHE_FILENAME)?,
+            ],
+            custom: stamp(CustomPricing::default_path())?,
+        })
+    }
+
+    /// Keep partial availability, but do not remember a miss if any present
+    /// source failed to load or changed while we were reading it.
+    pub fn load(&self) -> (Option<PricingService>, bool) {
+        let lite = litellm::load_cached_any_age();
+        let router = openrouter::load_cached_any_age();
+        let models = models_dev::load_cached_any_age();
+        let complete = [lite.is_some(), router.is_some(), models.is_some()]
+            .into_iter()
+            .zip(&self.upstream)
+            .all(|(loaded, files)| loaded || files.is_empty());
+        let service = PricingService::from_cached_datasets(lite, router, models);
+        let custom_ok = self.custom.is_none()
+            || service.as_ref().is_none_or(|s| !s.custom.is_empty());
+        let stable = complete && custom_ok && Self::current().is_ok_and(|after| after == *self);
+        (service, stable)
+    }
+}
+
+
 // @keep: documents non-obvious filtering behavior — without this, the next person
 // will wonder why github_copilot entries disappear from the pricing data.
 /// Provider prefixes in LiteLLM data that use subscription-based pricing ($0.00)

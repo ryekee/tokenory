@@ -102,7 +102,7 @@ pub fn save_cache<T: Serialize>(filename: &str, data: &T) -> Result<(), std::io:
     write_result
 }
 
-fn legacy_cache_paths(filename: &str) -> Vec<PathBuf> {
+pub(super) fn legacy_cache_paths(filename: &str) -> Vec<PathBuf> {
     if crate::paths::is_config_dir_overridden() {
         return Vec::new();
     }
@@ -118,11 +118,35 @@ fn legacy_cache_paths(filename: &str) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    // The imports the one test here needs live in its body: the test is
-    // `#[cfg(unix)]`, and at module scope they would be unused imports on
-    // Windows.
-    #[allow(unused_imports)]
     use super::*;
+
+    #[test]
+    #[serial_test::serial]
+    fn coverage_stamp_tracks_source_changes_and_rejects_incomplete_reads() {
+        use crate::paths::test_env::EnvGuard;
+        use crate::pricing::{litellm, openrouter, PricingCacheStamp};
+
+        let root = tempfile::tempdir().unwrap();
+        let mut env = EnvGuard::capture(&["TOKENS_CONFIG_DIR"]);
+        env.set("TOKENS_CONFIG_DIR", root.path());
+        let empty = PricingCacheStamp::current().unwrap();
+        assert!(empty.load().1);
+
+        save_cache(litellm::CACHE_FILENAME, &serde_json::json!({})).unwrap();
+        let ready = PricingCacheStamp::current().unwrap();
+        assert_ne!(empty, ready);
+        assert!(!empty.load().1, "change while reading must not cache a miss");
+        assert!(ready.load().1);
+
+        std::fs::write(get_cache_path(openrouter::CACHE_FILENAME), "{").unwrap();
+        let broken = PricingCacheStamp::current().unwrap();
+        let (partial, stable) = broken.load();
+        assert!(partial.is_some() && !stable);
+        save_cache(openrouter::CACHE_FILENAME, &serde_json::json!({})).unwrap();
+        let repaired = PricingCacheStamp::current().unwrap();
+        assert_ne!(broken, repaired);
+        assert!(repaired.load().1);
+    }
 
     /// Unix-only, because the fixture this test needs cannot be placed on
     /// Windows without leaving the sandbox.

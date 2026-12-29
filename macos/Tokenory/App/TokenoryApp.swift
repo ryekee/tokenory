@@ -1,6 +1,6 @@
 // [INPUT]: AppKit window controllers, confirmed dashboard reopens and tokenory:// navigation.
-// URL navigation waits for the foreground destination. Third-party returns require an explicit click.
-// [OUTPUT]: Receive dashboard commands during AppKit startup, single-copy launch handoff, nonactivating upgrade feedback, dashboard suspension on app hide, restoration before presentation and HUD navigation.
+// URL navigation waits for the foreground destination. Third-party returns use one nonmodal, scrollable confirmation.
+// [OUTPUT]: Prepare a supplied chart without fetching, receive dashboard commands during AppKit startup, restore navigation on host handoff, single-copy launch handoff, nonactivating upgrade feedback, dashboard suspension on app hide and HUD navigation.
 import AppKit
 import Combine
 import QuartzCore
@@ -107,8 +107,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var updateSubscription: AnyCancellable?
     private var clockObserver: SystemClockObserver?
     private var navigation = TokenoryNavigation()
+    private var confirmationPanel: LinkConfirmationPanel?
     private var linkTimeout: Task<Void, Never>?
     private var windowCheck: Task<Void, Never>?
+    private var childNavigationID: UUID?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         #if DEBUG
@@ -203,6 +205,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let delegate = DashboardCloseDelegate(original: window.delegate) { [weak self] window in
             UsageStore.shared.dashboardIsVisible = false
             self?.updateActivationPolicy(excluding: window)
+            // Send cancellation before the close snapshot can trigger a host handoff.
+            if let id = self?.childNavigationID { self?.finishLink(id, .cancelled) }
             self?.host?.send(.closed((window.contentView as? DashboardView)?.processState()))
         }
         dashboardCloseDelegate = delegate
@@ -305,10 +309,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self, let window = self.dashboard, !window.isVisible,
                       self.startupActivity != nil, self.pendingCommands?.hasPresentation == false else { return }
                 window.contentView?.layoutSubtreeIfNeeded()
+                (window.contentView as? DashboardView)?.prepareCachedOverview()
                 window.displayIfNeeded()
             }
         case .languageChanged:
             languageChanged()
+        case .requestHandoff:
+            let state = (dashboard?.contentView as? DashboardView)?.processState()
+            let visible = dashboard?.isVisible == true && dashboard?.isMiniaturized == false && !NSApp.isHidden
+            host?.send(.handoff(navigation: state, visible: visible))
         case .show, .conversation, .navigate:
             presentLocally(command)
         default: host?.disconnect()
@@ -334,13 +343,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if useDashboardProcess { _ = statistics.open(nil) }
     }
 
-    func presentLocally(_ command: DashboardCommand) {
-        if dashboard == nil { createDashboard() }
-        if let dashboard { bringForward(dashboard) }
+    func presentLocally(_ command: DashboardCommand, activate: Bool = true) {
+        if dashboard == nil {
+            createDashboard(navigation: useDashboardProcess ? statistics.takeNavigation() : nil)
+        }
+        if let dashboard {
+            if activate {
+                bringForward(dashboard)
+            } else {
+                (dashboard.contentView as? DashboardView)?.prepareForDisplay()
+                if let key = NSApp.keyWindow {
+                    dashboard.order(.below, relativeTo: key.windowNumber)
+                } else {
+                    dashboard.orderFront(nil)
+                }
+            }
+        }
         let view = dashboard?.contentView as? DashboardView
         if case .conversation(let id) = command {
             view?.openConversation(id)
         } else if case .navigate(let id, let overview) = command {
+            // Local activation now owns the deadline, including after a broken socket.
+            linkTimeout?.cancel()
+            linkTimeout = nil
             if overview && dashboard?.attachedSheet == nil { view?.show(.overview) }
             confirmWindow(dashboard, for: id, overview: overview)
         }
@@ -525,6 +550,7 @@ extension AppDelegate {
     func application(_ application: NSApplication, open urls: [URL]) {
         guard !DashboardConnection.isChild, navigation.confirmation == nil, urls.count == 1,
               let url = urls.first, let link = TokenoryLink(url) else { return }
+        if useDashboardProcess, let previous = navigation.pending { statistics.finishedNavigation(previous.id) }
         reply(navigation.begin(link))
         startLink()
     }
@@ -534,7 +560,7 @@ extension AppDelegate {
         linkTimeout?.cancel()
         windowCheck?.cancel()
         guard let action = link.action else {
-            reply(navigation.finish(link.id, .unsupported))
+            finishLink(link.id, .unsupported)
             return
         }
         guard NSApp.modalWindow == nil else {
@@ -561,6 +587,7 @@ extension AppDelegate {
 
     private func confirmWindow(_ window: NSWindow?, for id: UUID, overview: Bool) {
         windowCheck?.cancel()
+        if host != nil { childNavigationID = id }
         windowCheck = Task { [weak self, weak window] in
             // Activation and deminiaturization can finish after makeKeyAndOrderFront.
             // No observers or polling remain once the window is ready.
@@ -584,13 +611,17 @@ extension AppDelegate {
 
     func finishLink(_ id: UUID, _ result: TokenoryLink.Result) {
         if let host {
+            guard childNavigationID == id else { return }
+            childNavigationID = nil
+            windowCheck?.cancel()
             host.send(.navigationResult(id, result))
             return
         }
         guard navigation.pending?.id == id else { return }
+        if useDashboardProcess { statistics.finishedNavigation(id) }
         linkTimeout?.cancel()
         linkTimeout = nil
-        reply(navigation.finish(id, result))
+        reply(navigation.finish(id, result, allowConfirmation: NSApp.modalWindow == nil))
     }
 
     private func reply(_ url: URL?) {
@@ -598,15 +629,75 @@ extension AppDelegate {
             NSWorkspace.shared.open(url)
             return
         }
-        guard let prompt = navigation.confirmation else { return }
-        let alert = NSAlert()
-        alert.messageText = LF("link.confirm.title", prompt.scheme)
-        alert.informativeText = prompt.address
-        alert.addButton(withTitle: L("action.cancel"))
-        alert.addButton(withTitle: L("link.confirm.open"))
-        let accepted = alert.runModal() == .alertSecondButtonReturn
-        if let destination = navigation.answer(prompt.id, open: accepted) {
-            NSWorkspace.shared.open(destination)
+        guard let prompt = navigation.confirmation, confirmationPanel == nil else { return }
+        let panel = LinkConfirmationPanel(prompt) { [weak self] accepted in
+            guard let self else { return }
+            confirmationPanel = nil
+            if let destination = navigation.answer(prompt.id, open: accepted) {
+                NSWorkspace.shared.open(destination)
+            }
         }
+        confirmationPanel = panel
+        panel.center()
+        panel.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
+/// The menu app may have no document window to host a sheet. Keep controls
+/// reachable even if the caller uses the entire URL budget for a single field.
+@MainActor
+final class LinkConfirmationPanel: NSPanel {
+    private var decision: ((Bool) -> Void)?
+    private var accepted = false
+
+    init(_ prompt: TokenoryNavigation.Confirmation, decision: @escaping (Bool) -> Void) {
+        self.decision = decision
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 448, height: 214),
+                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        title = LF("link.confirm.title", prompt.scheme)
+
+        let scroll = NSTextView.scrollableTextView()
+        scroll.frame = NSRect(x: 16, y: 58, width: 416, height: 140)
+        scroll.borderType = .bezelBorder
+        scroll.hasVerticalScroller = true
+        if let text = scroll.documentView as? NSTextView {
+            text.isEditable = false
+            text.isSelectable = true
+            text.isRichText = false
+            text.isAutomaticLinkDetectionEnabled = false
+            text.textContainerInset = NSSize(width: 6, height: 8)
+            text.textContainer?.lineBreakMode = .byCharWrapping
+            text.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+            text.string = prompt.address
+            text.scrollToBeginningOfDocument(nil)
+        }
+        contentView?.addSubview(scroll)
+
+        let cancel = NSButton(title: L("action.cancel"), target: self, action: #selector(performClose(_:)))
+        let open = NSButton(title: L("link.confirm.open"), target: self, action: #selector(accept))
+        cancel.keyEquivalent = "\r"
+        for (button, x) in [(cancel, 240), (open, 340)] {
+            button.frame = NSRect(x: CGFloat(x), y: 12, width: 96, height: 32)
+            contentView?.addSubview(button)
+        }
+        defaultButtonCell = cancel.cell as? NSButtonCell
+        initialFirstResponder = cancel
+    }
+
+    override func cancelOperation(_ sender: Any?) { close() }
+
+    @objc private func accept() {
+        accepted = true
+        close()
+    }
+
+    override func close() {
+        let completion = decision
+        decision = nil
+        super.close()
+        completion?(accepted)
     }
 }

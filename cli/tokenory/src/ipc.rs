@@ -1,6 +1,6 @@
 // [INPUT]: 接收原生应用的 JSON 请求，读取采集数据，独立刷新价格和工具别名。
 // [OUTPUT]: 输出协议响应、HUD 与菜单栏使用的实时合计、工具分组和当日平均速度、设置费率目录及准确切档边界、明细有效单价、分页记录、系统时区设置、分块设备快照、年度回顾、有效来源、多工具对话详情与活动变化、回合及 Agent 工时查询、扫描状态和账本更新事件。
-// [POS]: 直接转移统计结果到响应，批量采集与查询后回收系统堆空闲页。单写者 worker 协调采集、查询与计价。年度查询在独立只读连接串行执行，按请求 ID 异步回复。更新设置时保留仍在采集范围内的文件跟踪。启动时先合并官方费率和上游目录，再为新模型补价。
+// [POS]: 直接转移统计结果到响应，批量提交历史解析缓存，采集与查询后回收系统堆空闲页。单写者 worker 协调采集、查询与计价。年度查询在独立只读连接串行执行，按请求 ID 异步回复，结束后也安排空闲回收。更新设置时保留仍在采集范围内的文件跟踪。启动时先合并官方费率和上游目录，再为新模型补价。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     collector::{self, DiagnosticCache, ScanBatch},
@@ -464,6 +464,7 @@ fn start_scan(
             Some(paths) => collector::collect_live_changes(&config, &mut cache, paths).await,
             None => collector::collect_once(&config, &mut cache).await,
         };
+        cache.finish_history();
         (cache, result)
     })
 }
@@ -507,11 +508,12 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
     let mut cache = None;
     let mut scan = Some(start_scan(
         config.clone(),
-        DiagnosticCache::persistent(),
+        DiagnosticCache::worker(&db.directory),
         None,
     ));
     let mut next_scan = Instant::now() + Duration::from_secs(config.interval_seconds);
     let mut price_task = None;
+    let mut price_coverage = crate::price_coverage::CacheCoverage::default();
     let (stop_prices, _) = tokio::sync::watch::channel(());
     let mut next_price_refresh = Instant::now();
     let mut last_scan: Option<Value> = {
@@ -557,6 +559,7 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
                  }
                  Err(error) => reply(&id, Err(error.into()))?,
              }
+             reclaim_due = Some(Instant::now() + LIVE_MIN_GAP);
          },
          line=lines.next_line(), if !input_closed => {
           let Some(line)=line?else{input_closed = true; continue;};
@@ -670,7 +673,7 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
             // A due or in-flight refresh already expands the catalog. Booking a flat
             // cache price first would permanently preempt an official context tier.
             if price_task.is_none() && Instant::now() < next_price_refresh {
-                match crate::price_coverage::extend_from_cache(db) {
+                match price_coverage.extend(db) {
                     Ok(true) => send(json!({"version":1,"event":"pricesUpdated"}))?,
                     Ok(false) => {},
                     Err(error) => send(json!({"version":1,"event":"priceRefreshFailed","message":format!("{error:#}")}))?,
@@ -747,7 +750,7 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
               let aliases = aliases.map_err(|error| tracing::warn!(%error, "Price alias feed unavailable")).ok();
               if feed.is_none() && tiers.is_none() && aliases.is_none() && service.is_none() {
                   // Keep the last accepted snapshot and allow offline alias resolution.
-                  if crate::price_coverage::extend_from_cache(db)? {
+                  if price_coverage.extend(db)? {
                       let after = revision(&db.connection)?;
                       if before != after {
                           send(json!({"version":1,"event":"usageChanged","revision":after}))?;

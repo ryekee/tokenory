@@ -1,6 +1,6 @@
 // [INPUT]: Validated filters, the effective ledger view, and local Codex/Antigravity title indexes including Insiders.
 // [OUTPUT]: Compact live totals, effective rows in shared order for detail pages and price previews, tool/model and subagent breakdowns, archived day totals with matched request-volume samples, searchable conversations, revision-cached insight history, and system-local hourly activity.
-// [POS]: Build per-session day totals only with child threads. Read-only aggregation boundary; never aggregate paginated details.
+// [POS]: Share day/hour totals and refresh changed archive dates in the reading transaction. Project raw fields before sorting. Never aggregate paginated details.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     config::Config,
@@ -227,15 +227,16 @@ pub fn conversations(
     } else {
         HashMap::new()
     };
+    let predicate = query.filter.indexed_where();
     let sql = format!(
-        "SELECT client, {SESSION_SQL} AS session, max(date),
+        "SELECT client, session, max(date),
             CASE WHEN min(model) = max(model) THEN min(model) END,
-            max(json_extract(body, '$.timestampMs')) AS last_timestamp,
-            ?11 = '' OR instr(lower({SESSION_SQL}), lower(?11)) > 0
+            max(stamp) AS last_timestamp,
+            ?11 = '' OR instr(lower(session), lower(?11)) > 0
                 OR instr(lower(client), lower(?11)) > 0
                 OR max(instr(lower(model), lower(?11))) > 0 AS matches_search
-        FROM effective_usage{WHERE_SQL}
-        AND {SESSION_SQL} != ''
+        FROM (SELECT client,{SESSION_SQL} AS session,date,model,json_extract(body,'$.timestampMs') AS stamp
+              FROM effective_usage{predicate} AND {SESSION_SQL} != '' LIMIT -1 OFFSET 0)
         GROUP BY client, session
         ORDER BY max(date) DESC, last_timestamp DESC, client, session"
     );
@@ -423,7 +424,7 @@ pub fn insight_context(db: &mut Database, filter: &Filter) -> Result<InsightCont
     filter.validate()?;
     let tx = db.connection.transaction()?;
     let revision = revision(&tx)?;
-    let zone = Config::system_timezone().name().to_owned();
+    let zone = Config::system_timezone().name();
     let mut dimensions = filter.clone();
     dimensions.from = None;
     dimensions.to = None;
@@ -432,24 +433,36 @@ pub fn insight_context(db: &mut Database, filter: &Filter) -> Result<InsightCont
     dimensions.offset = 0;
     dimensions.limit = None;
 
-    if !db.daily_insights.as_ref().is_some_and(|c| c.revision == revision && c.zone == zone && c.filter == dimensions) {
-        let use_rollup = dimensions.conversation.is_none() && db.overview_rollup_revision == Some(revision);
-        let history_source = SummarySource::new(&dimensions, use_rollup);
+    let rollup = ensure_rollup(&tx, db.overview_rollup, revision, &dimensions, zone, &mut db.daily_insights)?;
+    let refreshed = if db.daily_insights.as_ref().is_some_and(|c| c.revision == revision && c.zone == zone && c.filter == dimensions) {
+        None
+    } else {
+        let history_source = SummarySource::new(&dimensions, rollup);
         let history = grouped_from(&tx, &dimensions, "date", &history_source)?;
         let mut hours = BTreeMap::<String, [i64; 24]>::new();
-        let sql = format!("SELECT date, {LOCAL_HOUR_KEY} AS hour, sum(tokens)
-                           FROM effective_usage{WHERE_SQL} GROUP BY date, hour");
+        let sql = if rollup {
+            format!("SELECT date,hour,sum(tokens) FROM temp.overview_days{} GROUP BY date,hour", history_source.predicate)
+        } else {
+            format!("SELECT date,hour,sum(tokens)
+                     FROM (SELECT date,{LOCAL_HOUR_KEY} AS hour,tokens
+                           FROM effective_usage{WHERE_SQL} LIMIT -1 OFFSET 0) GROUP BY date,hour")
+        };
         let mut stmt = tx.prepare(&sql)?;
-        let mut rows = stmt.query(params_from_iter(dimensions.sql_parameters().into_iter().chain([&zone as &dyn ToSql, &false])))?;
+        let params = dimensions.sql_parameters();
+        let mut rows = if rollup {
+            stmt.query(params_from_iter(&params[..history_source.parameters]))?
+        } else {
+            stmt.query(params_from_iter(params.into_iter().chain([&zone as &dyn ToSql, &false])))?
+        };
         while let Some(row) = rows.next()? {
             if let Some(key) = row.get::<_, Option<String>>(1)? {
                 let hour = key.parse::<usize>()?;
                 hours.entry(row.get(0)?).or_default()[hour] = row.get(2)?;
             }
         }
-        db.daily_insights = Some(DailyInsightCache { revision, filter: dimensions, zone, history, hours });
-    }
-    let cache = db.daily_insights.as_ref().expect("initialized above");
+        Some(DailyInsightCache { revision, filter: dimensions, zone: zone.to_owned(), history, hours })
+    };
+    let cache = refreshed.as_ref().or(db.daily_insights.as_ref()).expect("initialized above");
     let history = cache.history.iter().take_while(|g| filter.to.as_ref().is_none_or(|to| &g.key <= to)).cloned().collect();
     let mut hourly_tokens = [0; 24];
     if filter.timestamp_from_ms.is_some() {
@@ -465,6 +478,8 @@ pub fn insight_context(db: &mut Database, filter: &Filter) -> Result<InsightCont
         }
     }
     tx.commit()?;
+    if refreshed.is_some() { db.daily_insights = refreshed; }
+    if rollup { db.overview_rollup = Some((revision, zone)); }
     Ok(InsightContext { revision, history, hourly_tokens })
 }
 
@@ -476,30 +491,64 @@ pub fn activity(db: &mut Database, f: &Filter) -> Result<ActivityReport> {
     let end = chrono::NaiveDate::parse_from_str(to, "%Y-%m-%d")?;
     ensure!((end - start).num_days() <= 366, "activity range must not exceed 367 days");
     let tx = db.connection.transaction()?;
-    let daily = grouped(&tx, f, "date")?;
-    let model_days = tx.prepare(&format!("SELECT date,client,model,{SUMMARY_SQL} FROM effective_usage{WHERE_SQL} GROUP BY date,client,model ORDER BY date,client,model"))?
-        .query_map(params_from_iter(f.sql_parameters()), |r| {
+    let revision = revision(&tx)?;
+    let zone = Config::system_timezone().name();
+    let rollup = ensure_rollup(&tx, db.overview_rollup, revision, f, zone, &mut db.daily_insights)?;
+    let source = SummarySource::new(f, rollup);
+    let daily = grouped_from(&tx, f, "date", &source)?;
+    let select = source.select("date,client,model");
+    let model_days = tx.prepare(&format!("{select} GROUP BY date,client,model ORDER BY date,client,model"))?
+        .query_map(params_from_iter(&f.sql_parameters()[..source.parameters]), |r| {
             Ok(ModelDay { date: r.get(0)?, client: r.get(1)?, model: r.get(2)?, summary: read_summary(r, 3)? })
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let hourly = hourly_aggregate(&tx, f, false)?;
-    let result = ActivityReport { revision: revision(&tx)?, from: from.into(), to: to.into(), daily, model_days, hourly };
+    let hourly = if rollup {
+        let sql = format!("{} GROUP BY hour ORDER BY hour", source.select("hour"));
+        let mut stmt = tx.prepare(&sql)?;
+        let rows = stmt.query(params_from_iter(&f.sql_parameters()[..source.parameters]))?;
+        read_hours(rows)?
+    } else {
+        hourly_aggregate(&tx, f, false)?
+    };
+    let result = ActivityReport { revision, from: from.into(), to: to.into(), daily, model_days, hourly };
     tx.commit()?;
+    if rollup { db.overview_rollup = Some((revision, zone)); }
     Ok(result)
 }
 pub(crate) const SESSION_SQL: &str = "json_extract(body, '$.sessionId')";
 pub(crate) const WHERE_SQL:&str=" WHERE (CASE WHEN ?7 IS NOT NULL AND json_extract(body,'$.timestampMs') IS NOT NULL AND coalesce(json_extract(body,'$.metadata.granularity')!='day',1) THEN json_extract(body,'$.timestampMs')>=?7 AND json_extract(body,'$.timestampMs')<?8 ELSE (?1 IS NULL OR date>=?1) AND (?2 IS NULL OR date<=?2) END) AND (?3 IS NULL OR client=?3) AND (?4 IS NULL OR provider=?4) AND (?5 IS NULL OR model=?5) AND (?6 IS NULL OR source=?6) AND (?9 IS NULL OR client=?9 AND json_extract(body, '$.sessionId')=?10)";
-pub(crate) const SUMMARY_SQL:&str="coalesce(sum(tokens),0),coalesce(sum(input),0),coalesce(sum(output),0),coalesce(sum(cache_read),0),coalesce(sum(cache_write),0),coalesce(sum(reasoning),0),sum(estimated_cost),coalesce(sum(CASE WHEN estimated_cost IS NULL THEN tokens ELSE 0 END),0),count(*),count(DISTINCT CASE WHEN tokens>0 THEN date END),CASE WHEN count(requests)=count(*) THEN sum(requests) END,count(DISTINCT CASE WHEN json_extract(body, '$.metadata.partialDay')=1 THEN date END),
-    sum(CASE WHEN json_extract(body, '$.metadata.inferenceSpeed.speed')='fast'
-        AND json_extract(body, '$.metadata.inferenceSpeed.source') IN ('selected', 'reported')
-        THEN tokens END),
-    sum(CASE WHEN json_extract(body, '$.metadata.inferenceSpeed.speed')='fast'
-        AND json_extract(body, '$.metadata.inferenceSpeed.source') IN ('selected', 'reported')
-        THEN estimated_cost END),
-    sum(cache_savings_usd),
-    sum(CASE WHEN cache_savings_usd IS NOT NULL THEN cache_read + cache_write END),
-    sum(requests) FILTER (WHERE requests>0),sum(tokens) FILTER (WHERE requests>0),
-    count(*) FILTER (WHERE requests>0),sum(estimated_cost) FILTER (WHERE requests>0),
-    count(*) FILTER (WHERE requests>0 AND (estimated_cost IS NULL OR json_extract(body,'$.metadata.partialDay')=1))";
+// Both raw queries and the small per-day projection must expose exactly
+// the same columns to read_summary, including partial and zero-token samples.
+macro_rules! summary_sql {
+    ($partial:expr, $fast:expr) => {
+        concat!("coalesce(sum(tokens),0),coalesce(sum(input),0),coalesce(sum(output),0),
+        coalesce(sum(cache_read),0),coalesce(sum(cache_write),0),coalesce(sum(reasoning),0),
+        sum(estimated_cost),coalesce(sum(CASE WHEN estimated_cost IS NULL THEN tokens ELSE 0 END),0),
+        count(*),count(DISTINCT CASE WHEN tokens>0 THEN date END),
+        CASE WHEN count(requests)=count(*) THEN sum(requests) END,
+        count(DISTINCT CASE WHEN ", $partial, " THEN date END),
+        sum(CASE WHEN ", $fast, " THEN tokens END),
+        sum(CASE WHEN ", $fast, " THEN estimated_cost END),
+        sum(cache_savings_usd),
+        sum(CASE WHEN cache_savings_usd IS NOT NULL THEN cache_read + cache_write END),
+        sum(requests) FILTER (WHERE requests>0),sum(tokens) FILTER (WHERE requests>0),
+        count(*) FILTER (WHERE requests>0),sum(estimated_cost) FILTER (WHERE requests>0),
+        count(*) FILTER (WHERE requests>0 AND (estimated_cost IS NULL OR ", $partial, "))")
+    };
+}
+macro_rules! partial_day {
+    () => { "json_extract(body,'$.metadata.partialDay')=1" };
+}
+macro_rules! fast_request {
+    () => { "json_extract(body,'$.metadata.inferenceSpeed.speed')='fast'
+             AND json_extract(body,'$.metadata.inferenceSpeed.source') IN ('selected','reported')" };
+}
+pub(crate) const SUMMARY_SQL: &str = summary_sql!(partial_day!(), fast_request!());
+pub(crate) const PROJECTED_SUMMARY: &str = summary_sql!("is_partial", "is_fast");
+pub(crate) const PROJECTED_INPUTS: &str = concat!(
+    "tokens,input,output,cache_read,cache_write,reasoning,estimated_cost,requests,cache_savings_usd,",
+    partial_day!(), " AS is_partial,", fast_request!(), " AS is_fast"
+);
+
 pub(crate) fn read_summary(row: &Row<'_>, start: usize) -> rusqlite::Result<Summary> {
     let known: Option<f64> = row.get(start + 6)?;
     let pending: i64 = row.get(start + 7)?;
@@ -548,40 +597,110 @@ pub(crate) fn read_summary(row: &Row<'_>, start: usize) -> rusqlite::Result<Summ
         priced_cache_tokens: row.get(start + 15)?,
     })
 }
-// The overview asks for six breakdowns of the same ledger. Aggregate the
-// effective records once per revision, then group the small daily table.
-// Its dimensions preserve every ordinary dashboard filter. Timestamp and
-// conversation filters need individual records and use the original query.
-fn rebuild_daily_rollup(c: &Connection) -> Result<()> {
-    c.execute_batch(&format!(
+// The rollup belongs to the connection. Publish its key only after the
+// surrounding read transaction commits, so a failed rebuild can be retried.
+fn ensure_rollup(
+    c: &Connection,
+    prior: Option<(i64, &'static str)>,
+    revision: i64,
+    filter: &Filter,
+    zone: &'static str,
+    insights: &mut Option<DailyInsightCache>,
+) -> Result<bool> {
+    if filter.conversation.is_some() || filter.timestamp_from_ms.is_some() {
+        return Ok(false);
+    }
+    let children = c.query_row("SELECT EXISTS(SELECT 1 FROM codex_activity_threads WHERE depth > 0)", [], |r| r.get::<_, bool>(0))?;
+    let changed = crate::usage_changes::overview(c, zone, children)?;
+    let dates = if prior.is_some_and(|(rev, previous_zone)| rev <= revision && previous_zone == zone) {
+        changed.as_deref()
+    } else {
+        None
+    };
+    // The change tracker also covers writes that did not advance revision.
+    // A rolled-back refresh can safely discard the derived cache, but must
+    // never publish new insight values before committing the transaction.
+    if dates != Some(&[]) {
+        *insights = None;
+        refresh_daily_rollup(c, zone, children, dates)?;
+    }
+    Ok(true)
+}
+
+// A whole-ledger GROUP BY carries the JSON body and record key into SQLite's
+// external sort. Bound the sort by archive date, using the date/client index.
+// LIMIT -1 OFFSET 0 prevents flattening the projection back into the sorter.
+// The hour is the local wall-clock hour. Exact single-day charts still use
+// the timestamp-aware path so repeated hours on DST days remain distinct.
+fn day_projection() -> String {
+    format!("INSERT INTO temp.overview_days
+        SELECT date,client,provider,model,source,hour,{PROJECTED_SUMMARY}
+        FROM (SELECT date,client,provider,model,source,{LOCAL_HOUR_KEY} AS hour,{PROJECTED_INPUTS}
+              FROM effective_usage WHERE date=?1 LIMIT -1 OFFSET 0)
+        GROUP BY date,client,provider,model,source,hour")
+}
+
+fn create_daily_tables(c: &Connection, children: bool) -> Result<()> {
+    c.execute_batch(
         "DROP TABLE IF EXISTS temp.overview_days;
-         CREATE TEMP TABLE overview_days AS
-         WITH totals(date,client,provider,model,source,tokens,input,output,cache_read,cache_write,
-                     reasoning,estimated_cost,unpriced,records,active_days,requests,partial_days,
-                     fast_tokens,fast_cost,cache_savings,priced_cache_tokens,measured_requests,measured_tokens,
-                     measured_records,measured_cost,measured_unknown_prices) AS
-              (SELECT date,client,provider,model,source,{SUMMARY_SQL} FROM effective_usage
-               GROUP BY date,client,provider,model,source)
-         SELECT * FROM totals;
-         CREATE INDEX temp.overview_days_date ON overview_days(date);
+         CREATE TEMP TABLE overview_days(
+             date,client,provider,model,source,hour,tokens,input,output,cache_read,cache_write,
+             reasoning,estimated_cost,unpriced,records,active_days,requests,partial_days,
+             fast_tokens,fast_cost,cache_savings,priced_cache_tokens,measured_requests,
+             measured_tokens,measured_records,measured_cost,measured_unknown_prices);
          DROP TABLE IF EXISTS temp.overview_codex_days;"
-    ))?;
-    // codex_subagents::query exits before reading this table without children.
-    if c.query_row("SELECT EXISTS(SELECT 1 FROM codex_activity_threads WHERE depth > 0)", [], |r| r.get::<_, bool>(0))? {
-        c.execute_batch(&format!(
-            "CREATE TEMP TABLE overview_codex_days AS
-             SELECT date,provider,model,{SESSION_SQL} AS session,sum(tokens) AS tokens,
-                    sum(estimated_cost) AS estimated_cost,
-                    sum(CASE WHEN estimated_cost IS NULL THEN tokens ELSE 0 END) AS unpriced
-             FROM effective_usage WHERE client='codex' AND source='local' AND {SESSION_SQL} IS NOT NULL
-             GROUP BY date,provider,model,session;
-         CREATE INDEX temp.overview_codex_date ON overview_codex_days(date);"
-        ))?;
+    )?;
+    if children {
+        c.execute_batch("CREATE TEMP TABLE overview_codex_days(date,provider,model,session,tokens,estimated_cost,unpriced)")?;
     }
     Ok(())
 }
 
-const ROLLUP_SUMMARY: &str = "coalesce(sum(tokens),0),coalesce(sum(input),0),coalesce(sum(output),0),
+fn refresh_daily_rollup(c: &Connection, zone: &str, children: bool, dates: Option<&[String]>) -> Result<()> {
+    if dates.is_none() { create_daily_tables(c, children)?; }
+    let mut day = c.prepare(&day_projection())?;
+    let mut sessions = if children {
+        Some(c.prepare(&format!(
+            "INSERT INTO temp.overview_codex_days
+             SELECT date,provider,model,session,sum(tokens),sum(estimated_cost),
+                    sum(CASE WHEN estimated_cost IS NULL THEN tokens ELSE 0 END)
+             FROM (SELECT date,provider,model,{SESSION_SQL} AS session,tokens,estimated_cost
+                   FROM effective_usage WHERE date=?1 AND client='codex' AND source='local'
+                   LIMIT -1 OFFSET 0)
+             WHERE session IS NOT NULL GROUP BY date,provider,model,session"
+        ))?)
+    } else { None };
+    let mut insert = |date: &str| -> Result<()> {
+        day.execute(rusqlite::named_params!{"?1": date, "?11": zone, "?12": false})?;
+        if let Some(stmt) = &mut sessions { stmt.execute([date])?; }
+        Ok(())
+    };
+    if let Some(dates) = dates {
+        // The last selected source may have disappeared. Remove the old
+        // rows even if the day no longer occurs in coverage_choices.
+        let mut remove = c.prepare("DELETE FROM temp.overview_days WHERE date=?1")?;
+        let mut remove_sessions = children
+            .then(|| c.prepare("DELETE FROM temp.overview_codex_days WHERE date=?1"))
+            .transpose()?;
+        for date in dates {
+            remove.execute([date])?;
+            if let Some(stmt) = &mut remove_sessions { stmt.execute([date])?; }
+            insert(date)?;
+        }
+        return Ok(());
+    }
+    let mut days = c.prepare("SELECT DISTINCT date FROM coverage_choices ORDER BY date")?;
+    for date in days.query_map([], |r| r.get::<_, String>(0))? {
+        insert(&date?)?;
+    }
+    c.execute_batch("CREATE INDEX temp.overview_days_date ON overview_days(date)")?;
+    if children {
+        c.execute_batch("CREATE INDEX temp.overview_codex_date ON overview_codex_days(date)")?;
+    }
+    Ok(())
+}
+
+pub(crate) const ROLLUP_SUMMARY: &str = "coalesce(sum(tokens),0),coalesce(sum(input),0),coalesce(sum(output),0),
     coalesce(sum(cache_read),0),coalesce(sum(cache_write),0),coalesce(sum(reasoning),0),
     sum(estimated_cost),coalesce(sum(unpriced),0),coalesce(sum(records),0),
     count(DISTINCT CASE WHEN active_days>0 THEN date END),
@@ -592,8 +711,8 @@ const ROLLUP_SUMMARY: &str = "coalesce(sum(tokens),0),coalesce(sum(input),0),coa
     sum(measured_cost),coalesce(sum(measured_unknown_prices),0)";
 
 struct SummarySource {
-    table: &'static str,
-    summary: &'static str,
+    rollup: bool,
+    indexed_groups: &'static [&'static str],
     predicate: String,
     parameters: usize,
 }
@@ -602,30 +721,52 @@ impl SummarySource {
     fn new(f: &Filter, rollup: bool) -> Self {
         if rollup {
             Self {
-                table: "temp.overview_days",
-                summary: ROLLUP_SUMMARY,
+                rollup,
+                indexed_groups: &["date"],
                 predicate: " WHERE (?1 IS NULL OR date>=?1) AND (?2 IS NULL OR date<=?2)
                     AND (?3 IS NULL OR client=?3) AND (?4 IS NULL OR provider=?4)
                     AND (?5 IS NULL OR model=?5) AND (?6 IS NULL OR source=?6)".into(),
                 parameters: 6,
             }
         } else {
-            Self { table: "effective_usage", summary: SUMMARY_SQL, predicate: f.indexed_where(), parameters: 10 }
+            Self {
+                rollup,
+                indexed_groups: if f.timestamp_from_ms.is_some() {
+                    &[]
+                } else if f.from.is_some() || f.to.is_some() {
+                    &["date"]
+                } else {
+                    &["date", "client", "model"]
+                },
+                predicate: f.indexed_where(),
+                parameters: 10,
+            }
         }
     }
 
+    // Group keys are fixed at the call sites. Full scans can follow an index
+    // on date, client or model. Date ranges only retain date order, and the
+    // two index ranges for a timestamp window can interleave archive dates.
     fn select(&self, groups: &str) -> String {
-        format!("SELECT {groups}{} FROM {}{}", self.summary, self.table, self.predicate)
+        let comma = if groups.is_empty() { "" } else { "," };
+        let predicate = &self.predicate;
+        if self.rollup {
+            format!("SELECT {groups}{comma}{ROLLUP_SUMMARY} FROM temp.overview_days{predicate}")
+        } else if groups.is_empty() || self.indexed_groups.contains(&groups) {
+            format!("SELECT {groups}{comma}{SUMMARY_SQL} FROM effective_usage{predicate}")
+        } else {
+            // Apply the indexed filter before the projection. Prevent SQLite
+            // from flattening it and sorting the full body and ledger key.
+            format!("SELECT {groups},{PROJECTED_SUMMARY}
+                     FROM (SELECT date,client,provider,model,{PROJECTED_INPUTS}
+                           FROM effective_usage{predicate} LIMIT -1 OFFSET 0)")
+        }
     }
-}
-
-fn grouped(c: &Connection, f: &Filter, column: &str) -> Result<Vec<Group>> {
-    grouped_from(c, f, column, &SummarySource::new(f, false))
 }
 
 fn grouped_from(c: &Connection, f: &Filter, column: &str, source: &SummarySource) -> Result<Vec<Group>> {
     // Columns come only from the fixed call sites below.
-    let select = source.select(&format!("{column},"));
+    let select = source.select(column);
     let order = if column == "date" { "date ASC" } else { "sum(tokens) DESC" };
     let sql = format!("{select} GROUP BY {column} ORDER BY {order}");
     Ok(c.prepare(&sql)?
@@ -642,7 +783,7 @@ fn grouped_from(c: &Connection, f: &Filter, column: &str, source: &SummarySource
 }
 
 fn models_by_client(c: &Connection, f: &Filter, source: &SummarySource) -> Result<BTreeMap<String, Vec<Group>>> {
-    let select = source.select("client,model,");
+    let select = source.select("client,model");
     let sql = format!("{select} GROUP BY client,model ORDER BY client,sum(tokens) DESC,model");
     let mut statement = c.prepare(&sql)?;
     let rows = statement.query_map(params_from_iter(&f.sql_parameters()[..source.parameters]), |row| {
@@ -717,16 +858,24 @@ pub(crate) fn register_local_hour(c: &Connection) -> Result<()> {
 const LOCAL_HOUR_KEY: &str = "CASE WHEN coalesce(json_extract(body,'$.metadata.granularity') NOT IN ('day','sourceRecord'),1)
                THEN local_usage_hour(json_extract(body,'$.timestampMs'),?11,date,?12) END";
 
+fn hourly_sql(f: &Filter, include_day: bool) -> String {
+    let order = if include_day { "julianday(hour)" } else { "hour" };
+    let predicate = f.indexed_where();
+    format!("SELECT hour,{PROJECTED_SUMMARY}
+             FROM (SELECT date,{LOCAL_HOUR_KEY} AS hour,{PROJECTED_INPUTS}
+                   FROM effective_usage{predicate} LIMIT -1 OFFSET 0)
+             GROUP BY hour ORDER BY {order}")
+}
+
 fn hourly_aggregate(c: &Connection, f: &Filter, include_day: bool) -> Result<HourlyReport> {
     let zone = Config::system_timezone().name();
     let params = f.sql_parameters().into_iter().chain([&zone as &dyn ToSql, &include_day]);
-    let key = LOCAL_HOUR_KEY;
-    let order = if include_day { "julianday(hour)" } else { "hour" };
-    let predicate = f.indexed_where();
-    let mut stmt = c.prepare(&format!(
-        "SELECT {key} AS hour, {SUMMARY_SQL} FROM effective_usage{predicate} GROUP BY hour ORDER BY {order}"
-    ))?;
-    let mut rows = stmt.query(params_from_iter(params))?;
+    let mut stmt = c.prepare(&hourly_sql(f, include_day))?;
+    let rows = stmt.query(params_from_iter(params))?;
+    read_hours(rows)
+}
+
+fn read_hours(mut rows: rusqlite::Rows<'_>) -> Result<HourlyReport> {
     let mut buckets = Vec::new();
     let mut unallocated = Summary { cost_status: "empty".into(), ..Default::default() };
     while let Some(row) = rows.next()? {
@@ -833,10 +982,8 @@ fn usage_report(db: &mut Database, f: &Filter, overview_home: Option<&Path>) -> 
     f.validate()?;
     let tx = db.connection.transaction()?;
     let revision = revision(&tx)?;
-    let rollup = include_overview_fields && f.conversation.is_none() && f.timestamp_from_ms.is_none();
-    if rollup && db.overview_rollup_revision != Some(revision) {
-        rebuild_daily_rollup(&tx)?;
-    }
+    let zone = Config::system_timezone().name();
+    let rollup = include_overview_fields && ensure_rollup(&tx, db.overview_rollup, revision, f, zone, &mut db.daily_insights)?;
     let source = SummarySource::new(f, rollup);
     let summary = tx.query_row(
         &source.select(""),
@@ -887,6 +1034,78 @@ fn usage_report(db: &mut Database, f: &Filter, overview_home: Option<&Path>) -> 
         },
     };
     tx.commit()?;
-    if rollup { db.overview_rollup_revision = Some(revision); }
+    if rollup { db.overview_rollup = Some((revision, zone)); }
     Ok(result)
+}
+
+#[cfg(test)]
+mod rollup_tests {
+    use super::*;
+
+    #[test]
+    fn raw_grouping_projects_before_sorting_and_preserves_indexed_scans() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path()).unwrap();
+        let plan = |sql: &str| {
+            let mut stmt = db.connection.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let params = vec![Null; stmt.parameter_count()];
+            let rows = stmt.query_map(params_from_iter(params), |row| row.get::<_, String>(3)).unwrap();
+            rows.collect::<rusqlite::Result<Vec<_>>>().unwrap().join("\n")
+        };
+        let filter = Filter {
+            from: Some("2026-11-05".into()),
+            to: Some("2026-11-05".into()),
+            timestamp_from_ms: Some(1),
+            timestamp_to_ms: Some(2),
+            ..Default::default()
+        };
+        let raw = SummarySource::new(&filter, false);
+        for sql in [
+            format!("{} GROUP BY client ORDER BY sum(tokens) DESC", raw.select("client")),
+            format!("{} GROUP BY date ORDER BY date", raw.select("date")),
+            format!("{} GROUP BY date,client,model", raw.select("date,client,model")),
+            hourly_sql(&filter, false),
+        ] {
+            let grouped = plan(&sql);
+            assert!(grouped.contains("CO-ROUTINE"), "SQLite flattened the compact projection: {grouped}");
+            assert!(grouped.contains("usage_timestamp_ms") && grouped.contains("usage_day_fallback"),
+                    "timestamp and daily fallback should both use indexes: {grouped}");
+        }
+        let total = plan(&raw.select(""));
+        assert!(!total.contains("CO-ROUTINE"), "totals need no grouping projection: {total}");
+        let all = SummarySource::new(&Filter::default(), false);
+        for (group, index) in [
+            ("date", "usage_date_client"),
+            ("client", "usage_tool_source_date"),
+            ("model", "usage_model_provider"),
+        ] {
+            let grouped = plan(&format!("{} GROUP BY {group}", all.select(group)));
+            assert!(grouped.contains(index) && !grouped.contains("TEMP B-TREE FOR GROUP BY"),
+                    "{group} should stream in index order: {grouped}");
+        }
+    }
+
+    #[test]
+    fn rollup_sorts_a_projected_day_and_invalidates_on_zone_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open(dir.path()).unwrap();
+        let tx = db.connection.transaction().unwrap();
+        let c = &*tx;
+        let mut insights = None;
+        ensure_rollup(c, None, 1, &Filter::default(), "UTC", &mut insights).unwrap();
+        let plan = c.prepare(&format!("EXPLAIN QUERY PLAN {}", day_projection())).unwrap()
+            .query_map(rusqlite::named_params!{"?1": "2026-01-01", "?11": "UTC", "?12": false},
+                       |row| row.get::<_, String>(3)).unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>().unwrap().join("\n");
+        assert!(plan.contains("CO-ROUTINE"), "SQLite flattened the compact projection: {plan}");
+        assert!(plan.contains("usage_date_client (date=?"), "expected a bounded date lookup: {plan}");
+
+        c.execute("INSERT INTO temp.overview_days(date) VALUES ('sentinel')", []).unwrap();
+        let prior = Some((1, "UTC"));
+        let rows = || c.query_row("SELECT count(*) FROM temp.overview_days", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert!(ensure_rollup(c, prior, 1, &Filter::default(), "UTC", &mut insights).unwrap());
+        assert_eq!(rows(), 1);
+        assert!(ensure_rollup(c, prior, 1, &Filter::default(), "Asia/Shanghai", &mut insights).unwrap());
+        assert_eq!(rows(), 0);
+    }
 }

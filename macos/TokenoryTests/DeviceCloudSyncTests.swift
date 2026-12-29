@@ -1,5 +1,5 @@
 // [INPUT]: Isolated device preferences, additive snapshot fields and a CloudKit-shaped batch storage fake.
-// [OUTPUT]: Device sync lifecycle, per-device reports and catalogs, dashboard layout and query demand during transitions.
+// [OUTPUT]: Device sync lifecycle, local annual upload eligibility and invalidation, per-device reports and catalogs, dashboard layout and query demand during transitions.
 import AppKit
 import Foundation
 import XCTest
@@ -93,12 +93,12 @@ final class DeviceCloudSyncTests: XCTestCase {
         }
     }
 
-    private func snapshot(tokens: Int64, antigravitySubagent: Bool = false,
+    private func snapshot(tokens: Int64, date: String = "2026-11-23", antigravitySubagent: Bool = false,
                           client: String = "codex", provider: String = "test", model: String = "test") -> DeviceUsageSnapshot {
         let summary = UsageSummary(tokens: tokens, tokenBreakdown: .init(input: tokens, output: 0, cacheRead: 0,
                                    cacheWrite: 0, reasoning: 0), knownEstimatedCostUsd: nil, unpricedTokens: tokens,
                                    costStatus: "unknown", recordCount: 1, activeDays: 1, partialDays: 0, requests: 1)
-        let bucket = DeviceUsageSnapshot.Bucket(date: "2026-11-23", hour: 9, client: antigravitySubagent ? "antigravity" : client,
+        let bucket = DeviceUsageSnapshot.Bucket(date: date, hour: 9, client: antigravitySubagent ? "antigravity" : client,
                                                 provider: provider, model: model, source: "local", isSubagent: false, summary: summary,
                                                 isAntigravitySubagent: antigravitySubagent ? true : nil)
         return DeviceUsageSnapshot(schemaVersion: 1, revision: tokens, timezone: "Asia/Shanghai",
@@ -398,15 +398,15 @@ final class DeviceCloudSyncTests: XCTestCase {
         let miniScope = OverviewDeviceScope.remote(mini.deviceID)
         XCTAssertEqual(store.deviceScopes, [.all, .local, .remote(studio.deviceID), miniScope])
         XCTAssertEqual(store.scopeTitle(miniScope), "Mac mini")
-        let localReport = DeviceUsageSnapshot.overview(devices: [local.deviceID: localSnapshot], filter: .init())
-        let miniCatalogs = store.filterCatalogs(for: miniScope, local: localReport)
+        let localCatalog = DeviceFilterCatalog(DeviceUsageSnapshot.overview(devices: [local.deviceID: localSnapshot], filter: .init()))
+        let miniCatalogs = store.filterCatalogs(for: miniScope, local: localCatalog)
         XCTAssertEqual(miniCatalogs.count, 1)
         let miniCatalog = try XCTUnwrap(miniCatalogs.first)
         XCTAssertEqual(miniCatalog.clients.map(\.key), ["mini"])
         XCTAssertEqual(miniCatalog.providers.map(\.key), ["mini-provider"])
         XCTAssertEqual(miniCatalog.models.map(\.key), ["mini-model"])
-        XCTAssertEqual(store.filterCatalogs(for: .local, local: localReport).flatMap(\.clients).map(\.key), ["local"])
-        XCTAssertEqual(Set(store.filterCatalogs(for: .all, local: localReport).flatMap(\.clients).map(\.key)), ["local", "mini", "studio"])
+        XCTAssertEqual(store.filterCatalogs(for: .local, local: localCatalog).flatMap(\.clients).map(\.key), ["local"])
+        XCTAssertEqual(Set(store.filterCatalogs(for: .all, local: localCatalog).flatMap(\.clients).map(\.key)), ["local", "mini", "studio"])
 
         await transport.renameDevice(mini.deviceID, to: "Office mini")
         store.refresh()
@@ -706,6 +706,46 @@ final class DeviceCloudSyncTests: XCTestCase {
             XCTAssertFalse(store.enabled)
             XCTAssertEqual(store.message, DeviceCloudError.revoked.localizedDescription)
         }
+    }
+
+    func testLocalRecapYearsUsePositiveTokensAndPreserveEmptyWithdrawals() throws {
+        let buckets = [
+            snapshot(tokens: 3, date: "2025-12-31"),
+            snapshot(tokens: 5, date: "2026-01-01"),
+            snapshot(tokens: 2, date: "2025-09-30"),
+            snapshot(tokens: 0, date: "2024-12-31"),
+            snapshot(tokens: 1, date: "0000-01-01")
+        ].flatMap(\.buckets)
+        let local = DeviceUsageSnapshot(schemaVersion: 1, revision: 42, timezone: "Asia/Shanghai",
+                                        buckets: buckets, subagentStarts: [])
+        let batch = try XCTUnwrap(DeviceSyncStore.RecapBatch(local))
+        XCTAssertEqual(batch.revision, 42)
+        XCTAssertEqual(batch.years, [2026, 2025])
+        XCTAssertTrue(AnnualRecapDevicePayload.availableYears(in: local).contains(2024),
+                      "The remote fallback still includes record-only years")
+
+        let empty = DeviceUsageSnapshot(schemaVersion: 1, revision: 43, timezone: "Asia/Shanghai",
+                                        buckets: [], subagentStarts: [])
+        XCTAssertEqual(DeviceSyncStore.RecapBatch(empty)?.years, [])
+        XCTAssertEqual(DeviceSyncStore.RecapBatch(snapshot(tokens: 0))?.years, [])
+        let incompatible = DeviceUsageSnapshot(schemaVersion: 1, revision: 43, timezone: "UTC",
+                                               buckets: buckets, subagentStarts: [])
+        XCTAssertNil(DeviceSyncStore.RecapBatch(incompatible), "Invalid snapshots must not withdraw previously uploaded years")
+    }
+
+    func testRecapBatchStopsBeforeOlderYearsWhenLedgerRevisionChanges() async throws {
+        let local = DeviceUsageSnapshot(schemaVersion: 1, revision: 42, timezone: "Asia/Shanghai",
+                                        buckets: snapshot(tokens: 3).buckets + snapshot(tokens: 5, date: "2025-12-31").buckets,
+                                        subagentStarts: [])
+        let batch = try XCTUnwrap(DeviceSyncStore.RecapBatch(local))
+        let stale = try XCTUnwrap(AnnualRecapDevicePayload.fallbackFromSnapshot(snapshot(tokens: 43), year: 2026))
+        do {
+            _ = try await batch.load { year in
+                XCTAssertEqual(year, 2026, "A newer ledger revision makes the rest of the batch unusable")
+                return stale
+            }
+            XCTFail("The store must retry with a fresh local snapshot")
+        } catch DeviceCloudError.staleRevision {}
     }
 
     func testRecapIncludesOlderMacWithoutAnnualFileAndReplacesItOnce() async throws {
