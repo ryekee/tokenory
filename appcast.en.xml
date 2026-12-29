@@ -3,18 +3,22 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.5.2</title>
-            <pubDate>Mon, 28 Dec 2026 23:00:57 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.5.2</link>
-            <sparkle:version>48</sparkle:version>
-            <sparkle:shortVersionString>0.5.2</sparkle:shortVersionString>
+            <title>0.5.3</title>
+            <pubDate>Tue, 29 Dec 2026 17:08:28 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.5.3</link>
+            <sparkle:version>49</sparkle:version>
+            <sparkle:shortVersionString>0.5.3</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.5.2/Tokenory-0.5.2-macOS-arm64.zip" length="28939922" type="application/octet-stream" sparkle:edSignature="Z9lLMivNePTIjwsuvAjhvMq9SGSWEXHnhFVPTNLi2vj3JbLt14dmvgjXmCS/2TzaIN39f2V948ZSCreV0epjAw==" />
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.5.3/Tokenory-0.5.3-macOS-arm64.zip" length="29006701" type="application/octet-stream" sparkle:edSignature="AJQ7RjLUoA0wrCA0y7LDeXdHPlhZIEXcqXlIIc0+csbcvIWDhts2gRCd1eiLWIW2fNOiskAzc8F4/+ccyzHlAA==" />
         <description xml:lang="en" sparkle:format="markdown">## New Features
 
-- Tokenory uses less memory after you close the dashboard. Double-click the odometer to return to where you left off.
-- In Shortcuts, use tokenory://overview to open the usage overview or tokenory://settings to jump to Settings.
+- Overview and device sync now recalculate totals only for days with new or changed usage, reducing background work.
+- Tokenory reuses results from verified Codex logs and batches cache writes to reduce disk activity.
+
+## Fixes
+
+- Fixed an issue that could reset your scroll position or clear your selection when you reopened the dashboard or switched languages.
 </description></item>
     </channel>
 </rss>
