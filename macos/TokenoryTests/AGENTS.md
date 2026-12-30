@@ -7,7 +7,7 @@ UsageStoreTests.swift 核对旧弹窗关闭不影响新弹窗，后台只更新�
 
 TokenoryLinkTests.swift 验证直接导航、冷启动暂存、重复和过期确认、查询项保留、返回路径、错误字段、Ground Control 请求 ID 一致性及第三方回调的长地址滚动、单次确认、取消、模态冲突与受限协议，不启动外部应用。
 AnnualRecapTests.swift 验证封面字符变换、播放启停、进入按钮和窗口缩放，以及 CloudKit 版本和撤回、跨年样本、设备多选与撤权、合并峰值、编年史分类与匹配、八类人物资源、后台 PNG 写入和海报像素尺寸。DeviceCloudSyncTests.swift 验证仅有普通快照的 Mac 及年度文件替换。年度同步回归包含非零年份去重、空快照、错时区及版本变化后中断。
-UpdateNoticeTests.swift 和 UpdateOutcomeTests.swift: 验证总览链接示例、双语图文和动效条、非激活面板的定位与焦点、通告滚动与关闭、首次迁移、取消、失败和重复启动。
+UpdateNoticeTests.swift 和 UpdateOutcomeTests.swift: 验证滚轮音效标题、双语图文和动效条、非激活面板的定位与焦点、通告滚动与关闭、首次迁移、取消、失败和重复启动。
 ConversationTests.swift: 用跨午夜回合及同日 21 条记录验证按日展开、跨页合计和表头宽度。今日样本使用系统时区并覆盖本地午夜。在隔离账本和实际 worker 上检查中英文窗口的独立侧栏导航、对话分组及当前、已中止、已完成回合的列对齐、长短耗时与计时刷新、测速列表的请求数列、截断标题提示、隔离剪贴板复制会话 ID、菜单三列定位与跳转、按本轮启动时间排列及刷新时行位置稳定、刷新时其他对话行复用、会话增减时的弹窗高度与顶边、屏幕限高、快速返回和上层滚动恢复、Claude 和 Codex 同 ID 并行时的两处入口与独立结束、活动更新与静默过期、记录与测速翻页、计价、增量用量、回合完成及离页停查。
 BrandPresentationTests.swift: 验证品牌映射、模板资源、Gemini 图标的原生绘制面积及金额格式。
 DeviceUsageSnapshotTests.swift: 验证整台设备替换、跨设备数值累加、按日期/模型去重计数、子代理筛选、Antigravity App/CLI 归属和旧版快照兼容性，以及跨代快照的下月预测、请求样本、每日均值与零 Token 请求的缺价。
@@ -25,7 +25,7 @@ RamsPanelTests、RamsFlapTests、RamsDialTests、RamsSoundTests: 验证拉姆斯
 HUDTests.swift 用静音播放器验证落片声停止后脉冲仍能播完。RamsSoundTests.swift 验证九档边界、常用速度区间、时长、峰值、播放重试和过期声音取消。UsageStoreTests.swift 通过真实日志追加核对费用不足一分时的发声与静音。
 RamsSoundTests.swift 与 PairedHUDTests.swift 覆盖主题停滞音、重试、阈值、去重、警示和恢复期间时速表保持可见。
 PairedHUDTests.swift: 验证紧凑版切换指标时双表与拨杆位置不变、主题切换、双表、冷却、数据订阅和明细展开。
-CompactMechanicalHUDTests.swift: 验证紧凑机械双键与长读数。
+CompactMechanicalHUDTests.swift: 验证紧凑机械双键、开启声音时的三连响、关闭静音与长读数。
 HUDShiftLightsTests.swift: 验证灯带刻度、峰值保持和稳定停帧。
 HUDTests.swift: 菜单栏速度标题在有值与无值时均不含单位。验证音效播放失败后限频重试、滚动与试听相互独立、静音及零音量、真实播放器结束回调。验证 Dock 图标数在隐藏时只过期一次、显示时可重复刷新。验证闲置隐藏默认关闭、开关与唤醒、价格更新不唤醒、双击里程表立即打开统计，第三击无额外动作；验证跨时区与 23/25 小时夏令日；验证整数与金额读数、未知/部分价格、进位和渐停、跨日/切换/减少动态效果、滚动中连续追加与密集更新、设置持久化、字体/双语资源及浮动面板的全屏空间配置。
 LocalizationTests.swift: 验证本地化资源、本地午夜及后台发出的跨日、时区变更和唤醒通知在主线程触发刷新。

@@ -1,41 +1,29 @@
 {
-  "version": "0.5.3",
-  "build": 49,
+  "version": "0.5.4",
+  "build": 50,
   "items": [
     {
       "category": "improved",
       "icon": "gauge",
       "zh-Hans": {
-        "title": "总览刷新更快",
-        "body": "有新用量时，总览和设备同步只重新汇总有变化的日期。"
+        "title": "滚轮声更厚实",
+        "body": "机械表盘的滚轮声增加了低频，连续滚动时听起来更柔和。"
       },
       "en": {
-        "title": "Faster Overview refreshes",
-        "body": "As usage comes in, Overview and device sync recalculate totals only for days that changed."
+        "title": "A fuller roller sound",
+        "body": "The mechanical HUD now has a deeper, softer click as the digits roll."
       }
     },
     {
       "category": "improved",
-      "icon": "hard-drive",
+      "icon": "mouse-pointer-click",
       "zh-Hans": {
-        "title": "减少后台读写",
-        "body": "采集 Codex 用量时，Tokenory 会复用已核对的历史日志结果，合并写入缓存。菜单栏读数照常更新。"
+        "title": "开启音效时连响三下",
+        "body": "在机械表盘或液态玻璃中打开音效，就能听到三声由快到慢的轻响。"
       },
       "en": {
-        "title": "Less disk activity",
-        "body": "Tokenory reuses results from verified Codex logs and batches cache writes. Menu bar readings stay up to date."
-      }
-    },
-    {
-      "category": "fixed",
-      "icon": "app-window",
-      "zh-Hans": {
-        "title": "回到上次浏览的位置",
-        "body": "修复了重新打开统计窗口或切换语言后，滚动位置偏移或选中记录丢失的问题。"
-      },
-      "en": {
-        "title": "Keep your place",
-        "body": "Reopening the dashboard or switching languages could reset your scroll position or clear your selection. This is fixed."
+        "title": "Hear when sound is on",
+        "body": "Turn on sound in the mechanical or Liquid Glass HUD to hear three quick taps that slow to a stop."
       }
     }
   ]

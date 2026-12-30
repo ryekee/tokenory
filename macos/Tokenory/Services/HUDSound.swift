@@ -1,5 +1,5 @@
 // [INPUT]: HUD readings, ticks, preview, alert and sound preference changes on the main actor.
-// [OUTPUT]: Serialized one-shot playback with separate alert status and no audio I/O on the UI thread.
+// [OUTPUT]: Serialized playback with theme-specific previews with separate alert status and no audio I/O on the UI thread.
 // [POS]: HUDSound owns scheduling and observation. HUDSoundOutput owns AVAudioPlayer and PCM state.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -206,9 +206,34 @@ private final class HUDSoundOutput: @unchecked Sendable {
         return drivePlayer != nil
     }
 
+    // One buffer keeps the confirmation audible even if the output wakes late.
+    // The normal tick still plays just one tooth, with no additional scheduling.
+    private func previewSound() -> AVAudioPlayer? {
+        switch sample {
+        case .flap, .relay:
+            return burstPlayer(HUDUsageSound(tokens: 190_000, speed: 32, elapsed: nil), preview: true)
+        case .drum, .glass:
+            // Both assets are canonical mono PCM16 WAV at 44.1 kHz.
+            guard var wav = NSDataAsset(name: sample.rawValue)?.data, wav.count > 44,
+                  wav[36..<40].elementsEqual("data".utf8) else { return nil }
+            let tick = wav.dropFirst(44)
+            for frame in [3_087, 7_938] { // 70 ms and 180 ms
+                guard wav.count <= 44 + frame * 2 else { return nil }
+                wav.count = 44 + frame * 2
+                wav.append(tick)
+            }
+            for offset in [4, 40] {
+                withUnsafeBytes(of: UInt32(wav.count - offset - 4).littleEndian) {
+                    wav.replaceSubrange(offset..<offset + 4, with: $0)
+                }
+            }
+            return try? AVAudioPlayer(data: wav, fileTypeHint: AVFileType.wav.rawValue)
+        }
+    }
+
     func preview(volume: Float) -> Bool {
         if previewPlayer == nil {
-            previewPlayer = burstPlayer(HUDUsageSound(tokens: 190_000, speed: 32, elapsed: nil), preview: true)
+            previewPlayer = previewSound()
         }
         previewPlayer = play(previewPlayer, volume: volume, asset: sample.rawValue)
         return previewPlayer != nil

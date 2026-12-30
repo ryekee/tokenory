@@ -1,5 +1,5 @@
 // [INPUT]: Isolated HUD preferences, native compact view and long ledger readings.
-// [OUTPUT]: Compact tray alignment, exact integer capacity and anchored trailing key frames.
+// [OUTPUT]: Speaker confirmation, compact tray alignment, exact integer capacity and anchored trailing key frames.
 // [POS]: Exercise the real drum and button views without enabling a desktop HUD.
 import AppKit
 import XCTest
@@ -13,8 +13,13 @@ final class CompactMechanicalHUDTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let prefs = HUDPreferences(defaults: defaults)
         prefs.compact = true
-        prefs.volume = 0
-        let view = MechanicalHUDView(store: UsageStore(), preferences: prefs, canPlaySound: { false })
+        prefs.volume = 0.5
+        var previews: [TimeInterval] = []
+        let audio = HUDSound { player in
+            previews.append(player.duration)
+            return true
+        }
+        let view = MechanicalHUDView(store: UsageStore(), preferences: prefs, canPlaySound: { false }, audio: audio)
         let panel = NSPanel(contentRect: view.bounds, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         panel.contentView = view
@@ -42,6 +47,8 @@ final class CompactMechanicalHUDTests: XCTestCase {
         XCTAssertTrue(prefs.soundEnabled)
         sound.performClick(nil)
         XCTAssertFalse(prefs.soundEnabled)
+        XCTAssertEqual(previews.count, 1)
+        XCTAssertEqual(try XCTUnwrap(previews.first), 0.215, accuracy: 0.001)
 
         let summary = UsageSummary(tokens: .max, tokenBreakdown: TokenBreakdown(input: .max, output: 0,
             cacheRead: 0, cacheWrite: 0, reasoning: 0), knownEstimatedCostUsd: 1234567890.34,

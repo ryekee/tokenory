@@ -101,10 +101,11 @@ final class RamsSoundTests: XCTestCase {
         sound.tick(preferences: prefs, now: 11)
         sound.tick(preferences: prefs, now: 11.02)
         sound.tick(preferences: prefs, now: 11.05)
+        sound.preview(preferences: prefs)
         let durations = plays.map { Int(($0.duration * 1000).rounded()) }
         XCTAssertEqual(durations.enumerated().filter { ![3, 5].contains($0.offset) }.map(\.element),
-                       [35, 35, 78, 78, 52, 35, 35, 44, 44])
-        guard plays.count == 11 else { return }
+                       [35, 215, 78, 78, 52, 215, 35, 44, 44, 224])
+        guard plays.count == 12 else { return }
         XCTAssertGreaterThan(durations[3], 135)
         XCTAssertGreaterThan(durations[5], 100)
         XCTAssertFalse(plays[2] === plays[3])

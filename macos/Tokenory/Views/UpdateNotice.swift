@@ -1,12 +1,10 @@
 // [INPUT]: The signed app's bilingual notice and the result of the Sparkle installation.
 // [OUTPUT]: An independent, nonactivating introduction or persistent recovery with retry and download.
-// [POS]: The static example shows a local link to Overview. No usage subscriptions or remote content.
+// [POS]: The static HUD sound illustration never plays audio. No usage subscriptions or remote content.
 import AppKit
 import SwiftUI
 
 struct UpdateNotice: Decodable {
-    static let overviewExample = "tokenory://overview"
-
     struct Copy: Decodable {
         let title, body: String
     }
@@ -278,16 +276,20 @@ private struct NoticeCloseButton: View {
 }
 
 private struct NoticeHero: View {
+    private let levels: [CGFloat] = [6, 12, 23, 16, 9, 4, 4, 9, 18, 12, 6, 4, 4, 4, 4, 7, 14, 8, 4]
+
     var body: some View {
-        HStack(spacing: 6) {
-            Text(verbatim: UpdateNotice.overviewExample)
-                .font(.system(size: 14, weight: .medium, design: .monospaced))
-                .lineLimit(1).minimumScaleFactor(0.7)
+        HStack(spacing: 10) {
+            Image(systemName: "speaker.wave.2.fill").foregroundStyle(.blue).accessibilityHidden(true)
+            Text(L("hud.sound")).font(.headline)
             Spacer(minLength: 0)
-            Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityHidden(true)
-            Spacer(minLength: 0)
-            Image("Duo-layout-dashboard").resizable().frame(width: 21, height: 21).accessibilityHidden(true)
-            Text(L("nav.overview")).font(.headline).fixedSize()
+            HStack(spacing: 3) {
+                ForEach(levels.indices, id: \.self) { index in
+                    Capsule().frame(width: 3, height: levels[index])
+                }
+            }
+            .foregroundStyle(.blue)
+            .accessibilityHidden(true)
         }
         .padding(14)
         .background(.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
