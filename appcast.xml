@@ -3,30 +3,22 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.5.3</title>
-            <pubDate>Tue, 29 Dec 2026 17:08:28 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.5.3</link>
-            <sparkle:version>49</sparkle:version>
-            <sparkle:shortVersionString>0.5.3</sparkle:shortVersionString>
+            <title>0.5.4</title>
+            <pubDate>Wed, 30 Dec 2026 22:20:43 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.5.4</link>
+            <sparkle:version>50</sparkle:version>
+            <sparkle:shortVersionString>0.5.4</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.5.3/Tokenory-0.5.3-macOS-arm64.zip" length="29006701" type="application/octet-stream" sparkle:edSignature="AJQ7RjLUoA0wrCA0y7LDeXdHPlhZIEXcqXlIIc0+csbcvIWDhts2gRCd1eiLWIW2fNOiskAzc8F4/+ccyzHlAA==" />
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.5.4/Tokenory-0.5.4-macOS-arm64.zip" length="29007602" type="application/octet-stream" sparkle:edSignature="TJEm+wekPnnIQyLJCCInoaDlUScAaNn7bRmq/l+xm7dGugHrNpzamCSiQegqXIhnNKFfx2mxOdEML7wREIERAQ==" />
         <description xml:lang="en" sparkle:format="markdown">## New Features
 
-- Overview and device sync now recalculate totals only for days with new or changed usage, reducing background work.
-- Tokenory reuses results from verified Codex logs and batches cache writes to reduce disk activity.
-
-## Fixes
-
-- Fixed an issue that could reset your scroll position or clear your selection when you reopened the dashboard or switched languages.
+- The mechanical HUD now has a deeper, softer click as the digits roll.
+- Turn on sound in the mechanical or Liquid Glass HUD to hear three quick taps that slow to a stop.
 </description><description xml:lang="zh-Hans" sparkle:format="markdown">## 新功能
 
-- 有新用量时，总览和设备同步只重新汇总有变化的日期，减少后台计算。
-- 采集 Codex 用量时，复用已核对的历史日志结果，合并缓存写入，减少磁盘读写。
-
-## 修复
-
-- 修复重新打开统计窗口或切换语言后，滚动位置偏移或选中记录丢失的问题。
+- 机械表盘的滚轮声增加了低频，连续滚动时听起来更柔和。
+- 在机械表盘或液态玻璃中打开音效，就能听到三声由快到慢的轻响。
 </description></item>
     </channel>
 </rss>

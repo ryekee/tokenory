@@ -3,22 +3,18 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.5.3</title>
-            <pubDate>Tue, 29 Dec 2026 17:08:28 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.5.3</link>
-            <sparkle:version>49</sparkle:version>
-            <sparkle:shortVersionString>0.5.3</sparkle:shortVersionString>
+            <title>0.5.4</title>
+            <pubDate>Wed, 30 Dec 2026 22:20:43 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.5.4</link>
+            <sparkle:version>50</sparkle:version>
+            <sparkle:shortVersionString>0.5.4</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.5.3/Tokenory-0.5.3-macOS-arm64.zip" length="29006701" type="application/octet-stream" sparkle:edSignature="AJQ7RjLUoA0wrCA0y7LDeXdHPlhZIEXcqXlIIc0+csbcvIWDhts2gRCd1eiLWIW2fNOiskAzc8F4/+ccyzHlAA==" />
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.5.4/Tokenory-0.5.4-macOS-arm64.zip" length="29007602" type="application/octet-stream" sparkle:edSignature="TJEm+wekPnnIQyLJCCInoaDlUScAaNn7bRmq/l+xm7dGugHrNpzamCSiQegqXIhnNKFfx2mxOdEML7wREIERAQ==" />
         <description xml:lang="en" sparkle:format="markdown">## New Features
 
-- Overview and device sync now recalculate totals only for days with new or changed usage, reducing background work.
-- Tokenory reuses results from verified Codex logs and batches cache writes to reduce disk activity.
-
-## Fixes
-
-- Fixed an issue that could reset your scroll position or clear your selection when you reopened the dashboard or switched languages.
+- The mechanical HUD now has a deeper, softer click as the digits roll.
+- Turn on sound in the mechanical or Liquid Glass HUD to hear three quick taps that slow to a stop.
 </description></item>
     </channel>
 </rss>
