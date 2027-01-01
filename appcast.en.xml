@@ -3,18 +3,20 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.5.4</title>
-            <pubDate>Wed, 30 Dec 2026 22:20:43 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.5.4</link>
-            <sparkle:version>50</sparkle:version>
-            <sparkle:shortVersionString>0.5.4</sparkle:shortVersionString>
+            <title>0.6.0</title>
+            <pubDate>Fri, 01 Jan 2027 15:11:36 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.6.0</link>
+            <sparkle:version>51</sparkle:version>
+            <sparkle:shortVersionString>0.6.0</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.5.4/Tokenory-0.5.4-macOS-arm64.zip" length="29007602" type="application/octet-stream" sparkle:edSignature="TJEm+wekPnnIQyLJCCInoaDlUScAaNn7bRmq/l+xm7dGugHrNpzamCSiQegqXIhnNKFfx2mxOdEML7wREIERAQ==" />
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.6.0/Tokenory-0.6.0-macOS-arm64.zip" length="41272126" type="application/octet-stream" sparkle:edSignature="2eMZtkek20Y8e6VK8RmXT3tWYshlvZ32UHuu6k45Ouw1bMUY9UwTjNnCZAstMJx0TSD36w9wjWgiKCTDG2CNBA==" />
         <description xml:lang="en" sparkle:format="markdown">## New Features
 
-- The mechanical HUD now has a deeper, softer click as the digits roll.
-- Turn on sound in the mechanical or Liquid Glass HUD to hear three quick taps that slow to a stop.
+- Add a provider in Settings → Subscriptions to compare quota used, local tokens, and estimated API cost for each cycle.
+- See how much quota you can use until the next reset. Turn on alerts to get a warning if you’re likely to run out early.
+- Show remaining quota in the menu bar. If a tool maps to one plan and has a reading for the start of the day, you’ll see today’s quota use beside its token count.
+- Overview now groups local and Fast usage under the corresponding totals. Conversations and Details share the same page controls.
 </description></item>
     </channel>
 </rss>

@@ -3,18 +3,20 @@
     <channel>
         <title>Tokenory</title>
         <item>
-            <title>0.5.4</title>
-            <pubDate>Wed, 30 Dec 2026 22:20:43 +0800</pubDate>
-            <link>https://github.com/ryekee/tokenory/releases/tag/v0.5.4</link>
-            <sparkle:version>50</sparkle:version>
-            <sparkle:shortVersionString>0.5.4</sparkle:shortVersionString>
+            <title>0.6.0</title>
+            <pubDate>Fri, 01 Jan 2027 15:11:36 +0800</pubDate>
+            <link>https://github.com/ryekee/tokenory/releases/tag/v0.6.0</link>
+            <sparkle:version>51</sparkle:version>
+            <sparkle:shortVersionString>0.6.0</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.5.4/Tokenory-0.5.4-macOS-arm64.zip" length="29007602" type="application/octet-stream" sparkle:edSignature="TJEm+wekPnnIQyLJCCInoaDlUScAaNn7bRmq/l+xm7dGugHrNpzamCSiQegqXIhnNKFfx2mxOdEML7wREIERAQ==" />
+            <enclosure url="https://github.com/ryekee/tokenory/releases/download/v0.6.0/Tokenory-0.6.0-macOS-arm64.zip" length="41272126" type="application/octet-stream" sparkle:edSignature="2eMZtkek20Y8e6VK8RmXT3tWYshlvZ32UHuu6k45Ouw1bMUY9UwTjNnCZAstMJx0TSD36w9wjWgiKCTDG2CNBA==" />
         <description xml:lang="zh-Hans" sparkle:format="markdown">## 新功能
 
-- 机械表盘的滚轮声增加了低频，连续滚动时听起来更柔和。
-- 在机械表盘或液态玻璃中打开音效，就能听到三声由快到慢的轻响。
+- 在「设置 → 订阅额度」添加服务商，按周期对照已用额度、本机 Tokens 和 API 等价费用。
+- 总览会根据剩余额度和重置时间给出用量建议。打开「用量过快时通知」，就能在预计提前用完时收到提醒。
+- 可在菜单栏查看剩余额度。工具只对应一个订阅且有当天的起始读数时，Tokens 旁会显示今天已用的额度。
+- 总览把本机和 Fast 小计放在对应总数下方，对话和明细统一了翻页操作。
 </description></item>
     </channel>
 </rss>
