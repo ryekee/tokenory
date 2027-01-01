@@ -19,7 +19,7 @@ cloudkit_release_profile.py: 匹配 Hiko 的签名证书、正式 App ID 与 iCl
 publish_pricing.py: 校验并独立发布 updates/pricing.json。
 pricing_aliases.py / tests/test_pricing_aliases.py: 校验工具与提供方限定的别名、修订和官方目标价。覆盖离线、幂等、撤回和拒绝异常写入。
 sync_pricing.py: 基于 updates 核对标准价、分档价和独立维护的模型别名。仅写入官网可核实且与 models.dev 原厂记录一致的变更。由 .github/workflows/pricing.yml 定时检查和发布，规则变化或缺证时报告异常；Meta 已核实退役的按量计费 ID 保留历史价格。
-pricing_openai.py、pricing_google_anthropic.py、pricing_xai_meta.py: 解析五家原厂文本 API 价格、速度和按请求计价的上下文分档。OpenAI 核对短上下文上限（含缓存输入的 272,000 tokens），超出时按整次请求计价。Gemini 按二级标题划分模型，只读 Standard 表格的付费列，兼容 Markdown 标签和内嵌 HTML。Meta 按标题隔离视频等非文本价格，区分 Standard 单列及文本上下文分档。测试位于 tests/test_*pricing*.py。
+pricing_openai.py、pricing_google_anthropic.py、pricing_xai_meta.py: 解析五家原厂文本 API 价格、速度和按请求计价的上下文分档。OpenAI 核对短上下文上限（含缓存输入的 272,000 tokens），超出时按整次请求计价。Gemini 按二级标题划分模型，只读 Standard 表格的付费列，兼容 Markdown 标签和内嵌 HTML。Meta 按标题隔离视频等非文本价格，区分 Standard 单列及文本上下文分档。xAI 的 Grok 5 Beta 限时半价与原价并列，校验明确的优惠规则后只暂缓该未发布模型，其他模型继续核对；条款变化或已发布模型仍报告异常。测试位于 tests/test_*pricing*.py。
 publish_release.py: 核对 ZIP 和 DMG 的公证结果、草稿附件、校验和及公开下载地址，发布双语版本说明及三份指向 ZIP 的 Sparkle 更新清单。
 release_notes.py: 校验更新说明 JSON，生成 GitHub Markdown 和 Sparkle 本地化说明。
 tests/: 发布脚本和 QA 应用清理范围的测试。

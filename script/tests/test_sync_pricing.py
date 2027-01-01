@@ -174,6 +174,25 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(entries[1:3], retired)
         self.assertEqual(entries[-1], standard)
 
+    def test_reviewed_xai_beta_only_deferred_while_unpublished_and_promotional(self):
+        model = "grok-5-beta"
+        reason = "restricted beta promotional price"
+        parsed = {"xai": ({}, {model: reason})}
+        outputs, errors, skipped = sync.plan(self.feeds, parsed, {}, self.now)
+        self.assertEqual((outputs, errors, skipped), ({}, [], [f"xai/{model}: {reason}"]))
+        # An unrelated model or changed reason remains a review.
+        for blocked in ({"grok-6-beta": reason}, {model: "incomplete or mismatched context tiers"}):
+            outputs, errors, skipped = sync.plan(self.feeds, {"xai": ({}, blocked)}, {}, self.now)
+            self.assertEqual(outputs, {})
+            self.assertTrue(errors)
+            self.assertFalse(skipped)
+        # Once published, even the same promotion cannot be silently deferred.
+        self.feeds[2]["entries"].append(dict(provider="xai", model=model, source=sync.XAI_URL))
+        outputs, errors, skipped = sync.plan(self.feeds, parsed, {}, self.now)
+        self.assertEqual(outputs, {})
+        self.assertEqual(errors, [f"xai/{model}: {reason}"])
+        self.assertFalse(skipped)
+
     def test_duplicate_published_id_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

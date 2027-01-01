@@ -18,6 +18,15 @@ GROK = """
 Prices shown per million tokens. Models listed with two rows use long context pricing: requests whose prompt reaches the listed token threshold are billed at the higher rate for all tokens in the request.
 """
 
+# The provider added a restricted beta with both discounted and list rates
+# in the same cell on December 31. Neither is an unconditional rate.
+GROK_BETA = GROK.replace(
+    "| grok-new (<",
+    "| grok-5-beta (Beta) (< 256k prompt tokens) | 576k | $1.00 (list price $2.00) | $0.10 (list price $0.20) | $3.00 (list price $6.00) |\n"
+    "| grok-5-beta (Beta) (≥ 256k prompt tokens) | 576k | $2.00 (list price $4.00) | $0.20 (list price $0.40) | $6.00 (list price $12.00) |\n"
+    "| grok-new (<",
+) + "\n*Grok 5 Beta (`grok-5-beta`): Promotional pricing: 50% off list price during the beta; discounted rates shown.*\n"
+
 META = """
 ## Model pricing
 
@@ -150,6 +159,32 @@ class PricingXaiMetaTests(unittest.TestCase):
         entries, blocked = xai(GROK + "\ngrok-new is free until December 15.\n")
         self.assertNotIn("grok-new", entries)
         self.assertIn("grok-new", blocked)
+
+    def test_grok_beta_promotion_does_not_block_other_models(self):
+        entries, blocked = xai(GROK_BETA)
+        self.assertEqual(entries, xai(GROK)[0])
+        self.assertEqual(blocked, {"grok-5-beta": "restricted beta promotional price"})
+
+    def test_grok_beta_rejects_unconfirmed_or_changed_promotion(self):
+        for page in (
+            GROK_BETA.replace("50% off list price during the beta", "special rates"),
+            GROK_BETA.replace("$1.00 (list price $2.00)", "$1.00 (list price $3.00)"),
+            GROK_BETA.replace("≥ 256k prompt tokens", "≥ 257k prompt tokens"),
+            GROK_BETA.replace("grok-5-beta (Beta)", "grok-6-beta (Beta)"),
+            GROK_BETA.replace("| grok-5-beta (Beta) (≥ 256k prompt tokens) | 576k | $2.00 (list price $4.00) | $0.20 (list price $0.40) | $6.00 (list price $12.00) |", ""),
+        ):
+            with self.subTest(page=page), self.assertRaises(ValueError):
+                xai(page)
+
+    def test_grok_beta_may_become_unconditional(self):
+        stable = GROK.replace("grok-new", "grok-5-beta")
+        entries, blocked = xai(stable)
+        self.assertIn("grok-5-beta", entries)
+        self.assertEqual(blocked, {})
+        still_promotional = stable + "\n`grok-5-beta`: Promotional pricing during the beta.\n"
+        entries, blocked = xai(still_promotional)
+        self.assertNotIn("grok-5-beta", entries)
+        self.assertIn("grok-5-beta", blocked)
 
     def test_meta_mode_isolation_and_boundary(self):
         entries, blocked = meta(META)
