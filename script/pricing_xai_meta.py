@@ -1,12 +1,14 @@
 # [INPUT]: Official xAI and Meta pricing documentation in Markdown.
 # [OUTPUT]: Text-token price entries (not media rates) and models needing investigation.
-# [POS]: Parse explicit prices and context boundaries for the published feed.
+# [POS]: Parse explicit prices, context boundaries and reviewed promotion deferrals.
 """Parse vendor-owned price pages. The caller verifies model identities independently."""
 import re
 from decimal import Decimal
 
 XAI_URL = "https://docs.grok.com/developers/models"
 XAI_FETCH_URL = XAI_URL + ".md"
+XAI_BETA_MODEL = "grok-5-beta"
+XAI_BETA_DEFERRED = "restricted beta promotional price"
 META_URL = "https://dev.meta.ai/docs/pricing-rate-limits"
 META_FETCH_URL = META_URL + ".md"
 # Meta retired exactly these pay-as-you-go IDs on this date; the separate
@@ -18,6 +20,16 @@ META_RETIRED = {
 _META_STANDARD = ["standard mode (per 1m tokens)"]
 _ID = r"[a-z0-9][a-z0-9.-]*"
 _AMOUNT = re.compile(r"^\$([0-9]+(?:\.[0-9]+)?)$")
+_PROMO_AMOUNT = re.compile(r"^\$([0-9]+(?:\.[0-9]+)?) \(list price \$([0-9]+(?:\.[0-9]+)?)\)$")
+
+
+def _half_price(value):
+    match = _PROMO_AMOUNT.fullmatch(value.strip())
+    if not match:
+        raise ValueError("unexpected xAI beta price")
+    discount, full = map(Decimal, match.groups())
+    if not (discount > 0 and discount * 2 == full):
+        raise ValueError("unexpected xAI beta discount")
 
 
 def _rate(value):
@@ -72,8 +84,19 @@ def xai(text):
     # This sentence establishes both the units and application to the full request.
     if not re.search(r"prices shown per million tokens.*?prompt reaches the listed token threshold.*?all tokens in the request", section, re.I | re.S):
         raise ValueError("missing xAI context pricing policy")
-    grouped = {}
+    grouped, beta_tiers = {}, {}
     for model_cell, _context, input_cell, cached_cell, output_cell in tables[0][1]:
+        # The beta is limited-access and mixes discounted and list prices.
+        # Recognize this specific documented offer without using either rate.
+        beta = re.fullmatch(re.escape(XAI_BETA_MODEL) + r" \(Beta\) \((<|≥)\s*(\d+)[kK]\s+prompt tokens\)", model_cell)
+        if beta:
+            operator, threshold = beta.groups()
+            if operator in beta_tiers:
+                raise ValueError("duplicate xAI beta price tier")
+            for value in (input_cell, cached_cell, output_cell):
+                _half_price(value)
+            beta_tiers[operator] = int(threshold) * 1000
+            continue
         m = re.fullmatch(r"(" + _ID + r")(?:\s*\((<|≥)\s*(\d+)([kK])\s+prompt tokens\))?", model_cell)
         if not m:
             raise ValueError("unsupported xAI model or tier")
@@ -86,11 +109,20 @@ def xai(text):
         grouped[model][key] = (_rate(input_cell), _rate(cached_cell), _rate(output_cell),
                                int(threshold) * 1000 if threshold else None)
     entries, blocked = {}, {}
+    if beta_tiers:
+        if (set(beta_tiers) != {"<", "≥"} or beta_tiers["<"] != beta_tiers["≥"]
+                or XAI_BETA_MODEL in grouped):
+            raise ValueError("incomplete or mixed xAI beta pricing")
+        if not re.search(r"`" + re.escape(XAI_BETA_MODEL)
+                         + r"`\): Promotional pricing: 50% off list price during the beta; discounted rates shown",
+                         section, re.I):
+            raise ValueError("missing xAI beta promotion policy")
+        blocked[XAI_BETA_MODEL] = XAI_BETA_DEFERRED
     for model, tiers in grouped.items():
         # A scheduled offer needs a start/end representation. Never bake its
         # current rate into a timeless entry.
         lines = [line for line in section.splitlines() if not line.strip().startswith("|")]
-        if any(model in line and re.search(r"\b(?:free|until|through|starting|effective|expires|after)\b", line, re.I)
+        if any(model in line and re.search(r"\b(?:free|until|through|starting|effective|expires|after|promotional|discounted|during the beta)\b", line, re.I)
                for line in lines):
             blocked[model] = "temporary or scheduled price"
             continue

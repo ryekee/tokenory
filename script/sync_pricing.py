@@ -21,7 +21,7 @@ from pricing_google_anthropic import (ANTHROPIC_FETCH_URL, ANTHROPIC_URL, GOOGLE
                                       GOOGLE_URL, anthropic, google)
 from pricing_openai import OPENAI_FETCH_URL, OPENAI_URL, openai
 from pricing_xai_meta import (META_FETCH_URL, META_RETIRED, META_URL, XAI_FETCH_URL,
-                              XAI_URL, meta, xai)
+                              XAI_URL, XAI_BETA_MODEL, XAI_BETA_DEFERRED, meta, xai)
 
 VENDORS = {
     "openai": (OPENAI_FETCH_URL, OPENAI_URL, openai, "gpt-"),
@@ -195,6 +195,11 @@ def plan(feeds, parsed, catalog, now):
             except (KeyError, TypeError, ValueError) as exc:
                 known = model in KNOWN and pair not in published and (
                     model in blocked or str(exc) == "first-party model missing from comparison catalog")
+                # Defer only the verified, unpublished beta offer. Changed
+                # terms, comparison mismatches, and published IDs still alert.
+                known = known or (vendor == "xai" and model == XAI_BETA_MODEL
+                                  and pair not in published
+                                  and blocked.get(model) == XAI_BETA_DEFERRED)
                 (skipped if known else errors).append(f"{vendor}/{model}: {exc}")
     for version, rows in changes.items():
         if not rows:
