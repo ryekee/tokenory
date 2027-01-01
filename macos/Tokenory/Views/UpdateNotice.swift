@@ -1,6 +1,7 @@
 // [INPUT]: The signed app's bilingual notice and the result of the Sparkle installation.
-// [OUTPUT]: An independent, nonactivating introduction or persistent recovery with retry and download.
-// [POS]: The static HUD sound illustration never plays audio. No usage subscriptions or remote content.
+// [OUTPUT]: A content-sized, nonactivating introduction or persistent recovery with retry and download.
+// [POS]: The subscription illustration uses bundled marks only, with no account access or network activity.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import SwiftUI
 
@@ -61,8 +62,14 @@ final class UpdateNoticeController {
         let count = notice?.items.count ?? 0
         let success = outcome == .success
         let timed = success && automatic && !NSWorkspace.shared.isVoiceOverEnabled
-        let height: CGFloat = success ? min(600, 220 + 94 * CGFloat(count)) : 218
-        let size = CGSize(width: min(418, bounds.width), height: min(height, bounds.height))
+        let width = min(418, bounds.width)
+        let card = UpdateNoticeCard(notice: notice, outcome: outcome, review: !automatic,
+            duration: timed ? Double(max(12, 6 + 3 * count)) : nil,
+            close: { [weak self] in self?.dismiss() })
+        let host = NSHostingView(rootView: card.frame(idealWidth: width))
+        let height = success ? min(600, max(218, ceil(host.intrinsicContentSize.height))) : 218
+        host.sizingOptions = []
+        let size = CGSize(width: width, height: min(height, bounds.height))
         let window = Panel(contentRect: NSRect(origin: .zero, size: size),
                            styleMask: automatic ? [.borderless, .nonactivatingPanel] : [.borderless], backing: .buffered, defer: false)
         window.escape = { [weak self] in self?.dismiss() }
@@ -78,11 +85,6 @@ final class UpdateNoticeController {
             window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
         }
         window.isMovableByWindowBackground = true
-        let card = UpdateNoticeCard(notice: notice, outcome: outcome, review: !automatic,
-            duration: timed ? Double(max(12, 6 + 3 * count)) : nil,
-            close: { [weak self] in self?.dismiss() })
-        let host = NSHostingView(rootView: card)
-        host.sizingOptions = []
         window.contentView = host
         let area = anchor?.frame ?? bounds
         let x = min(max(bounds.minX, area.midX - size.width / 2), bounds.maxX - size.width)
@@ -275,25 +277,38 @@ private struct NoticeCloseButton: View {
     }
 }
 
-private struct NoticeHero: View {
-    private let levels: [CGFloat] = [6, 12, 23, 16, 9, 4, 4, 9, 18, 12, 6, 4, 4, 4, 4, 7, 14, 8, 4]
+struct NoticeHero: View {
+    // Illustrate the menu bar's dials without reading accounts or showing
+    // example numbers that could be mistaken for a real balance.
+    static let examples: [(brand: String, remaining: CGFloat)] = [
+        ("openai", 0.76), ("claude", 0.51), ("antigravity", 0.88), ("githubcopilot", 0.34)
+    ]
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "speaker.wave.2.fill").foregroundStyle(.blue).accessibilityHidden(true)
-            Text(L("hud.sound")).font(.headline)
+        HStack(spacing: 8) {
+            Text(L("subscription.title"))
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1).minimumScaleFactor(0.85)
             Spacer(minLength: 0)
-            HStack(spacing: 3) {
-                ForEach(levels.indices, id: \.self) { index in
-                    Capsule().frame(width: 3, height: levels[index])
+            HStack(spacing: 8) {
+                ForEach(Self.examples, id: \.brand) { example in
+                    ZStack {
+                        Circle().stroke(.blue.opacity(0.14), lineWidth: 2.5)
+                        Circle().trim(from: 0, to: example.remaining)
+                            .stroke(.blue, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                        Image("Brand-" + example.brand)
+                            .renderingMode(.template).resizable().scaledToFit()
+                            .foregroundStyle(.primary.opacity(0.80))
+                            .frame(width: 16, height: 16)
+                    }
+                    .frame(width: 29, height: 29)
                 }
             }
-            .foregroundStyle(.blue)
             .accessibilityHidden(true)
         }
-        .padding(14)
-        .background(.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(.blue.opacity(0.075), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .allowsHitTesting(false)
-        .accessibilityElement(children: .combine)
     }
 }

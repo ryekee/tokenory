@@ -1,5 +1,5 @@
 // [INPUT]: AppKit controls with closures, choices, native views and localized strings.
-// [OUTPUT]: Click-triggered icon motion, bounded scroll restoration, shared layout, cards, selection, popovers, Fast indicator, status and error controls.
+// [OUTPUT]: Font-aware labels, native actions, cards, popovers and selectors with a shared menu label and fixed chevron.
 // [POS]: Stateless building blocks for workspaces. Controllers own data and tasks.
 import AppKit
 import Observation
@@ -19,8 +19,14 @@ enum UI {
         _ value: String, _ size: CGFloat = 13, _ weight: NSFont.Weight = .regular,
         _ color: NSColor = .labelColor, wrap: Bool = false
     ) -> NSTextField {
+        label(value, font: .systemFont(ofSize: size, weight: weight), color: color, wrap: wrap)
+    }
+
+    static func label(
+        _ value: String, font: NSFont, color: NSColor = .labelColor, wrap: Bool = false
+    ) -> NSTextField {
         let label = wrap ? NSTextField(wrappingLabelWithString: value) : NSTextField(labelWithString: value)
-        label.font = .systemFont(ofSize: size, weight: weight)
+        label.font = font
         label.textColor = color
         label.lineBreakMode = wrap ? .byWordWrapping : .byTruncatingTail
         label.maximumNumberOfLines = wrap ? 0 : 1
@@ -28,14 +34,14 @@ enum UI {
         return label
     }
 
-    static func row(_ children: [NSView], gap: CGFloat = 8) -> NSStackView {
+    static func row(_ children: [NSView], gap: CGFloat = WorkspaceLayout.related) -> NSStackView {
         let s = NSStackView(views: children)
         s.orientation = .horizontal
         s.alignment = .centerY
         s.spacing = gap
         return s
     }
-    static func column(_ children: [NSView], gap: CGFloat = 12, inset: CGFloat = 0) -> NSStackView {
+    static func column(_ children: [NSView], gap: CGFloat = WorkspaceLayout.group, inset: CGFloat = 0) -> NSStackView {
         let s = NSStackView(views: children)
         s.orientation = .vertical
         s.alignment = .leading
@@ -81,7 +87,7 @@ enum UI {
         NativeImage.asset(glyph.assetName, size: size, template: true)
     }
 
-    static func card(_ content: NSView, insets: CGFloat = 18, color: NSColor = WorkspaceStyle.surface) -> NativeCard {
+    static func card(_ content: NSView, insets: CGFloat = WorkspaceLayout.card, color: NSColor = WorkspaceStyle.surface) -> NativeCard {
         let card = NativeCard()
         card.fill = color
         content.pin(to: card, inset: insets)
@@ -222,7 +228,14 @@ final class FastMark: NSImageView {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 }
 
-class ActionButton: IconButton {
+class ActionButton: WorkspaceButton {
+    static func command(_ title: String, prominent: Bool = false, action: @escaping () -> Void = {}) -> ActionButton {
+        let button = ActionButton(title, action: action)
+        button.styleAction(prominent: prominent)
+        button.setFrameSize(button.intrinsicContentSize)
+        return button
+    }
+
     var invoke: () -> Void
     private(set) var popup: NSPopover? {
         didSet {
@@ -230,6 +243,7 @@ class ActionButton: IconButton {
             if let oldValue {
                 center.removeObserver(self, name: NSPopover.didCloseNotification, object: oldValue)
             }
+            needsDisplay = true
             if let popup {
                 center.addObserver(self, selector: #selector(popoverClosed(_:)),
                                    name: NSPopover.didCloseNotification, object: popup)
@@ -241,11 +255,6 @@ class ActionButton: IconButton {
         guard let closed = notification.object as? NSPopover, popup === closed else { return }
         popup = nil
     }
-
-    var hoverBackground = true
-    var hoverCornerRadius: CGFloat = 6
-    private var hoverTracking: NSTrackingArea?
-    private var pointerInside = false
 
     init(_ label: String, action: @escaping () -> Void) {
         invoke = action
@@ -260,33 +269,6 @@ class ActionButton: IconButton {
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
     @objc private func performAction() { invoke() }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        guard hoverTracking == nil else { return }
-        let area = NSTrackingArea(
-            rect: .zero, options: [.inVisibleRect, .activeInActiveApp, .mouseEnteredAndExited], owner: self)
-        addTrackingArea(area)
-        hoverTracking = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        pointerInside = true
-        if !isBordered && hoverBackground { needsDisplay = true }
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        pointerInside = false
-        if !isBordered && hoverBackground { needsDisplay = true }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        if !isBordered && hoverBackground && isEnabled && (pointerInside || isHighlighted) {
-            NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.11 : 0.05).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: hoverCornerRadius, yRadius: hoverCornerRadius).fill()
-        }
-        super.draw(dirtyRect)
-    }
 
     @discardableResult
     func present(_ view: NSView, size: NSSize? = nil, edge: NSRectEdge = .minY) -> NSPopover {
@@ -340,7 +322,7 @@ final class ChoiceRow: ActionButton {
         let contents = NSMutableAttributedString(
             string: title,
             attributes: [
-                .font: NSFont.systemFont(ofSize: 13),
+                .font: WorkspaceType.row,
                 .foregroundColor: NSColor.labelColor,
             ])
         if let subtitle {
@@ -348,8 +330,8 @@ final class ChoiceRow: ActionButton {
                 NSAttributedString(
                     string: "\n" + subtitle,
                     attributes: [
-                        .font: NSFont.systemFont(ofSize: 11),
-                        .foregroundColor: NSColor.secondaryLabelColor,
+                        .font: WorkspaceType.annotation,
+                        .foregroundColor: WorkspaceStyle.subtext,
                     ]))
         }
         attributedTitle = contents
@@ -388,15 +370,19 @@ final class ChoiceRow: ActionButton {
             WorkspaceStyle.selection.withAlphaComponent(0.13).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
         }
-        NSGraphicsContext.saveGraphicsState()
-        bounds.insetBy(dx: 10, dy: 0).divided(atDistance: max(0, bounds.width - 39), from: .minXEdge).slice.clip()
-        NSGraphicsContext.current?.cgContext.translateBy(x: 10, y: 0)
-        super.draw(dirtyRect)
-        NSGraphicsContext.restoreGraphicsState()
+        // Give AppKit the actual text area so it can truncate before the checkmark.
+        let frame = NSRect(x: 10, y: 0, width: max(0, bounds.width - 39), height: bounds.height)
+        cell?.drawInterior(withFrame: frame, in: self)
     }
 }
 
-final class WorkspaceDropdown<Value: Hashable>: ActionButton {
+final class WorkspaceDropdown<Value: Hashable>: WorkspaceMenuButton {
+    var displayTitle: ((Value) -> String)? {
+        didSet { setSelection(current) }
+    }
+    var isPlaceholder: ((Value) -> Bool)? {
+        didSet { setSelection(current) }
+    }
     private var current: Value
     let options: [Value]
     private let name: (Value) -> String
@@ -407,7 +393,7 @@ final class WorkspaceDropdown<Value: Hashable>: ActionButton {
     var noResults = L("filter.no_models")
     var popoverWidth: CGFloat = 0
     var selection: Value { current }
-    override var intrinsicContentSize: NSSize { .init(width: preferredWidth, height: 26) }
+    override var intrinsicContentSize: NSSize { .init(width: preferredWidth, height: WorkspaceLayout.controlHeight) }
 
     init(
         value: Value, options: [Value], width: CGFloat, title: @escaping (Value) -> String,
@@ -421,26 +407,22 @@ final class WorkspaceDropdown<Value: Hashable>: ActionButton {
         super.init("", action: {})
         invoke = { [weak self] in self?.open() }
         setSelection(value)
-        let chevron = DesktopLineSymbol(.chevronDown, size: 12)
-        chevron.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(chevron)
-        chevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10).isActive = true
-        chevron.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
-        alignment = .left
-        lineBreakMode = .byTruncatingTail
         setContentHuggingPriority(.required, for: .horizontal)
     }
     func setSelection(_ value: Value) {
         current = value
         let string = name(value)
-        title = " " + string + "     "
+        title = displayTitle?(value) ?? string
+        menuLabel.placeholder = isPlaceholder?(value) == true
+        needsDisplay = true
+        needsLayout = true
         setAccessibilityValue(string)
         toolTip = string
     }
     private func open() {
         let rows = UI.column([], gap: 2, inset: 6)
         let root = UI.column([], gap: 0)
-        let w = max(180, preferredWidth, popoverWidth, searchPrompt == nil ? 0 : 330)
+        let w = max(180, bounds.width, preferredWidth, popoverWidth, searchPrompt == nil ? 0 : 330)
         let search = searchPrompt.map { SearchBox($0) }
         if let search {
             root.addWide(UI.column([search.sized(w - 24)], inset: 12))

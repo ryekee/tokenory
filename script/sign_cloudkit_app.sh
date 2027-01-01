@@ -13,6 +13,8 @@ for component in \
     "$FRAMEWORK/Versions/B/Autoupdate" \
     "$FRAMEWORK/Versions/B/Updater.app" \
     "$FRAMEWORK" \
+    "$APP/Contents/Helpers/CodexBar_CodexBarCore.bundle" \
+    "$APP/Contents/Helpers/CodexBarCLI" \
     "$APP/Contents/Helpers/tokenory"; do
     codesign --force --options runtime --timestamp --sign "$IDENTITY" "$component"
 done

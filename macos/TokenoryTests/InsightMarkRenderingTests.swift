@@ -1,5 +1,5 @@
 // [INPUT]: Insight charts and revision-scoped queries hosted in a native window.
-// [OUTPUT]: Verifies failed insight layout, cost card order, comparison captions, forecast area and daily focus, calendar slots, request bars, Fast legend, focus, layer-only backgrounds, query reuse and idle eviction.
+// [OUTPUT]: Verifies failed insight layout and retry placement, cost card order, comparison captions, forecast area and daily focus, calendar slots, request bars, Fast legend, focus, layer-only backgrounds, query reuse and idle eviction.
 // [POS]: Protects the overview's compact insight chart, dynamic card styling and lazy history scroll restoration.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -612,7 +612,12 @@ extension InsightMarkRenderingTests {
             let labels = tile.subviews.compactMap { $0 as? NSTextField }
             let value = try XCTUnwrap(labels.first { $0.stringValue == "—" })
             let detail = try XCTUnwrap(labels.first { $0.stringValue == L("error.timeout") })
-            let retry = try XCTUnwrap(tile.subviews.compactMap { $0 as? OVButton }.first)
+            let retry = try XCTUnwrap(tile.subviews.compactMap { $0 as? ActionButton }.first)
+            XCTAssertTrue(retry.isWorkspaceAction)
+            XCTAssertEqual(retry.frame.maxX, width - WorkspaceLayout.card)
+            XCTAssertEqual(retry.frame.maxY, tile.bounds.height - WorkspaceLayout.card)
+            XCTAssertEqual(retry.frame.height, WorkspaceLayout.controlHeight)
+            XCTAssertEqual(detail.font, WorkspaceType.caption)
             XCTAssertEqual(value.frame.minY, 40, accuracy: 1)
             XCTAssertGreaterThan(detail.frame.minY, value.frame.maxY)
             XCTAssertTrue(tile.bounds.contains(retry.frame))

@@ -1,5 +1,5 @@
 // [INPUT]: Daily client and model aggregates for the selected scope and annual range.
-// [OUTPUT]: Native stacked model history, pinned dates, delayed readouts and lazy layout readiness.
+// [OUTPUT]: Native stacked model history with stable filters, paired header measurements, pinned dates, delayed readouts and lazy layout readiness.
 // [POS]: Layer-backed card. Annual overview chart. Paths are built on demand and reused during inspection.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -22,6 +22,28 @@ final class UsageHistoryChart: OVSection {
     private lazy var clients = Array(Set(report.modelDays.map(\.client))).sorted()
     private let panel = OVCardSurface()
     private let footer = OVBox()
+    private lazy var metric = WorkspaceSegments(UsageMetric.allCases.map(\.title), selected: state.metric == .tokens ? 0 : 1,
+                            label: L("history.metric")) { [weak self] index in
+        self?.state.metric = UsageMetric.allCases[index]
+        self?.switchFilter()
+    }
+    private lazy var average = WorkspaceSegments([L("history.average"), L("history.daily")], selected: state.average ? 0 : 1,
+                             label: L("history.display")) { [weak self] index in
+        self?.state.average = index == 0
+        self?.switchFilter()
+    }
+    private lazy var tools: WorkspaceDropdown<String> = {
+        let options = [""] + clients
+        let title: (String) -> String = { $0.isEmpty ? L("filter.tools") : clientName($0) }
+        let widest = options.map { WorkspaceMenuLabel.width(for: title($0)) }.max() ?? 0
+        let button = WorkspaceDropdown(value: state.client, options: options, width: max(124, widest), title: title) { [weak self] client in
+            self?.state.client = client
+            self?.switchFilter()
+        }
+        button.icon = { $0.isEmpty ? nil : Brand.image($0, kind: .tool) }
+        button.setAccessibilityLabel(L("field.tool"))
+        return button
+    }()
     private var plot: OVHistoryPlot?
     private var legend: [HistorySeries] = []
     var resized: (() -> Void)?
@@ -52,38 +74,14 @@ final class UsageHistoryChart: OVSection {
     private func refresh() {
         guard let data = store.history(metric: state.metric, average: state.average,
                                        client: state.client.isEmpty ? nil : state.client, scope: scope) else { return }
-        panel.subviews = []
-        let width = bounds.width - 36
-        let totalTitle = L(state.metric == .tokens ? "history.total_tokens" : data.unpricedTokens > 0 ? "cost.known" : "cost.estimate")
-        let amount = state.metric == .tokens ? compactTokens(Int64(data.total ?? 0)) : usd(data.total)
-        let total = panel.label(amount, 18, 34, width, 22, color: WorkspaceStyle.text, align: .right, font: DisplayNumberFont.native(size: 15))
-        let heading = panel.label(totalTitle, 18, 18, width, align: .right)
-        let metric = OVSegments(UsageMetric.allCases.map(\.title), selected: state.metric == .tokens ? 0 : 1,
-                                label: L("history.metric")) { [weak self] index in
-            self?.state.metric = UsageMetric.allCases[index]
-            self?.switchFilter()
+        for view in panel.subviews where view !== metric && view !== average && view !== tools {
+            view.removeFromSuperview()
         }
-        let average = OVSegments([L("history.average"), L("history.daily")], selected: state.average ? 0 : 1,
-                                 label: L("history.display")) { [weak self] index in
-            self?.state.average = index == 0
-            self?.switchFilter()
-        }
-        let tools = WorkspaceDropdown(value: state.client, options: [""] + clients, width: 124,
-                                      title: { $0.isEmpty ? L("filter.tools") : clientName($0) }) { [weak self] client in
-            self?.state.client = client
-            self?.switchFilter()
-        }
-        tools.icon = { $0.isEmpty ? nil : Brand.image($0, kind: .tool) }
-        tools.setAccessibilityLabel(L("field.tool"))
-        tools.setSelection(state.client)
-        panel.place(metric, 18, 23, metric.frame.width, metric.frame.height)
-        panel.place(average, metric.frame.maxX + 10, 23, average.frame.width, average.frame.height)
-        let fits = average.frame.maxX + 148 + max(total.intrinsicContentSize.width, heading.intrinsicContentSize.width) < width + 18
-        panel.place(tools, fits ? average.frame.maxX + 12 : 18, fits ? 23 : 66, 124, 26)
-        let y: CGFloat = fits ? 74 : 110
+        let width = bounds.width - 2 * WorkspaceLayout.card
+        let y = layoutHeader(data, width: width)
         if data.series.isEmpty {
             plot = nil
-            panel.label(L("usage.empty"), 18, y, width, 17, size: 12)
+            panel.label(L("usage.empty"), WorkspaceLayout.card, y, width, 17, size: 12)
             panel.frame.size.height = y + 35
             frame.size.height = panel.frame.maxY
             resized?()
@@ -93,15 +91,50 @@ final class UsageHistoryChart: OVSection {
         let next = OVHistoryPlot(data: data, width: width, pinned: state.pinned)
         plot = next
         next.changed = { [weak self] key in self?.state.pinned = key; self?.layoutFooter() }
-        panel.place(next, 18, y, width, 240)
-        panel.place(footer, 18, y + 8, width, 1)
+        panel.place(next, WorkspaceLayout.card, y, width, 240)
+        panel.place(footer, WorkspaceLayout.card, next.frame.maxY + WorkspaceLayout.related, width, 1)
         layoutFooter()
+    }
+
+    /// Reserve both metric headings and confine their hit areas to the right of the filters.
+    /// If the row is too short, the display mode and tool move together.
+    private func layoutHeader(_ data: UsageHistory, width: CGFloat) -> CGFloat {
+        let inset = WorkspaceLayout.card
+        let gap = WorkspaceLayout.related
+        let height = WorkspaceLayout.controlHeight
+        let tokens = compactTokens(data.totalTokens)
+        let cost = usd(data.knownCost)
+        let amount = state.metric == .tokens ? tokens : cost
+        let amountFont = DisplayNumberFont.native(size: 15)
+        let tokenTitle = L("history.total_tokens")
+        let costTitle = L(data.unpricedTokens > 0 ? "cost.known" : "cost.estimate")
+        let headingWidth = [tokenTitle, costTitle].map {
+            WorkspaceType.width($0, font: WorkspaceType.annotation)
+        }.max() ?? 0
+        let summary = max(headingWidth, WorkspaceType.width(tokens, font: amountFont),
+                          WorkspaceType.width(cost, font: amountFont))
+        let toolWidth = tools.intrinsicContentSize.width
+        let controls = metric.frame.width + average.frame.width + toolWidth + 2 * gap
+        let inline = controls + WorkspaceLayout.group + summary <= width
+        let firstY = inset + 5
+        let secondY = inline ? firstY : firstY + height + WorkspaceLayout.section
+        panel.place(metric, inset, firstY, metric.frame.width, height)
+        panel.place(average, inline ? metric.frame.maxX + gap : inset, secondY, average.frame.width, height)
+        let x = average.frame.maxX + gap
+        panel.place(tools, x, secondY, min(toolWidth, width + inset - x), height)
+
+        let start = (inline ? tools.frame.maxX : metric.frame.maxX) + WorkspaceLayout.group
+        let available = max(0, width + inset - start)
+        panel.label(state.metric == .tokens ? tokenTitle : costTitle, start, inset, available,
+                    align: .right, font: WorkspaceType.annotation)
+        panel.label(amount, start, inset + 16, available, 22,
+                    color: WorkspaceStyle.text, align: .right, font: amountFont)
+        return max(inset + 38, tools.frame.maxY) + inset
     }
 
     private func layoutFooter() {
         guard let plot else { return }
         footer.subviews = []
-        footer.frame.origin.y = plot.frame.maxY + 8
         let width = footer.bounds.width
         var y: CGFloat = 10
         if let reading = plot.pinnedReadout() {

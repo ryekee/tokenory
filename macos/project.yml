@@ -1,5 +1,5 @@
-# [INPUT]: Swift 源码、原生资源和 Rust helper。
-# [OUTPUT]: 生成注册 tokenory:// 的应用和测试目标，指定应用的启动内存配置。
+# [INPUT]: Swift 源码、原生资源、Rust helper 和固定版本的 CodexBarCLI。
+# [OUTPUT]: 生成注册 tokenory:// 的应用和测试目标，内置独立订阅采集程序和资源。
 # [POS]: 原生构建配置的源文件；排除代理文档资源。
 # [PROTOCOL]: Update this header on change, then check AGENTS.md
 name: Tokenory
@@ -35,8 +35,8 @@ settings:
     ENABLE_DEBUG_DYLIB: NO
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     GENERATE_INFOPLIST_FILE: NO
-    MARKETING_VERSION: '0.5.4'
-    CURRENT_PROJECT_VERSION: '50'
+    MARKETING_VERSION: '0.6.0'
+    CURRENT_PROJECT_VERSION: '51'
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     SWIFT_EMIT_LOC_STRINGS: NO
@@ -93,6 +93,7 @@ targets:
           mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
           cp "$SRCROOT/../cli/target/$PROFILE/tokenory" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/tokenory"
           /usr/bin/codesign --force --sign - "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/tokenory"
+          /usr/bin/python3 "$SRCROOT/../script/embed_subscription_helper.py" --arch "$ARCHS" --contents "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH"
   TokenoryTests:
     type: bundle.unit-test
     platform: macOS

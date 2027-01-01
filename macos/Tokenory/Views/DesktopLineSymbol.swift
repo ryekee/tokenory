@@ -1,5 +1,5 @@
 // [INPUT]: A functional icon role and size for a native control.
-// [OUTPUT]: Monochrome Kubai Line controls including a single conversation bubble tinted by the surrounding foreground style.
+// [OUTPUT]: Kubai Line controls, including a needle gauge for the HUD and a bubble for conversations.
 // [POS]: Shared menu-bar, workspace and mobile download controls; brand imagery remains in BrandIcon.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md.
 import AppKit
@@ -17,7 +17,7 @@ enum DesktopLineGlyph: String, CaseIterable {
     case today = "calendar-1"
     case info
     case chevronDown = "chevron-down"
-    case hud = "app-window"
+    case hud = "gauge"
     case chevronLeft = "chevron-left"
     case chevronRight = "chevron-right"
     case refresh = "rotate-cw"

@@ -1,4 +1,4 @@
-// [INPUT]: 接收引擎报告、目录和设置协议。
+// [INPUT]: 接收引擎报告、目录和设置协议。主进程按需创建独立订阅状态。
 // [OUTPUT]: 标记自动采集新增量供仪表发声。日期支持按原跨度回到今天，账本占用时等待释放并自动恢复，启动超时则结束尚未就绪的 worker。菜单与时速表按需共享对话活动流。当日实时刷新只读取用量和工具分组。复用后台设备快照投影，按设备读取洞察、活动日历与历史趋势，区分所选维度的全年读取、空态与重试；后台整理回合与价格目录，按设置分区取数。
 // [POS]: 独立统计页在确认展示后查询，不读取主进程的实时数据。筛选仅保留三个分组，共享加载任务。仅保留可直接重开的总览所需的小型日历。原生界面与 worker 的状态边界。启动时预取首屏。隐藏时更新实时读数、同步与状态，仅保留当前筛选的一份报告。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
@@ -39,6 +39,7 @@ final class UsageStore {
     static let shared = UsageStore()
     let engine: EngineClient
     let conversations: ConversationStore
+    @ObservationIgnored lazy var subscriptions = SubscriptionStore(directory: dataDirectory)
     let cloud: DeviceSyncStore
     var combinedOverview: UsageReport? { cloud.overview(for: reportFilter) }
     var cloudLocalOverview: UsageReport? { cloud.local(for: reportFilter) }

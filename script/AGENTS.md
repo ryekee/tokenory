@@ -1,12 +1,14 @@
 # script/
 > L2 | Parent: ../AGENTS.md
 
+embed_subscription_helper.py 按架构校验开源采集组件的固定摘要和上游签名，内置 CLI、资源和版权声明。sign_cloudkit_app.sh 在签主包前依次签组件。tests/test_embed_subscription_helper.py 用临时归档和模拟工具核对失败保护。
+
 build.sh: 构建 Rust helper 与 Xcode 应用并验证签名。
 build_and_run.sh: 「打开最新 build」的统一入口。默认准备 Developer ID 和 Production 描述文件，构建 Release，签名并验证后替换试用包。通过 --preview-update 在后台启动并仅模拟升级成功通告。支持显式配置、LLDB、日志及启动验证。
 launch_latest.swift: 正常退出 Tokenory 和本项目的 QA 应用，安装已验签的 Release 试用包。核对新构建的运行路径和可见窗口后，将本项目的临时 QA 副本移到废纸篓。换包后启动失败时保留上一版签名包。
 generate_brand_icons.py: 从 `assets/brand/glyphs.json`、vendor 品牌素材和供应商图标生成原生资源，展开 CoreSVG 无法区分的紧凑弧线标志。
 generate_line_motion.mjs: 用本地 Kubai Line 的 motion.mjs 和无头 Chrome 离线生成单色点击动效，KUBAI_LINE_DIR 可指定技能目录。
-generate_duo_motion.mjs: 用本地 Kubai Duotone 和 rsvg-convert 生成深浅色点击和通告悬停动效，KUBAI_DUOTONE_DIR 可指定技能目录。
+generate_duo_motion.mjs: 用本地 Kubai Duotone 和 rsvg-convert 生成订阅圆环等控件的深浅色点击和通告悬停动效，KUBAI_DUOTONE_DIR 可指定技能目录。
 generate_line_icons.mjs: 把 assets/line 中选用的轮廓 SVG 生成桌面模板图像资源。
 generate_duotone_icons.mjs: 从 assets/duotone/icons.json 生成适配明暗主题的 macOS 双色功能图标。
 generate_icons.py: 从品牌源图生成应用图标，并复用 menu-icon.svg 的轮廓和滚轮数字生成菜单栏原色与镂空模板图标。强调色由原生资源目录独立维护。

@@ -174,11 +174,21 @@ final class DeviceCloudSyncTests: XCTestCase {
             for _ in 0..<20 {
                 content.layoutSubtreeIfNeeded()
                 content.displayIfNeeded()
-                let bitmap = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
-                content.cacheDisplay(in: content.bounds, to: bitmap)
-                // All tokens in this fixture are input tokens. The strip is the
-                // only saturated blue element spanning this width near the totals.
-                let rows = (0..<bitmap.pixelsHigh / 2).filter { y in
+                // Locate the actual mix view. Its placement relative to the chart can
+                // change independently of the invariant being checked here.
+                func tokenMix(in parent: NSView) -> NSView? {
+                    if parent.accessibilityIdentifier() == "overview-token-mix" { return parent }
+                    for child in parent.subviews {
+                        if let found = tokenMix(in: child) { return found }
+                    }
+                    return nil
+                }
+                guard let mix = tokenMix(in: content) else { continue }
+                let region = mix.convert(mix.bounds, to: content)
+                XCTAssertTrue(content.bounds.contains(region))
+                let bitmap = try XCTUnwrap(mix.bitmapImageRepForCachingDisplay(in: mix.bounds))
+                mix.cacheDisplay(in: mix.bounds, to: bitmap)
+                let rows = (0..<bitmap.pixelsHigh).filter { y in
                     [1, 2, 3].allSatisfy { column in
                         let x = bitmap.pixelsWide * column / 4
                         guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
@@ -187,7 +197,7 @@ final class DeviceCloudSyncTests: XCTestCase {
                     }
                 }
                 if let top = rows.first, let bottom = rows.last, bottom - top < 16 {
-                    return CGFloat(top + bottom) / 2 * size.height / CGFloat(bitmap.pixelsHigh)
+                    return region.minY + CGFloat(top + bottom) / 2 * region.height / CGFloat(bitmap.pixelsHigh)
                 }
                 try await Task.sleep(for: .milliseconds(20))
             }

@@ -1,5 +1,5 @@
 // [INPUT]: Scope, available dimensions, agent capabilities and conversation lookup results.
-// [OUTPUT]: Fixed-width filter trigger, in-place catalog loading and retry, searchable popovers and conversation selection.
+// [OUTPUT]: Content-sized retry actions, a fixed filter trigger, in-place catalog loading and retry, searchable popovers and conversation selection.
 // [POS]: No report work runs during typing except a cancellable debounced conversation lookup.
 import AppKit
 
@@ -67,9 +67,11 @@ final class DashboardFilterButton: ActionButton {
         let store = store
         func add(_ label: String, _ dropdown: NSView, extra: NSView? = nil) {
             dropdown.setAccessibilityLabel(L(label))
-            var controls: [NSView] = [UI.label(L(label))]
+            let caption = UI.label(L(label))
+            caption.font = WorkspaceType.row
+            var controls: [NSView] = [caption]
             if let extra { controls.append(extra) }
-            root.addWide(UI.row(controls + [UI.gap(), dropdown], gap: 5))
+            root.addWide(UI.row(controls + [UI.gap(), dropdown], gap: WorkspaceLayout.related))
         }
         // Keep the device selector usable if the local worker is unavailable.
         defer {
@@ -90,7 +92,7 @@ final class DashboardFilterButton: ActionButton {
         if !speed, store.catalog == nil, scope == nil || scope == .all || scope == .local {
             if retry {
                 root.addWide(UI.row([UI.label(L("error.refresh_failed")), UI.gap(),
-                    ActionButton(L("action.retry")) { [weak self, weak root] in
+                    ActionButton.command(L("action.retry")) { [weak self, weak root] in
                         if let root { self?.populate(root) }
                     }]))
             } else {
@@ -247,7 +249,7 @@ final class ConversationPicker: ActionButton {
                     rows.addWide(
                         UI.row([
                             UI.label(L("record.conversations_failed")),
-                            ActionButton(L("action.retry")) { [weak self] in
+                            ActionButton.command(L("action.retry")) { [weak self] in
                                 self?.popup?.close()
                                 self?.open()
                             },

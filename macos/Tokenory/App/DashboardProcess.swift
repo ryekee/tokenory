@@ -1,6 +1,6 @@
 // [INPUT]: Statistics requests from the menu app and its one resident worker.
-// [OUTPUT]: At most one disposable dashboard. A disconnect replays unconfirmed navigation. Enabling sync hands the page back to the host.
-// [POS]: The host owns launch, navigation and idle expiry. No shared files or second ledger.
+// [OUTPUT]: At most one disposable dashboard. A disconnect replays unconfirmed navigation. Enabling sync or subscriptions hands the page back to the host.
+// [POS]: The host owns launch, account data, navigation and idle expiry. No second ledger.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import Darwin
@@ -51,7 +51,7 @@ struct DashboardPresentation {
 final class DashboardProcess {
     private var link: DashboardConnection?
     private var attachmentGeneration: UInt64 = 0
-    private var observingCloud = false
+    private var observingHostFeatures = false
     private var handoffTimeout: Task<Void, Never>?
     private var hover: Task<Void, Never>?
     private var idle: Task<Void, Never>?
@@ -78,12 +78,12 @@ final class DashboardProcess {
     func open(_ request: DashboardCommand?) -> Bool {
         hover?.cancel()
         let store = UsageStore.shared
-        if let link, !store.connected || store.cloud.enabled || handoffTimeout != nil {
+        if let link, !store.connected || store.cloud.enabled || !store.subscriptions.selected.isEmpty || handoffTimeout != nil {
             if let request { presentation.request(request, duringHandoff: true) }
             requestHandoff(from: link)
             return true
         }
-        guard store.connected, !store.cloud.enabled else {
+        guard store.connected, !store.cloud.enabled, store.subscriptions.selected.isEmpty else {
             stop()
             return false
         }
@@ -109,7 +109,7 @@ final class DashboardProcess {
                 connect(host, engine: store.engine)
                 host.send(.prepare(navigation: presentation.navigation, page: store.dashboardPage))
                 scheduleExpiry()
-                if !observingCloud { observeCloud() }
+                if !observingHostFeatures { observeHostFeatures() }
             } catch { return false }
         }
         if let request {
@@ -159,6 +159,7 @@ final class DashboardProcess {
             presentation.finished(id, cancelled: result == .cancelled)
             delegate?.finishLink(id, result)
         case .settings: delegate?.showSettings()
+        case .subscriptions: delegate?.showSubscriptionSettings()
         case .recap(let year): delegate?.showAnnualRecap(year: year)
         case .update: UpdateChecker.shared.check()
         case .quit: NSApp.terminate(nil)
@@ -166,12 +167,12 @@ final class DashboardProcess {
         }
     }
 
-    private func observeCloud() {
-        observingCloud = true
+    private func observeHostFeatures() {
+        observingHostFeatures = true
         let enabled = withObservationTracking {
-            UsageStore.shared.cloud.enabled
+            UsageStore.shared.cloud.enabled || !UsageStore.shared.subscriptions.selected.isEmpty
         } onChange: { [weak self] in
-            Task { @MainActor in self?.observeCloud() }
+            Task { @MainActor in self?.observeHostFeatures() }
         }
         if enabled, let link { requestHandoff(from: link) }
     }

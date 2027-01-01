@@ -1,5 +1,5 @@
 // [INPUT]: Active client, editable scan paths and read-only worker defaults.
-// [OUTPUT]: Keep the save control in place and reflect automatic path cleanup after saving.
+// [OUTPUT]: One-click scan intervals, stable save states and paths with full values available on hover.
 // [POS]: Keep the field editor alive while editing and preserve input if saving fails.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -7,30 +7,39 @@ import Observation
 
 extension PrefSession {
     func collectionOptions() -> NSView {
-        let picker = Pref.dropdown("settings.interval", interval, [30, 60, 120], title: { LF("settings.interval_seconds", $0) }) { [self] seconds in
+        let intervals = [30, 60, 120]
+        let apply = { [self] (seconds: Int) in
             interval = seconds
             clearSavedCollectionStatus()
         }
+        let title: (Int) -> String = { LF("settings.interval_seconds", $0) }
+        let picker: NSControl
+        if let index = intervals.firstIndex(of: interval) {
+            picker = WorkspaceSegments(intervals.map(title), selected: index, label: L("settings.interval")) { apply(intervals[$0]) }
+        } else {
+            // Keep a previously saved non-standard interval until a preset has been chosen.
+            picker = Pref.dropdown("settings.interval", interval, intervals, title: title, change: apply)
+        }
         picker.isEnabled = collectionDraftInitialized && collectionStatus?.isPending != true
-        return Pref.card([
-            Pref.row([Pref.text(L("settings.interval")), Pref.space(), picker]), Pref.divider(),
-            Pref.row([Pref.text(L("settings.timezone")), Pref.space(), Pref.text(store.systemTimeZone.identifier, color: .secondaryLabelColor)]),
-            Pref.note(L("settings.timezone_note"), size: 11)
+        return Pref.options([
+            Pref.valueRow("settings.interval", picker),
+            Pref.column([
+                Pref.valueRow("settings.timezone", Pref.text(store.systemTimeZone.identifier, color: WorkspaceStyle.subtext)),
+                Pref.note(L("settings.timezone_note"))
+            ], gap: WorkspaceLayout.captionGap)
         ])
     }
 
     func pathCard() -> NSView {
         let tool = PrefRegion { [self] in
             let clients = store.clients.filter(\.supportsExtraPaths)
-            let picker = Pref.dropdown("field.tool", selectedClient, clients.map(\.id), width: 156,
+            let picker = Pref.dropdown("field.tool", selectedClient, clients.map(\.id),
+                                       preview: { Brand.image($0, kind: .tool) },
                                        title: { id in clients.first { $0.id == id }?.name ?? clientName(id) }) { [self] id in
                 selectedClient = id
             }
-            picker.icon = { Brand.image($0, kind: .tool) }
-            picker.image = Brand.image(selectedClient, kind: .tool)
-            picker.imagePosition = .imageLeading
             picker.isEnabled = collectionDraftInitialized && !clients.isEmpty && collectionStatus?.isPending != true
-            return Pref.row([Pref.text(L("field.tool")), picker, Pref.space()], gap: 10)
+            return Pref.valueRow("field.tool", picker)
         }
         let paths = PrefRegion { [self] in
             var rows = [defaultPathsView()]
@@ -38,12 +47,12 @@ extension PrefSession {
             if editable {
                 let box = PrefSurface(WorkspaceStyle.canvas, radius: 8)
                 rows.append(PrefPathEditor(self))
-                Pref.pin(Pref.column(rows, gap: 4), in: box, x: 8, y: 8)
+                Pref.pin(Pref.column(rows, gap: WorkspaceLayout.captionGap), in: box, x: 8, y: 8)
                 return Pref.column([box, Pref.note(L("settings.paths_note"), size: 11)], gap: 10)
             }
             return rows[0]
         }
-        return Pref.card([tool, paths, PrefRegion { [self] in saveControls() }], gap: 12)
+        return Pref.card([tool, paths, PrefRegion { [self] in saveControls() }])
     }
 
     private func defaultPathsView() -> NSView {
@@ -69,8 +78,16 @@ extension PrefSession {
             lines.heightAnchor.constraint(equalToConstant: height),
             scroll.heightAnchor.constraint(equalToConstant: min(94, height))
         ])
+        // Use the same home directory as the worker and the editable paths below.
+        let home = store.settings?.homeDir
         for (index, path) in paths.enumerated() {
-            let field = Pref.text(path, color: .secondaryLabelColor, selectable: true)
+            let displayPath: String
+            if let home, !home.isEmpty, path.hasPrefix(home + "/") {
+                displayPath = "~" + String(path.dropFirst(home.count))
+            } else {
+                displayPath = path
+            }
+            let field = Pref.text(displayPath, color: .secondaryLabelColor, selectable: true)
             field.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
             field.toolTip = path
             let line = Pref.row([Pref.symbol("lock.fill", size: 10), field])
@@ -96,9 +113,9 @@ extension PrefSession {
             }
         } else { title = L("settings.save") }
         let enabled = !busy && collectionStatus?.isSucceeded != true && hasCollectionEdits
-        let save = Pref.button(title, enabled: enabled, prominent: true, saveSettings)
-        let titles = ["settings.save", "settings.saving", "settings.saved", "action.retry"].map(L)
-        save.widthAnchor.constraint(equalToConstant: Pref.dropdownWidth(titles) + 30).isActive = true
+        let save = Pref.button(title, enabled: enabled, prominent: true, states: [
+            L("settings.save"), L("settings.saving"), "✓ " + L("settings.saved"), L("action.retry")
+        ], saveSettings)
         if case .failed(let detail)? = collectionStatus?.phase {
             return Pref.row([Pref.note(detail), Pref.space(), save])
         }

@@ -1,5 +1,5 @@
 // [INPUT]: Native paired panels, isolated settings and exact test values.
-// [OUTPUT]: Fixed tube positions, leading blanks, cent placement, relay gating, width and cooldown checks.
+// [OUTPUT]: Fixed tube positions, leading blanks, cent placement, relay gating, localized theme previews, width and cooldown checks.
 import AppKit
 import XCTest
 @testable import Tokenory
@@ -117,11 +117,19 @@ final class NixieHUDTests: XCTestCase {
             for width: CGFloat in [780, 1100] {
                 window.setContentSize(CGSize(width: width, height: 560))
                 controller.view.layoutSubtreeIfNeeded()
-                let picker = try XCTUnwrap(all(controller.view).compactMap { $0 as? OVSegments }
-                    .first { $0.accessibilityLabel() == L("hud.theme") })
-                XCTAssertEqual(picker.segmentCount, HUDTheme.allCases.count)
-                XCTAssertEqual(picker.label(forSegment: 3), language == "en" ? "Liquid Glass" : "液态玻璃")
-                XCTAssertEqual(picker.label(forSegment: 2), language == "en" ? "Nixie" : "辉光")
+                let picker = try XCTUnwrap(all(controller.view).compactMap { $0 as? HUDThemeChoices }.first)
+                XCTAssertEqual(picker.accessibilityLabel(), L("hud.theme"))
+                let buttons = picker.subviews.compactMap { $0 as? HUDThemeButton }
+                XCTAssertEqual(buttons.map(\.theme), HUDTheme.allCases)
+                XCTAssertEqual(buttons.filter(\.selected).map(\.theme), [HUDPreferences.shared.theme])
+                XCTAssertEqual(buttons.first { $0.theme == .liquidGlass }?.label.stringValue,
+                               language == "en" ? "Liquid Glass" : "液态玻璃")
+                XCTAssertEqual(buttons.first { $0.theme == .nixie }?.label.stringValue, language == "en" ? "Nixie" : "辉光")
+                for button in buttons {
+                    XCTAssertEqual(button.accessibilityLabel(), button.theme.label)
+                    XCTAssertGreaterThanOrEqual(button.label.frame.width, button.label.intrinsicContentSize.width)
+                    XCTAssertTrue(picker.bounds.contains(button.frame))
+                }
                 XCTAssertEqual(picker.visibleRect.intersection(picker.bounds).width, picker.bounds.width, accuracy: 1)
             }
         }

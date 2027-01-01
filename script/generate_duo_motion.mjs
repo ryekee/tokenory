@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// [INPUT]: Kubai Duotone 2.0.0 geometry and poses, rsvg-convert and Tokenory's desktop palettes.
+// [INPUT]: Kubai Duotone geometry and poses (including the quota ring), rsvg-convert and Tokenory's desktop palettes.
 // [OUTPUT]: Light and dark 20-frame strips for AppKit controls and update notice hover effects.
 // [POS]: Offline asset generation only. The app does not load the icon kit or run JavaScript.
 import { execFileSync } from 'node:child_process';
@@ -12,7 +12,7 @@ const kit = process.env.KUBAI_DUOTONE_DIR ?? join(homedir(), '.agents/skills/kub
 const [{ render, secondary }, { ICONS }, { MOTION }, { withMotion, values, transform }] =
   await Promise.all(['kit', 'icons', 'motions', 'motion'].map(name => import(pathToFileURL(join(kit, name + '.mjs')))));
 const assets = fileURLToPath(new URL('../macos/Tokenory/Resources/Assets.xcassets/', import.meta.url));
-const names = ['smartphone', 'layout-dashboard', 'messages-square', 'file-text', 'gauge', 'settings',
+const names = ['smartphone', 'layout-dashboard', 'messages-square', 'file-text', 'gauge', 'chart-donut', 'settings',
   'app-window', 'sliders', 'inbox', 'tag', 'hard-drive', 'cloud', 'folders',
   'workflow', 'menu', 'layers', 'mouse-pointer-click', 'hourglass', 'bell', 'sync', 'sparkles'];
 // librsvg ignores SVG pathLength. Convert normalized stroke reveals to source units:

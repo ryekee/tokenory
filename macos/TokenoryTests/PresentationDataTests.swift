@@ -1,6 +1,7 @@
 // [INPUT]: AppKit windows, fixture reports, collection states and native assets.
-// [OUTPUT]: Verify hover-only dismissal and sidebar spacing, mobile sharing, copy layout, QR and version dismissal, menu rotation and disclosure in native windows, status item sizing, labels, layout, theme colors and interaction state.
-// [POS]: Native presentation, trend redraw, bounded record restoration and window lifecycle regressions.
+// [OUTPUT]: Verify hover-only dismissal and sidebar spacing, mobile sharing, copy layout, QR and version dismissal, menu destinations and disclosure in native windows, status item sizing, labels, layout, theme colors and interaction state.
+// [POS]: Native presentation, paired and separate record icons, bounded restoration, trends and window lifecycle.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import CoreImage
 import CoreText
@@ -282,60 +283,28 @@ final class PresentationDataTests: XCTestCase {
         }
     }
 
-    @MainActor func testMenuRefreshRotatesClockwiseAroundButtonCenter() async throws {
+    @MainActor func testTheAppIconReplacesTheMenuScanActionAndScanningDoesNotMoveButtons() throws {
         let store = UsageStore(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
         store.connected = true
-        store.scanning = true
         let menu = MenuBarView(store: store)
-        let window = NSWindow(contentRect: menu.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = menu
-        menu.beginPresentation()
-        defer { menu.endPresentation(); window.close() }
-        window.orderFrontRegardless()
-        menu.layoutSubtreeIfNeeded()
-        let button = try XCTUnwrap(menu.subviews.first { $0.accessibilityIdentifier() == "menu-refresh-status" })
-        let host = try XCTUnwrap(button.layer)
-        let key = "tokenory.refresh.spin"
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            XCTAssertFalse(host.sublayers?.contains { $0.animation(forKey: key) != nil } == true)
-            return
+        let buttons = menu.subviews.compactMap { $0 as? NSButton }
+        let app = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "menu-open-tokenory" })
+        let hud = try XCTUnwrap(buttons.first { $0.accessibilityIdentifier() == "menu-hud-toggle" })
+        XCTAssertTrue(app.title.isEmpty)
+        XCTAssertFalse(try XCTUnwrap(app.image).isTemplate)
+        XCTAssertEqual(app.frame.size, NSSize(width: 34, height: 34))
+        XCTAssertEqual(app.accessibilityLabel(), L("menubar.open_app"))
+        XCTAssertEqual(app.toolTip, L("menubar.open_app"))
+        XCTAssertEqual(DesktopLineGlyph.hud.rawValue, "gauge")
+        XCTAssertNotNil(hud.image)
+        let positions = buttons.map(\.frame)
+        for scanning in [true, false] {
+            store.scanning = scanning
+            menu.refresh()
+            XCTAssertNil(buttons.first { $0.accessibilityIdentifier() == "menu-refresh-status" })
+            XCTAssertNil(buttons.first { $0.toolTip == L("action.scan") })
+            XCTAssertEqual(buttons.map(\.frame), positions)
         }
-        let icon = try XCTUnwrap(host.sublayers?.first { $0.animation(forKey: key) != nil })
-        var vectors: [CGPoint] = []
-        for index in 0..<6 {
-            if index == 3 { menu.refresh() }
-            try await Task.sleep(for: .milliseconds(45))
-            let frame = try XCTUnwrap(icon.presentation())
-            let parent = try XCTUnwrap(host.presentation())
-            func screen(_ x: CGFloat) -> CGPoint {
-                let point = frame.convert(CGPoint(x: x, y: frame.bounds.midY), to: parent)
-                return window.convertPoint(toScreen: button.convert(point, to: nil))
-            }
-            let center = screen(frame.bounds.midX)
-            let expected = window.convertPoint(toScreen: button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil))
-            XCTAssertEqual(center.x, expected.x, accuracy: 0.25)
-            XCTAssertEqual(center.y, expected.y, accuracy: 0.25)
-            let point = screen(frame.bounds.maxX)
-            vectors.append(CGPoint(x: point.x - center.x, y: point.y - center.y))
-        }
-        // Screen y increases upwards. A clockwise arc sweeps a negative signed area.
-        let sweep = zip(vectors, vectors.dropFirst()).reduce(CGFloat.zero) { sum, pair in
-            sum + pair.0.x * pair.1.y - pair.0.y * pair.1.x
-        }
-        for (previous, next) in zip(vectors, vectors.dropFirst()) {
-            XCTAssertLessThanOrEqual(previous.x * next.y - previous.y * next.x, 0.01)
-        }
-        XCTAssertLessThan(sweep, -1, "Screen vectors: \(vectors)")
-        store.scanning = false
-        menu.refresh()
-        XCTAssertNil(icon.animation(forKey: key))
-        XCTAssertTrue(CATransform3DIsIdentity(icon.transform))
-        store.scanning = true
-        menu.refresh()
-        XCTAssertNotNil(icon.animation(forKey: key))
-        menu.endPresentation()
-        XCTAssertNil(icon.animation(forKey: key))
     }
 
     @MainActor func testToolStripAnimatesInPlaceAndReversesFromCurrentFrame() async throws {
@@ -558,6 +527,7 @@ final class PresentationDataTests: XCTestCase {
             window.orderBack(nil)
             dashboard.layoutSubtreeIfNeeded()
             XCTAssertTrue(dashboard.updatesStatusTime)
+            store.today = LiveUsage(revision: 1, summary: summary(100, cost: 1), clients: [])
             let menu = MenuBarView(store: store)
             menu.layoutSubtreeIfNeeded()
             let age = LF("menubar.updated_minutes_ago", Int64(2))
@@ -566,19 +536,23 @@ final class PresentationDataTests: XCTestCase {
             let sidebarButton = try XCTUnwrap(field.superview as? NSButton)
             XCTAssertGreaterThanOrEqual(field.bounds.width + 0.5, field.intrinsicContentSize.width)
             let menuButton = try XCTUnwrap(descendants(menu).compactMap { $0 as? NSButton }.first {
-                $0.accessibilityIdentifier() == "menu-refresh-status"
+                $0.accessibilityIdentifier() == "workspace-warning"
             })
-            let badge = try XCTUnwrap(menuButton.subviews.compactMap { $0 as? NSImageView }.first)
-            XCTAssertNotNil(badge.image)
-            XCTAssertFalse(badge.isHidden)
-            XCTAssertEqual(menuButton.accessibilityValue() as? String, partial)
-            for button in [sidebarButton, menuButton] {
-                XCTAssertTrue(button.accessibilityLabel()?.contains(partial) == true)
-                for hint in [age, L("action.scan")] {
-                    XCTAssertTrue(button.accessibilityLabel()?.contains(hint) == true)
-                    XCTAssertTrue(button.toolTip?.contains(hint) == true)
-                }
+            XCTAssertNotNil(menuButton.image)
+            XCTAssertFalse(menuButton.isHidden)
+            XCTAssertEqual(menuButton.accessibilityLabel(), partial)
+            XCTAssertEqual(menuButton.toolTip, partial)
+            XCTAssertTrue(sidebarButton.accessibilityLabel()?.contains(partial) == true)
+            for hint in [age, L("action.scan")] {
+                XCTAssertTrue(sidebarButton.accessibilityLabel()?.contains(hint) == true)
+                XCTAssertTrue(sidebarButton.toolTip?.contains(hint) == true)
             }
+            (menuButton as? ActionButton)?.invoke()
+            let retry = try XCTUnwrap(descendants(menu).compactMap { $0 as? NSButton }.first {
+                $0.accessibilityIdentifier() == "menu-recovery-action"
+            })
+            XCTAssertEqual(retry.title, L("action.retry"))
+            XCTAssertTrue(menu.collapseWarning())
             dashboard.show(.details)
             window.setContentSize(.init(width: 1200, height: 710))
             dashboard.layoutSubtreeIfNeeded()
@@ -590,11 +564,10 @@ final class PresentationDataTests: XCTestCase {
             XCTAssertFalse(dashboard.updatesStatusTime)
             store.status = scan("complete")
             menu.refresh()
-            XCTAssertNil(badge.image)
-            XCTAssertFalse(badge.isHidden)
+            XCTAssertTrue(menuButton.isHidden)
             store.status = nil
             menu.refresh()
-            XCTAssertTrue(badge.isHidden)
+            XCTAssertTrue(menuButton.isHidden)
             store.status = scan("complete")
             store.dashboardIsVisible = true
             for _ in 0..<100 where !dashboard.updatesStatusTime { try await Task.sleep(for: .milliseconds(5)) }
@@ -731,7 +704,7 @@ final class PresentationDataTests: XCTestCase {
         }
     }
 
-    @MainActor func testInactivePanelDropdownUsesTheNativeButtonBackground() throws {
+    @MainActor func testInactiveDropdownUsesOneWellOnPanelAndCanvas() throws {
         let view = NSView(frame: CGRect(x: 0, y: 0, width: 400, height: 64))
         view.wantsLayer = true
         view.layer?.backgroundColor = NSColor.white.cgColor
@@ -761,11 +734,11 @@ final class PresentationDataTests: XCTestCase {
             try XCTUnwrap(bitmap.colorAt(x: x * bitmap.pixelsWide / 400, y: bitmap.pixelsHigh / 2)?
                 .usingColorSpace(.sRGB))
         }
-        let panel = try face(at: 115), native = try face(at: 315)
-        XCTAssertEqual(panel.alphaComponent, native.alphaComponent, accuracy: 0.01)
-        for (actual, expected) in [(panel.redComponent, native.redComponent),
-                                   (panel.greenComponent, native.greenComponent),
-                                   (panel.blueComponent, native.blueComponent)] {
+        let panel = try face(at: 115), canvas = try face(at: 315)
+        XCTAssertEqual(panel.alphaComponent, canvas.alphaComponent, accuracy: 0.01)
+        for (actual, expected) in [(panel.redComponent, canvas.redComponent),
+                                   (panel.greenComponent, canvas.greenComponent),
+                                   (panel.blueComponent, canvas.blueComponent)] {
             XCTAssertEqual(actual, expected, accuracy: 0.06)
         }
     }
@@ -1214,24 +1187,24 @@ final class PresentationDataTests: XCTestCase {
 
     func testRecordsPageItemsKeepTheirSlotCountAndSemanticIDsWhilePaging() {
         XCTAssertEqual(
-            RecordsView.PageItem.make(page: 0, pageCount: 5),
+            LedgerPagination.PageItem.make(page: 0, pageCount: 5),
             [.page(0), .page(1), .page(2), .page(3), .page(4)]
         )
         XCTAssertEqual(
-            RecordsView.PageItem.make(page: 2, pageCount: 10),
+            LedgerPagination.PageItem.make(page: 2, pageCount: 10),
             [.page(0), .page(1), .page(2), .page(3), .page(4), .trailingEllipsis, .page(9)]
         )
         XCTAssertEqual(
-            RecordsView.PageItem.make(page: 4, pageCount: 10),
+            LedgerPagination.PageItem.make(page: 4, pageCount: 10),
             [.page(0), .leadingEllipsis, .page(3), .page(4), .page(5), .trailingEllipsis, .page(9)]
         )
         XCTAssertEqual(
-            RecordsView.PageItem.make(page: 7, pageCount: 10),
+            LedgerPagination.PageItem.make(page: 7, pageCount: 10),
             [.page(0), .leadingEllipsis, .page(5), .page(6), .page(7), .page(8), .page(9)]
         )
         for count in [2, 7, 8, 10, 1_000_000] {
             for page in [0, 1, count / 2, count - 2, count - 1] {
-                let items = RecordsView.PageItem.make(page: page, pageCount: count)
+                let items = LedgerPagination.PageItem.make(page: page, pageCount: count)
                 XCTAssertEqual(items.count, min(count, 7))
                 XCTAssertEqual(Set(items).count, items.count)
                 XCTAssertTrue(items.contains(.page(page)))
@@ -1355,9 +1328,13 @@ final class PresentationDataTests: XCTestCase {
             XCTAssertLessThanOrEqual(cost.convert(cost.bounds, to: list).maxX, width - 10)
             XCTAssertGreaterThanOrEqual(cost.bounds.width, cost.intrinsicContentSize.width)
             let icons = cell.subviews.compactMap { $0 as? NSImageView }.filter { !$0.isHidden }
-            XCTAssertEqual(icons.count, 2)
+            let paired = width < 710
+            let side: CGFloat = paired ? 18 : 14
+            XCTAssertEqual(icons.count, paired ? 1 : 2)
             XCTAssertTrue(icons.allSatisfy { $0.image?.isTemplate == true && $0.contentTintColor == NSColor.labelColor })
-            XCTAssertTrue(icons.allSatisfy { $0.bounds.size == NSSize(width: 14, height: 14) })
+            XCTAssertTrue(icons.allSatisfy { $0.bounds.size == NSSize(width: side, height: side) })
+            for icon in icons { XCTAssertEqual(icon.frame.midY, cell.bounds.midY, accuracy: 0.5) }
+            XCTAssertTrue(cell.accessibilityLabel()?.contains(record.model) == true)
         }
         // Leave room around the list, as in the dashboard. AppKit clips a window's root view.
         list.frame = host.bounds.insetBy(dx: 12, dy: 12)

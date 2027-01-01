@@ -21,6 +21,8 @@ python3 script/release_notes.py "$NOTES"
 python3 -m unittest discover -s script/tests -p 'test_*release*.py'
 ```
 
+构建和签名后，检查 `Contents/Helpers` 中的 `tokenory`、`CodexBarCLI` 与 `CodexBar_CodexBarCore.bundle`。核对三者的签名、应用资源中的 CodexBar 许可和第三方声明。在没有独立 CodexBar 配置的环境核对内置服务清单，不用真实密钥作打包测试。
+
 检查真实窗口和升级行为，记录通过项、未验证项及影响。
 
 - 对照中文和英文、浅色和深色、宽窄屏幕。检查长内容可滚动，末项完整可见，空组不占位。

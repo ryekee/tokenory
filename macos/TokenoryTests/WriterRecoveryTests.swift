@@ -1,5 +1,5 @@
 // [INPUT]: Bundled helper and a temporary ledger with an independently held writer.lock.
-// [OUTPUT]: Check centered recovery in both appearances, hidden HUD recovery, startup retry, newer ledger guidance, date navigation restoration, delayed guidance, automatic reopening, retry and cancellation at quit.
+// [OUTPUT]: Check centered, content-sized recovery actions in both appearances, hidden HUD recovery, startup retry, newer ledger guidance, date navigation restoration, delayed guidance, automatic reopening, retry and cancellation at quit.
 import AppKit
 import XCTest
 @testable import Tokenory
@@ -171,8 +171,12 @@ final class WriterRecoveryTests: XCTestCase {
             let primary = try XCTUnwrap(buttons.first { $0.title == L("action.retry") })
             let help = try XCTUnwrap(buttons.first { $0.title == L("ledger.help") })
             XCTAssertNotNil(primary.bezelColor)
-            XCTAssertTrue(help.isBordered)
-            XCTAssertEqual(help.controlSize, .small)
+            XCTAssertNil(help.bezelColor)
+            for button in [primary, help] {
+                XCTAssertTrue(try XCTUnwrap(button as? WorkspaceButton).isWorkspaceAction)
+                XCTAssertEqual(button.frame.height, WorkspaceLayout.controlHeight, accuracy: 0.5)
+                XCTAssertEqual(button.frame.width, WorkspaceBezel.actionWidth(button.title), accuracy: 0.5)
+            }
             XCTAssertLessThan(primary.convert(primary.bounds, to: recovery).maxY, help.convert(help.bounds, to: recovery).minY)
             for key in ["action.retry", "ledger.help"] {
                 let button = try XCTUnwrap(buttons.first { $0.title == L(key) })

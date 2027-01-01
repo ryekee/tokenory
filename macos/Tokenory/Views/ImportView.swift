@@ -1,6 +1,6 @@
 // [INPUT]: 接收导入预览、采集状态和来源覆盖记录。
-// [OUTPUT]: 扫描中保持刷新箭头原位旋转。自动识别导入格式，在卡片内展示结果和可展开的导入历史。按设备展示来源，按需展开诊断；导出失败后重新选择位置，导入预览过期后自动重读，写入需再次确认，撤销失败只标记对应批次。
-// [POS]: 数据与同步页提供历史导入，采集与来源页共用一次来源读取并按设备展示用量。
+// [OUTPUT]: 诊断项共用辅助文字样式，按实际字体测量导出范围，扫描中保持刷新箭头原位旋转。自动识别导入格式，在卡片内展示结果和可展开的导入历史。每台设备在列头标明 Tokens，按需展开诊断；导出失败后重新选择位置，导入预览过期后自动重读，写入需再次确认，撤销失败只标记对应批次。
+// [POS]: 数据与同步页提供历史导入，采集与来源页按设备展示用量，复用订阅的状态和展开方式。仅支持同步的账本展示远端设备区。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import Observation
@@ -211,7 +211,7 @@ extension PrefSession {
         } else {
             headerAction = Pref.button(L("import.choose"), enabled: !busy, choose)
         }
-        var header: [NSView] = [Pref.text(L("nav.imports"), size: 12, weight: .semibold)]
+        var header: [NSView] = [Pref.text(L("nav.imports"), weight: .semibold)]
         if let failure = draft.failure, failure.operation == .preview {
             header += [Pref.note(failure.operation.failureTitle), Pref.issueInfo(failure.detail)]
         } else if draft.refreshedPreview, draft.preview != nil, draft.failure == nil {
@@ -226,13 +226,13 @@ extension PrefSession {
             }
             rows.append(Pref.row([Pref.note(failure.operation.failureTitle + " · " + failure.detail), retry]))
         } else if let preview = draft.preview {
-            rows += [Pref.divider(), previewDetails(preview)]
+            rows.append(previewDetails(preview))
         } else if let issue = sourceWarning() { rows.append(issue) }
         let batches = store.sources["batches"].array
         if !batches.isEmpty, draft.preview == nil {
-            rows += [Pref.divider(), Pref.disclosure(L("import.batches"), open: showBatches) { [self] in
+            rows.append(Pref.disclosure(L("import.batches"), open: showBatches) { [self] in
                 showBatches.toggle()
-            }]
+            })
             if showBatches {
                 for batch in batches {
                     let source = sourceDisplayName(batch["preview"]["source"].string ?? "")
@@ -243,7 +243,7 @@ extension PrefSession {
                     let failed = draft.failure?.operation == .undo && draft.failedBatch != nil && batch["id"].string == draft.failedBatch
                     let statusLine = Pref.note(failed ? L("import.undo_failed") : status, size: 11)
                     if failed { statusLine.toolTip = draft.failure?.detail; statusLine.setAccessibilityHelp(draft.failure?.detail) }
-                    var elements: [NSView] = [Pref.column([Pref.text(source), Pref.note(dates, size: 11), statusLine], gap: 4)]
+                    var elements: [NSView] = [Pref.column([Pref.text(source), Pref.note(dates, size: 11), statusLine], gap: WorkspaceLayout.captionGap)]
                     if active, let id = batch["id"].string {
                         elements.append(Pref.button(L(failed ? "import.retry_undo" : "import.undo"), enabled: !busy) { [self] in
                             Pref.confirm(window, title: L("import.confirm_undo"), detail: LF("import.undo_scope", source, dates),
@@ -254,7 +254,7 @@ extension PrefSession {
                 }
             }
         }
-        return Pref.card(rows)
+        return Pref.options(rows)
     }
 
     private func previewDetails(_ preview: ImportPreview) -> NSView {
@@ -262,7 +262,7 @@ extension PrefSession {
         if let file = draft.previewFile { rows.append(Pref.text(file.lastPathComponent, size: 12, color: .secondaryLabelColor)) }
         let total = Pref.text(preview.tokens.formatted(.number.locale(Localization.locale)))
         total.font = DisplayNumberFont.native(size: 17)
-        rows.append(Pref.row([total, Pref.text("tokens", size: 17), Pref.space()], gap: 5))
+        rows.append(Pref.row([total, Pref.text("tokens", size: 17), Pref.space()], gap: WorkspaceLayout.captionGap))
         rows.append(Pref.note(LF("import.summary", Localization.dateRange(preview.start, preview.end), preview.dayCount, preview.rowCount)))
         func check(_ title: String, _ keyPath: ReferenceWritableKeyPath<ImportDraft, Bool>) -> NSView {
             let control = PrefButton(title) { [draft] button in draft[keyPath: keyPath] = button.state == .on }
@@ -296,7 +296,7 @@ extension PrefSession {
                     Pref.text(clientName(conflict.client), weight: .medium),
                     Pref.note(Localization.day(conflict.date), size: 11),
                     Pref.note(LF("import.compare", compactTokens(conflict.existingTokens), compactTokens(conflict.incomingTokens)), size: 11)
-                ], gap: 3)
+                ], gap: WorkspaceLayout.captionGap)
                 let options = [(LF("import.existing", sourceDisplayName(conflict.existingSource)), "existing"), (L("import.incoming"), "imported")]
                 let radios = options.map { title, value in
                     let radio = PrefButton(title) { [draft] _ in draft.choices[conflict.id] = value }
@@ -308,7 +308,7 @@ extension PrefSession {
                     if radio.state == .on { radio.contentTintColor = WorkspaceStyle.selection }
                     return radio
                 }
-                let buttons = Pref.column(radios, gap: 4)
+                let buttons = Pref.column(radios, gap: WorkspaceLayout.captionGap)
                 buttons.setHuggingPriority(.required, for: .horizontal)
                 rows.append(Pref.row([BrandIcon(name: conflict.client, kind: .tool, size: 14).sized(14, 14), identity, buttons]))
             }
@@ -319,21 +319,22 @@ extension PrefSession {
             Pref.activity(draft.operation == .apply),
             Pref.button(L("import.apply"), enabled: accepted && !busy, prominent: true) { [self] in apply(preview) }
         ]))
-        return Pref.column(rows, gap: 12)
+        return Pref.column(rows)
     }
 
     func collectionCards() -> [NSView] {
-        [
+        var cards: [NSView] = [
             PrefRegion { [self] in collectionOptions() },
             pathCard(),
-            PrefRegion { [self] in localDevice() },
-            PrefRegion { [self] in remoteDevices() },
-            PrefRegion { [self] in supportedAndExport() }
+            PrefRegion { [self] in localDevice() }
         ]
+        if store.cloud.availableForLedger { cards.append(PrefRegion { [self] in remoteDevices() }) }
+        cards.append(PrefRegion { [self] in supportedAndExport() })
+        return cards
     }
 
     private func deviceLabel(_ name: String, detail: String) -> NSView {
-        Pref.row([DesktopSymbol(.device, size: 18).sized(18, 18), Pref.text(name, size: 12, weight: .semibold),
+        Pref.row([DesktopSymbol(.device, size: 18).sized(18, 18), Pref.text(name, weight: .semibold),
                   Pref.note(detail, size: 11), Pref.space()])
     }
 
@@ -373,42 +374,70 @@ extension PrefSession {
             Pref.pin(image, in: scan, x: 6, y: 6)
         }
         let device = deviceLabel(store.localDeviceName, detail: L("cloud.overview.local"))
-        var rows: [NSView] = [Pref.row([device, sourceWarning() ?? scan])]
+        let header: NSView
+        if let warning = sourceWarning() {
+            header = Pref.row([device, warning])
+        } else {
+            // Center the 28 pt scan target over the 12 pt disclosure glyphs.
+            // The numeric column then shares its trailing edge with the heading.
+            let column = Pref.text(L("usage.tokens"), size: 12, color: WorkspaceStyle.subtext)
+            column.setAccessibilityIdentifier("settings-source-tokens")
+            column.isHidden = store.sources["coverage"].array.isEmpty
+            let line = Pref.row([Pref.row([device, column]), scan], gap: 0)
+            line.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: -8)
+            header = line
+        }
+        var rows: [NSView] = [header]
         if store.sources == .null, store.sourcesError == nil {
             rows.append(Pref.row([Pref.activity(), Pref.note(L("usage.loading")), Pref.space()]))
         }
         if store.sources != .null {
             let groups = LocalSourceGroup.collect(scan: store.status?.lastScan?.sources ?? [], coverage: store.sources["coverage"].array)
-            if groups.isEmpty { rows.append(Pref.note(L("source.empty"), size: 13)) }
-            else {
-                var tools: [NSView] = []
-                for group in groups {
-                    if !tools.isEmpty { tools.append(Pref.divider()) }
-                    tools.append(localTool(group))
-                }
-                rows.append(Pref.column(tools, gap: 5))
+            let pending = store.status?.lastScan == nil && !store.scanInProgress
+            if groups.isEmpty {
+                rows.append(Pref.note(L(pending ? "source.scan_pending" : "source.empty"), size: 12))
+            } else {
+                for group in groups { rows.append(localTool(group)) }
+                if pending { rows.append(Pref.note(L("source.scan_pending"), size: 12)) }
             }
-            if store.status?.lastScan == nil, !store.scanInProgress { rows.append(Pref.note(L("source.scan_pending"), size: 11)) }
         }
-        return Pref.card(rows)
+        return Pref.options(rows)
     }
 
     private func localTool(_ group: LocalSourceGroup) -> NSView {
         let name = clientName(group.id)
-        var summary: [NSView] = [Pref.brand(group.id, .tool, title: name)]
+        let badge = PrefServiceIcon(group.id, kind: .tool)
+        var summary: [NSView] = [badge, Pref.text(name, weight: .medium)]
+        var description: [String] = []
         if let scan = group.scan {
-            let status = L(scan.status == "ok" ? "source.ok" : scan.status == "partial" ? "status.partial" : "source.empty")
-            summary.append(Pref.text(status, size: 11, color: scan.status == "partial" || !scan.errors.isEmpty ? WorkspaceStyle.warning : .secondaryLabelColor))
+            let needsAttention = scan.status == "partial" || !scan.errors.isEmpty
+            if needsAttention {
+                summary.append(Pref.text(L("status.partial_short"), size: 12, weight: .medium, color: WorkspaceStyle.warning))
+                description.append(L("status.partial"))
+            } else {
+                badge.showStatus(current: scan.status == "ok")
+                description.append(L(scan.status == "ok" ? "source.ok" : "source.empty"))
+            }
         }
         summary.append(Pref.space())
         if !group.coverage.isEmpty {
-            summary.append(Pref.text(LF("source.counted", compactTokens(group.selectedTokens)), size: 12, color: .secondaryLabelColor))
+            let amount = compactTokens(group.selectedTokens)
+            let value = Pref.text(amount, size: 12.5, color: WorkspaceStyle.subtext)
+            value.setAccessibilityIdentifier("settings-source-tokens-" + group.id)
+            summary.append(value)
+            description.append(LF("source.counted", amount))
+        } else if group.scan?.status != "ok", group.scan?.errors.isEmpty != false, group.scan?.status != "partial" {
+            summary.append(Pref.text(L("source.empty"), size: 12.5, color: WorkspaceStyle.subtext))
         }
         let open = expandedTools.contains(group.id)
-        let button = Pref.disclosure(name, label: Pref.row(summary, gap: 10), open: open, chevron: false) { [self] in
+        let header = PrefDisclosure(name, label: Pref.row(summary), open: open) { [self] in
             if !expandedTools.insert(group.id).inserted { expandedTools.remove(group.id) }
         }
-        guard open else { return button }
+        let help = description.joined(separator: " · ")
+        header.button.setAccessibilityIdentifier("settings-local-source-" + group.id)
+        header.button.setAccessibilityHelp(help)
+        header.button.toolTip = help
+        guard open else { return header }
         var details: [NSView] = []
         if let scan = group.scan {
             details.append(Pref.note(LF("source.files", scan.files, scan.records), size: 11))
@@ -433,36 +462,40 @@ extension PrefSession {
             saved.alignment = .right
             selected.setContentCompressionResistancePriority(.required, for: .horizontal)
             saved.setContentCompressionResistancePriority(.required, for: .horizontal)
-            let counts = Pref.column([selected, saved], gap: 3)
+            let counts = Pref.column([selected, saved], gap: WorkspaceLayout.captionGap)
             counts.setHuggingPriority(.required, for: .horizontal)
-            details.append(Pref.row([Pref.column([Pref.text(name, size: 12), Pref.note(dates, size: 11)], gap: 3), counts]))
+            details.append(Pref.row([Pref.column([Pref.text(name, size: 12), Pref.note(dates, size: 11)], gap: WorkspaceLayout.captionGap), counts]))
         }
-        let inner = NSView()
-        Pref.pin(Pref.column(details, gap: 10), in: inner, x: 16, y: 5)
-        return Pref.column([button, inner], gap: 3)
+        header.setEditor(Pref.column(details, gap: Pref.controlGap), indent: 21 + Pref.controlGap)
+        return header
     }
 
     private func remoteDevices() -> NSView {
         var cards: [NSView] = []
         for device in store.cloud.sources {
             let date = device.updatedAt.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: Localization.locale))
-            var rows = [deviceLabel(device.name, detail: LF("source.updated", date))]
+            let label = deviceLabel(device.name, detail: LF("source.updated", date))
+            let column = Pref.text(L("usage.tokens"), size: 12, color: WorkspaceStyle.subtext)
+            column.isHidden = device.clients.isEmpty
+            var rows: [NSView] = [Pref.row([label, column])]
             if device.clients.isEmpty { rows.append(Pref.note(L("source.empty"), size: 13)) }
             for client in device.clients {
-                rows.append(Pref.row([Pref.brand(client.key, .tool, title: clientName(client.key)), Pref.space(),
-                                      Pref.text(LF("source.counted", compactTokens(client.summary.tokens)), size: 12, color: .secondaryLabelColor)]))
+                let value = Pref.text(compactTokens(client.summary.tokens), size: 12.5, color: WorkspaceStyle.subtext)
+                value.toolTip = LF("source.counted", client.summary.tokens.formatted(.number.locale(Localization.locale)))
+                value.setAccessibilityHelp(value.toolTip)
+                rows.append(Pref.row([Pref.brand(client.key, .tool, title: clientName(client.key)), Pref.space(), value]))
             }
-            cards.append(Pref.card(rows))
+            cards.append(Pref.options(rows))
         }
         if cards.isEmpty {
-            if let message = store.cloud.message { cards.append(Pref.card([Pref.note(message, size: 11, selectable: true)])) }
+            if let message = store.cloud.message { cards.append(Pref.options([Pref.note(message, selectable: true)])) }
             else if store.cloud.busy && store.cloud.enabled {
-                cards.append(Pref.card([Pref.row([Pref.activity(), Pref.note(L("source.syncing"), size: 11), Pref.space()])]))
+                cards.append(Pref.options([Pref.row([Pref.activity(), Pref.note(L("source.syncing")), Pref.space()])]))
             } else {
-                cards.append(Pref.card([Pref.note(L(store.cloud.enabled ? "source.no_remote_devices" : "source.sync_off"), size: 11)]))
+                cards.append(Pref.options([Pref.note(L(store.cloud.enabled ? "source.no_remote_devices" : "source.sync_off"))]))
             }
-        } else if !store.cloud.enabled { cards.append(Pref.card([Pref.note(L("source.sync_paused"), size: 11)])) }
-        return Pref.column(cards)
+        } else if !store.cloud.enabled { cards.append(Pref.options([Pref.note(L("source.sync_paused"))])) }
+        return Pref.column(cards, gap: Pref.cardGap)
     }
 
     private func supportedAndExport() -> NSView {
@@ -472,11 +505,10 @@ extension PrefSession {
                 showSupportedClients.toggle()
             }]
             if showSupportedClients {
-                rows.append(Pref.note(L("source.local_inputs")))
-                rows.append(PrefClientGrid(clients: store.clients))
-                rows.append(Pref.note(L("source.wrapper_clients"), size: 11))
+                rows.append(Pref.column([Pref.note(L("source.local_inputs")), PrefClientGrid(clients: store.clients),
+                                         Pref.note(L("source.wrapper_clients"), size: 11)]))
             }
-            cards.append(Pref.card(rows, gap: 10))
+            cards.append(Pref.options(rows))
         }
         var info: [NSView] = [Pref.note(L("export.scope_note"), size: 11)]
         var filters: [(String, String)] = [("field.date", exportDateRange)]
@@ -486,19 +518,18 @@ extension PrefSession {
         if let source = store.filter.source { filters.append(("field.source", sourceDisplayName(source))) }
         if let start = store.filter.timestampFromMs { filters.append(("export.time_from", exportTime(start))) }
         if let end = store.filter.timestampToMs { filters.append(("export.time_to", exportTime(end))) }
-        let width = filters.map { (L($0.0) as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11)]).width }.max() ?? 0
+        let width = filters.map { WorkspaceType.width(L($0.0), font: WorkspaceType.annotation) }.max() ?? 0
         let rows = filters.map { key, title -> NSView in
-            let label = Pref.text(L(key), size: 11, color: .secondaryLabelColor, selectable: true)
-            label.widthAnchor.constraint(equalToConstant: ceil(width) + 2).isActive = true
-            return Pref.row([label, Pref.text(title, size: 11, wrap: true, selectable: true)], gap: 16, top: true)
+            let label = Pref.text(L(key), font: WorkspaceType.annotation, color: .secondaryLabelColor, selectable: true)
+            label.widthAnchor.constraint(equalToConstant: width + 2 * WorkspaceLayout.fieldInset).isActive = true
+            return Pref.row([label, Pref.text(title, size: 11, wrap: true, selectable: true)], gap: WorkspaceLayout.section, top: true)
         }
         let note = exportState.failure.map { $0.format.uppercased() + " " + L("export.failed") + " · " + $0.detail } ?? exportState.notice ?? L("export.note")
-        info += [Pref.column(rows, gap: 4), Pref.note(note, size: 11, selectable: true)]
+        info += [Pref.column(rows, gap: WorkspaceLayout.captionGap), Pref.note(note, size: 11, selectable: true)]
         let menu = Pref.menu(L("export.action"), enabled: !busy && store.connected,
                              actions: [("JSON", { [self] in export("json") }), ("CSV", { [self] in export("csv") })])
-        let exportRows = [Pref.row([Pref.column(info, gap: 10), Pref.activity(exportState.inProgress), menu], top: true)]
-        cards.append(Pref.card(exportRows, gap: 12))
-        return Pref.column(cards)
+        cards.append(Pref.options([Pref.row([Pref.column(info, gap: Pref.controlGap), Pref.activity(exportState.inProgress), menu])]))
+        return Pref.column(cards, gap: Pref.cardGap)
     }
 }
 

@@ -1,5 +1,5 @@
 // [INPUT]: A localized reporting calendar and a copy of the selected date range.
-// [OUTPUT]: Two-month editing, immediate presets and explicit commit or cancellation.
+// [OUTPUT]: A two-month range editor with instant presets and the shared cancel/apply actions.
 // [POS]: Native toolbar presentation. Only applying writes a custom range to the store.
 import AppKit
 
@@ -124,15 +124,15 @@ private final class DateRangePopover: TopView {
         let line = UI.rule()
         line.frame = NSRect(x: 18, y: 313, width: 624, height: 1)
         addSubview(line)
-        let cancel = ActionButton(L("action.cancel"), action: close)
+        let cancel = ActionButton.command(L("action.cancel"), action: close)
         cancel.keyEquivalent = "\u{1b}"
-        let apply = ActionButton(L("action.apply")) { [weak self] in
+        let apply = ActionButton.command(L("action.apply"), prominent: true) { [weak self] in
             guard let self else { return }
             self.close()
             store.selectCustomDateRange(self.draft.start...self.draft.end)
         }
         apply.keyEquivalent = "\r"
-        let footer = UI.row([range, UI.gap(), cancel, apply], gap: 10)
+        let footer = UI.row([range, UI.gap(), cancel, apply], gap: WorkspaceLayout.related)
         footer.frame = NSRect(x: 18, y: 326, width: 624, height: 28)
         addSubview(footer)
         shift(0)

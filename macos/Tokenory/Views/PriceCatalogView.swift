@@ -1,5 +1,5 @@
 // [INPUT]: Prepared rates, selected scope and the ledger's used model identities.
-// [OUTPUT]: Stable rate controls and explicit preview recovery, grouped native rate rows and a searchable model picker.
+// [OUTPUT]: Compact rate actions, a searchable workspace selector, provider disclosures and in-place preview recovery.
 // [POS]: The model picker sorts once away from the main actor and reuses rows while typing.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -16,33 +16,35 @@ extension PrefSession {
     private func priceActions() -> NSView {
         let retryPreview = priceFailure.map { $0.stage != .refresh } ?? false
         let refresh = Pref.button(L(retryPreview ? "price.preview_again" : "price.refresh"),
-                                  enabled: !busy && priceReview == nil, refreshPricesAndPreview)
+                                  enabled: !busy && priceReview == nil,
+                                  states: [L("price.refresh"), L("price.preview_again")], refreshPricesAndPreview)
         let header: [NSView] = [
             Pref.explanation(L("price.automatic"), L("price.explanation"),
                              feedback: priceFailure.map { $0.title + " · " + $0.detail } ?? priceNotice, selectable: true),
             Pref.activity(pricingBusy && priceReview == nil), refresh
         ]
-        var rows: [NSView] = [Pref.row(header, gap: 10, top: true)]
+        var rows: [NSView] = [Pref.row(header)]
         if let review = priceReview {
-            rows.append(Pref.divider())
+            var details: [NSView] = []
             let estimate = review.estimate
-            if review.usesSavedRates { rows.append(Pref.note(L("price.refresh_fallback"))) }
-            rows.append(Pref.text(LF("price.preview_summary", estimate.records, usd(estimate.before), usd(estimate.after)), size: 12, wrap: true))
-            if estimate.unpricedTokens > 0 { rows.append(Pref.note(LF("price.preview_unpriced", compactTokens(estimate.unpricedTokens)))) }
-            rows.append(Pref.row([
-                Pref.space(), Pref.button(L("action.cancel"), enabled: !pricingBusy) { [self] in priceReview = nil },
-                Pref.activity(pricingBusy),
+            if review.usesSavedRates { details.append(Pref.note(L("price.refresh_fallback"))) }
+            details.append(Pref.text(LF("price.preview_summary", estimate.records, usd(estimate.before), usd(estimate.after)), size: 12, wrap: true))
+            if estimate.unpricedTokens > 0 { details.append(Pref.note(LF("price.preview_unpriced", compactTokens(estimate.unpricedTokens)))) }
+            details.append(Pref.row([
+                Pref.space(), Pref.activity(pricingBusy),
+                Pref.button(L("action.cancel"), enabled: !pricingBusy) { [self] in priceReview = nil },
                 Pref.button(L("price.apply"), enabled: !busy, prominent: true) { [self] in applyReprice(estimate) }
             ]))
+            rows.append(Pref.column(details))
         }
-        return Pref.card(rows)
+        return Pref.options(rows)
     }
 
     private func priceCatalog() -> NSView {
         let catalog = store.priceCatalog
         var rows: [NSView] = [Pref.disclosure(L("price.rates"), open: ratesExpanded) { [self] in ratesExpanded.toggle() }]
         if ratesExpanded, let catalog {
-            let picker = PrefScopeButton("", action: {})
+            let picker = WorkspaceMenuButton(selectionTitle(catalog), action: {})
             picker.invoke = { [weak picker, self] in
                 guard let picker else { return }
                 let options = PrefModelPicker(prefs: self, catalog: catalog)
@@ -55,22 +57,20 @@ extension PrefSession {
             picker.setAccessibilityValue(selectionTitle(catalog))
             picker.alignment = .left
             picker.lineBreakMode = .byTruncatingMiddle
-            let value = Pref.text(selectionTitle(catalog))
-            picker.toolTip = value.stringValue
-            let chevron = Pref.symbol("chevron.down", size: 10)
-            let label = Pref.row([value, chevron])
-            let inset: CGFloat = 12
-            Pref.pin(label, in: picker, x: inset)
-            let labelWidth = ceil(value.intrinsicContentSize.width + chevron.fittingSize.width + label.spacing)
-            let width = picker.widthAnchor.constraint(equalToConstant: max(264, labelWidth + 2 * inset))
-            width.priority = .defaultHigh
-            width.isActive = true
+            picker.toolTip = picker.title
+            Pref.fitControl(picker, width: selectedModel == nil ? Pref.menuWidth : Pref.wideMenuWidth)
             let units = Pref.note(L("price.rate_units"), size: 11)
-            units.setContentCompressionResistancePriority(.required, for: .horizontal)
-            rows.append(Pref.row([units, picker], gap: 12))
+            rows.append(Pref.row([units, picker]))
             let providers = filtered(catalog)
-            if providers.isEmpty { rows.append(Pref.note(L("filter.no_models"), size: 13)) }
-            else { rows.append(PrefProviderList(providers, prefs: self)) }
+            if providers.isEmpty && !catalog.providers.isEmpty && usedOnly && selectedModel == nil {
+                let showAll = Pref.button(L("price.show_all")) { [self] in usedOnly = false }
+                showAll.setAccessibilityIdentifier("price-show-all")
+                rows.append(Pref.row([Pref.note(L("price.no_used_models"), size: 13), showAll]))
+            } else if providers.isEmpty {
+                rows.append(Pref.note(L("filter.no_models"), size: 13))
+            } else {
+                rows.append(PrefProviderList(providers, prefs: self))
+            }
         } else if ratesExpanded, catalogLoadFailed {
             rows.append(Pref.retryRow(L("price.load_failed"), action: Pref.button(L("action.retry"), enabled: !busy) { [self] in
                 Task { await loadPriceCatalog() }
@@ -78,7 +78,7 @@ extension PrefSession {
         } else if ratesExpanded, store.error == nil {
             rows.append(Pref.row([Pref.activity(), Pref.note(L("usage.loading")), Pref.space()]))
         }
-        var cards = [Pref.card(rows, gap: 16)]
+        var cards = [Pref.options(rows)]
         if let missing = catalog?.missing, !missing.isEmpty {
             var missingRows: [NSView] = [
                 Pref.disclosure(LF("price.missing_models", missing.count), open: missingExpanded) { [self] in missingExpanded.toggle() }
@@ -91,9 +91,9 @@ extension PrefSession {
                     missingRows.append(Pref.row([Pref.brand(entry["model"].string ?? "", .model), Pref.space(), tokens]))
                 }
             }
-            cards.append(Pref.card(missingRows, gap: 10))
+            cards.append(Pref.options(missingRows))
         }
-        return Pref.column(cards)
+        return Pref.column(cards, gap: Pref.cardGap)
     }
 
     private func selectionTitle(_ catalog: PriceCatalogPresentation) -> String {
@@ -127,6 +127,7 @@ private final class PrefProviderList: TopView {
     private struct Item {
         let provider: PriceProviderGroup
         let button: PrefButton
+        let arrow: NSImageView
         var grid: PrefRateGrid?
     }
 
@@ -143,16 +144,18 @@ private final class PrefProviderList: TopView {
             button.isBordered = false
             button.hover = true
             button.alignment = .left
-            button.font = .systemFont(ofSize: 13, weight: .semibold)
+            button.font = WorkspaceType.row
             button.imagePosition = .imageLeading
             button.imageScaling = .scaleProportionallyDown
             button.setAccessibilityIdentifier("price-provider-" + provider.id)
             button.setAccessibilityLabel(provider.title)
+            let arrow = Pref.symbol("chevron.right", size: 10)
+            button.addSubview(arrow)
             addSubview(button)
-            entries.append(Item(provider: provider, button: button))
+            entries.append(Item(provider: provider, button: button, arrow: arrow))
             update(index)
         }
-        contentHeight = CGFloat(entries.count) * 46
+        contentHeight = CGFloat(entries.count) * Pref.rowHeight
         setContentCompressionResistancePriority(.required, for: .vertical)
         setContentHuggingPriority(.required, for: .vertical)
     }
@@ -168,6 +171,8 @@ private final class PrefProviderList: TopView {
     private func update(_ index: Int) {
         let provider = entries[index].provider
         let open = prefs.expandedProviders.contains(provider.id)
+        entries[index].arrow.image = UI.line(open ? .chevronDown : .chevronRight, size: 12)
+        entries[index].button.setAccessibilityExpanded(open)
         entries[index].button.setAccessibilityValue(L(open ? "state.expanded" : "state.collapsed"))
         entries[index].grid?.removeFromSuperview()
         let grid = open ? PrefRateGrid(provider) : nil
@@ -179,8 +184,9 @@ private final class PrefProviderList: TopView {
         super.layout()
         var y: CGFloat = 0
         for item in entries {
-            item.button.frame = CGRect(x: 0, y: y, width: bounds.width, height: 42)
-            y += 46
+            item.button.frame = CGRect(x: 0, y: y, width: bounds.width, height: Pref.rowHeight)
+            item.arrow.frame = NSRect(x: max(0, bounds.width - 12), y: (Pref.rowHeight - 12) / 2, width: 12, height: 12)
+            y += Pref.rowHeight
             if let grid = item.grid {
                 let width = max(1, bounds.width - 16)
                 let height = grid.height(for: width)
@@ -251,11 +257,11 @@ private final class PrefRateGrid: TopView {
 
     func height(for width: CGFloat) -> CGFloat {
         if let last = frames.last, last.width == width { return last.maxY }
-        let nameWidth = max(1, width - (hasSchedule ? 4 : 3) * 88 - 20)
+        let nameWidth = max(1, width - (hasSchedule ? 4 : 3) * 88 - 20 - 2 * WorkspaceLayout.fieldInset)
         func measure(_ string: String, width: CGFloat, size: CGFloat) -> CGFloat {
             let rect = (string as NSString).boundingRect(with: .init(width: width, height: .greatestFiniteMagnitude),
                                                          options: [.usesLineFragmentOrigin, .usesFontLeading],
-                                                         attributes: [.font: NSFont.systemFont(ofSize: size)])
+                                                         attributes: [.font: WorkspaceStyle.rounded(size)])
             return max(16, ceil(rect.height))
         }
         var y: CGFloat = 0
@@ -299,12 +305,12 @@ private final class PrefRateGrid: TopView {
             Pref.pin(Pref.note(text, size: 11), in: view, y: 6)
             return view
         case .link:
-            let link = Pref.button(L("price.official_page")) {
+            let link = PrefButton(L("price.official_page")) { _ in
                 if let url = URL(string: "https://api-docs.deepseek.com/quick_start/pricing/") { NSWorkspace.shared.open(url) }
             }
             link.isBordered = false
             link.alignment = .left
-            link.font = .systemFont(ofSize: 11)
+            link.font = WorkspaceType.annotation
             link.contentTintColor = .linkColor
             return link
         case .headings:
@@ -361,10 +367,6 @@ private final class PrefRateGrid: TopView {
         if !secondary { field.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular) }
         return field
     }
-}
-
-private final class PrefScopeButton: ActionButton {
-    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 }
 
 private final class PrefModelPicker: NSView, NSTableViewDataSource, NSTableViewDelegate {

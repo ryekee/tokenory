@@ -1,6 +1,8 @@
 # macos/
 > L2 | Parent: ../AGENTS.md
 
+订阅额度：project.yml 在构建阶段嵌入固定版本的 CodexBarCLI 与资源包。App/TokenoryApp.swift 在主进程把订阅导航定位到现有总览或设置，管理登录确认和通知。DashboardProcess.swift 将独立统计进程的打开请求交回主进程，启用订阅时交回统计窗口。
+
 project.yml: XcodeGen 源配置。LSEnvironment 在 AppKit 启动前启用紧凑内存分配。代理文档不进入应用资源。
 Tokenory/: AppKit 应用、状态、服务与资源。App/TokenoryApp.swift 管理 NSApplication、主菜单和独立窗口。App/AppAppearance.swift 统一管理应用外观，所有窗口跟随同一偏好。
 Tokenory/App/TokenoryLink.swift: 与移动端共用导航协议和回调约束。TokenoryApp.swift 在启动交接后处理外部 URL，只在目标窗口确认就绪后返回成功，第三方回调在可滚动的非模态窗口中逐次确认完整目标地址。已有应用级模态窗口时不再弹出确认。

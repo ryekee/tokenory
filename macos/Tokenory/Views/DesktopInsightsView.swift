@@ -1,5 +1,5 @@
 // [INPUT]: Selected usage, trailing week, measured request sizes and work time when this Mac is included.
-// [OUTPUT]: Stable readout and caption positions during insight retries, adjacent cost cards with period and full-month comparisons, plus a daily forecast area with accessible readings.
+// [OUTPUT]: A balanced grid with fixed row heights, bottom-aligned workspace retry controls and accessible comparisons and forecasts.
 // [POS]: Overview panel. The selected end date anchors the seven-day rhythm.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -33,48 +33,81 @@ private enum UsageInsightKind: String, CaseIterable {
 }
 
 final class DesktopInsightsView: OVSection {
-    static func height(wide: Bool, usage: Bool, work: Bool) -> CGFloat {
+    private static let tileHeight: CGFloat = 200
+    private static let top = 22 + OverviewSpacing.titleToCard
+    private static let gap = OverviewSpacing.insightGridGap
+
+    /// Keep the leading rows in place. When ten tiles would leave one orphan
+    /// under three columns, distribute the last four evenly over two rows.
+    private static func rowCounts(wide: Bool, usage: Bool, work: Bool) -> [Int] {
         let count = (usage ? UsageInsightKind.allCases.count : 0) + (work ? 1 : 0)
         let columns = wide ? 3 : 2
-        let rows = (count + columns - 1) / columns
-        return 36 + CGFloat(rows * 212) - 12
+        var rows = Array(repeating: columns, count: count / columns)
+        let tail = count % columns
+        if wide && tail == 1 && !rows.isEmpty {
+            rows[rows.count - 1] = 2
+            rows.append(2)
+        } else if tail > 0 {
+            rows.append(tail)
+        }
+        return rows
+    }
+
+    static func height(wide: Bool, usage: Bool, work: Bool) -> CGFloat {
+        let rows = rowCounts(wide: wide, usage: usage, work: work).count
+        return top + CGFloat(rows) * (tileHeight + gap) - gap
     }
 
     init(wide: Bool, insights: OverviewQueryState<DesktopUsageInsights>?, work: OverviewQueryState<AgentWorkReport>?,
          deviceName: String?, width: CGFloat? = nil) {
-        let columns = wide ? 3 : 2
-        let height = Self.height(wide: wide, usage: insights != nil, work: work != nil)
+        let counts = Self.rowCounts(wide: wide, usage: insights != nil, work: work != nil)
         let width = width ?? (wide ? 800 : 556)
-        let step = (width + 12) / CGFloat(columns)
-        let cell = step - 12
+        let height = Self.top + CGFloat(counts.count) * (Self.tileHeight + Self.gap) - Self.gap
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: height))
         title("overview.insights", glyph: .insights)
         var index = 0
-        func insert(_ view: OVInsightTile) {
-            place(view, CGFloat(index % columns) * step, 36 + CGFloat(index / columns) * 212, cell, 200)
-            index += 1
-        }
-        if let insights {
-            for kind in UsageInsightKind.allCases {
-                if case .loaded(let data) = insights { insert(UsageInsightCard(kind: kind, insights: data, width: cell)) }
-                else { insert(.status(kind.rawValue, glyph: kind.glyph, width: cell, state: insights, show: kind == .streak)) }
+        let kinds = UsageInsightKind.allCases
+        for (row, columns) in counts.enumerated() {
+            let step = (width + Self.gap) / CGFloat(columns)
+            let y = Self.top + CGFloat(row) * (Self.tileHeight + Self.gap)
+            for column in 0..<columns {
+                let x = (CGFloat(column) * step).rounded()
+                let cell = (CGFloat(column + 1) * step).rounded() - Self.gap - x
+                let tile: OVInsightTile
+                if let insights, index < kinds.count {
+                    let kind = kinds[index]
+                    if case .loaded(let data) = insights {
+                        tile = UsageInsightCard(kind: kind, insights: data, width: cell)
+                    } else {
+                        tile = .status(kind.rawValue, glyph: kind.glyph, width: cell, state: insights, show: kind == .streak)
+                    }
+                } else if let work {
+                    if case .loaded(let data) = work {
+                        tile = AgentWorkTimeView(report: data, deviceName: deviceName, width: cell)
+                    } else {
+                        tile = .status("work.title", glyph: .agentWork, width: cell, state: work, show: true)
+                    }
+                } else { continue }
+                place(tile, x, y, cell, Self.tileHeight)
+                index += 1
             }
-        }
-        if let work {
-            if case .loaded(let data) = work { insert(AgentWorkTimeView(report: data, deviceName: deviceName, width: cell)) }
-            else { insert(.status("work.title", glyph: .agentWork, width: cell, state: work, show: true)) }
         }
     }
     required init?(coder: NSCoder) { nil }
 }
 
 class OVInsightTile: OVInsightSurface {
-    private let heading: String
+    private let heading: NSAttributedString
     private let icon: NSImage
 
     init(titleKey: String, glyph: DesktopGlyph, width: CGFloat, help: String? = nil, title: String? = nil) {
         let name = title ?? L(titleKey)
-        heading = name
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        heading = NSAttributedString(string: name, attributes: [
+            .font: WorkspaceType.compactLabel, .foregroundColor: WorkspaceStyle.subtext,
+            .paragraphStyle: paragraph
+        ])
         icon = NativeImage.asset(glyph.assetName, size: glyph == .agentWork ? 14 : 16, template: false)
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: 200))
         surface = WorkspaceStyle.surface
@@ -95,18 +128,17 @@ class OVInsightTile: OVInsightSurface {
     // range change doesn't construct a second label and image view per tile.
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard dirtyRect.intersects(CGRect(x: 18, y: 18, width: bounds.width - 36, height: 16)) else { return }
+        guard dirtyRect.intersects(CGRect(x: 18, y: 18, width: bounds.width - 36, height: 17)) else { return }
         let frame = CGRect(x: 26 - icon.size.width / 2, y: 26 - icon.size.height / 2,
                            width: icon.size.width, height: icon.size.height)
         icon.draw(in: frame, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-        OVText.draw(heading, rect: CGRect(x: 40, y: 19, width: max(0, bounds.width - 58), height: 16),
-                    size: 11, weight: .medium)
+        heading.draw(in: CGRect(x: 40, y: 18, width: max(0, bounds.width - 58), height: 17))
     }
 
     @discardableResult func valueLabel(_ text: String) -> NSTextField {
-        let natural = (text as NSString).size(withAttributes: [.font: DisplayNumberFont.native(size: 15)]).width
-        let size = max(10.5, min(15, 15 * (bounds.width - 36) / max(1, natural)))
-        return label(text, 18, 40, bounds.width - 36, 22, color: WorkspaceStyle.text, font: DisplayNumberFont.native(size: size))
+        let natural = OVText.width(text, font: DisplayNumberFont.native(size: 17))
+        let size = max(10.5, min(17, 17 * (bounds.width - 36) / natural))
+        return label(text, 18, 40, bounds.width - 36, 24, color: WorkspaceStyle.text, font: DisplayNumberFont.native(size: size))
     }
 
     static func status<V>(_ key: String, glyph: DesktopGlyph, width: CGFloat, state: OverviewQueryState<V>, show: Bool) -> OVInsightTile {
@@ -114,21 +146,20 @@ class OVInsightTile: OVInsightSurface {
         guard show else { tile.valueLabel("—"); return tile }
         if case .failed(let message, let retry) = state {
             tile.valueLabel("—")
-            let detail = UI.label(message, 11, .regular, WorkspaceStyle.subtext, wrap: true)
+            let detail = UI.label(message, 12, .regular, WorkspaceStyle.subtext, wrap: true)
+            detail.font = WorkspaceType.caption
             detail.isSelectable = true
             detail.toolTip = message
-            let available = max(1, width - 36)
+            let inset = WorkspaceLayout.card
+            let available = max(1, width - 2 * inset)
             let height = ceil(detail.sizeThatFits(.init(width: available, height: 1000)).height)
-            let button = OVButton(L("action.retry"), action: retry)
-            button.bezelStyle = .rounded
-            button.controlSize = .small
-            button.isBordered = true
-            button.contentTintColor = nil
-            let buttonWidth = ceil(button.intrinsicContentSize.width) + 4
-            let titleWidth = (tile.heading as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium)]).width
-            let fitsHeader = 40 + titleWidth + 8 + buttonWidth <= width - 13
-            tile.place(detail, 18, 68, available, min(fitsHeader ? 114 : 84, height))
-            tile.place(button, fitsHeader ? width - 13 - buttonWidth : 13, fitsHeader ? 15 : 158, buttonWidth, 22)
+            let button = ActionButton.command(L("action.retry"), action: retry)
+            let size = button.intrinsicContentSize
+            let y = tile.bounds.height - inset - size.height
+            let start: CGFloat = 68
+            tile.place(detail, inset - WorkspaceLayout.fieldInset, start, available + 2 * WorkspaceLayout.fieldInset,
+                       min(y - WorkspaceLayout.related - start, height))
+            tile.place(button, width - inset - size.width, y, size.width, size.height)
             tile.setAccessibilityHelp(message)
         } else {
             let spinner = NSProgressIndicator()
@@ -192,8 +223,7 @@ private final class UsageInsightCard: OVInsightTile {
         switch kind {
         case .streak:
             valueLabel(LF(i.streakCurrent == 1 ? "insight.days_one" : "insight.days", i.streakCurrent))
-            if i.streakCurrent > 0 { caption(L("insight.streak_active")) }
-            caption(LF(i.streakLongest == 1 ? "insight.longest_history_one" : "insight.longest_history", i.streakLongest), i.streakCurrent > 0 ? 88 : 68)
+            caption(LF(i.streakLongest == 1 ? "insight.longest_history_one" : "insight.longest_history", i.streakLongest))
             if !i.streakDays.isEmpty { chartTitle = L("insight.recent_streak_days") }
             let step = min(22, (w + 4) / CGFloat(max(1, i.streakDays.count)))
             for (index, day) in i.streakDays.enumerated() {

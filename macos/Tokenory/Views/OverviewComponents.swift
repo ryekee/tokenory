@@ -1,5 +1,5 @@
 // [INPUT]: AppKit views in flipped document coordinates, invalidated by their owner.
-// [OUTPUT]: Measured text and reusable chart labels, layer-backed cards, animated icon controls and delayed pointer readouts.
+// [OUTPUT]: Rounded section labels, measured plot text, layer-backed cards, visible inset dividers, native controls and delayed pointer readouts.
 // [POS]: Shared primitives for the overview and its charts.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -29,7 +29,7 @@ class OVBox: NSView {
         super.layout()
         guard bordered, let layer else { return }
         layer.cornerCurve = .continuous
-        layer.shadowOpacity = dark ? 0 : 0.045
+        layer.shadowOpacity = WorkspaceStyle.cardShadowOpacity(dark: dark)
         layer.shadowOffset = CGSize(width: 0, height: 2)
         layer.shadowRadius = 6
         layer.shadowPath = CGPath(roundedRect: bounds, cornerWidth: corner, cornerHeight: corner, transform: nil)
@@ -37,12 +37,12 @@ class OVBox: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let surface else { return }
         guard bounds.width > 0, bounds.height > 0 else { return }
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), xRadius: corner, yRadius: corner)
+        let rect = bordered ? bounds.insetBy(dx: 0.25, dy: 0.25) : bounds
+        let path = NSBezierPath(roundedRect: rect, xRadius: corner, yRadius: corner)
         surface.setFill()
         path.fill()
         if bordered {
-            let stroke = dark ? NSColor.white.withAlphaComponent(0.085) : NSColor.black.withAlphaComponent(0.06)
-            stroke.setStroke()
+            WorkspaceStyle.cardBorder.setStroke()
             path.lineWidth = 0.5
             path.stroke()
         }
@@ -69,7 +69,8 @@ class OVBox: NSView {
         field.maximumNumberOfLines = 1
         field.cell?.usesSingleLineMode = true
         let rowHeight = field.intrinsicContentSize.height
-        return place(field, x - 2, round(y + (height - rowHeight) / 2), width + 4, rowHeight)
+        let inset = WorkspaceLayout.fieldInset
+        return place(field, x - inset, round(y + (height - rowHeight) / 2), width + 2 * inset, rowHeight)
     }
 
     @discardableResult
@@ -80,7 +81,7 @@ class OVBox: NSView {
     func title(_ key: String, glyph: DesktopGlyph, y: CGFloat = 0, note: String? = nil, trailing: Bool = false) {
         let title = L(key)
         place(DesktopSymbol(glyph, size: 22), 0, y, 22, 22)
-        let text = label(title, 30, y, bounds.width - 30, 22, size: 13, weight: .semibold, color: WorkspaceStyle.text)
+        let text = label(title, 30, y, bounds.width - 30, 22, color: WorkspaceStyle.text, font: WorkspaceType.heading)
         text.setAccessibilityRole(.init(rawValue: "AXHeading"))
         if let note {
             let start = text.intrinsicContentSize.width + 36
@@ -97,7 +98,7 @@ class OVBox: NSView {
     }
 
     func separator(at y: CGFloat, inset: CGFloat = 18) {
-        swatch(.separatorColor, inset, y, bounds.width - inset * 2, 0.5)
+        swatch(WorkspaceStyle.rowHairline, inset, y, bounds.width - inset * 2, 0.5, radius: 0)
     }
 
     func legend(_ entries: [(String, NSColor, CGFloat)], trailing: CGFloat, y: CGFloat) {
@@ -148,10 +149,9 @@ class OVCardSurface: OVBox {
     override func updateLayer() {
         guard let layer else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let stroke = dark ? NSColor.white.withAlphaComponent(0.085) : NSColor.black.withAlphaComponent(0.06)
             layer.cornerRadius = corner
             layer.backgroundColor = surface?.cgColor
-            layer.borderColor = stroke.cgColor
+            layer.borderColor = WorkspaceStyle.cardBorder.cgColor
             layer.borderWidth = 0.5
         }
     }
@@ -200,7 +200,11 @@ final class OVChartBitmap {
 
 enum OVText {
     static func width(_ text: String, _ size: CGFloat, weight: NSFont.Weight = .regular) -> CGFloat {
-        ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight)]).width) + 1
+        width(text, font: NSFont.systemFont(ofSize: size, weight: weight))
+    }
+
+    static func width(_ text: String, font: NSFont) -> CGFloat {
+        ceil((text as NSString).size(withAttributes: [.font: font]).width) + 1
     }
 
     static func draw(_ text: String, rect: CGRect, size: CGFloat = 10, color: NSColor = WorkspaceStyle.subtext,
@@ -266,29 +270,6 @@ final class OVButton: IconButton {
     }
     required init?(coder: NSCoder) { nil }
     @objc private func activateButton() { invoke() }
-}
-
-final class OVSegments: NSSegmentedControl {
-    private let select: (Int) -> Void
-    init(_ titles: [String], selected: Int, label: String, select: @escaping (Int) -> Void) {
-        self.select = select
-        super.init(frame: .zero)
-        segmentCount = titles.count
-        focusRingType = .none
-        selectedSegmentBezelColor = WorkspaceStyle.selection
-        let segmentWidth = titles.map { OVText.width($0, 13) + 24 }.max() ?? 66
-        for (index, title) in titles.enumerated() {
-            setLabel(title, forSegment: index)
-            setWidth(segmentWidth, forSegment: index)
-        }
-        selectedSegment = selected
-        setAccessibilityLabel(label)
-        target = self
-        action = #selector(change)
-        sizeToFit()
-    }
-    required init?(coder: NSCoder) { nil }
-    @objc private func change() { if selectedSegment >= 0 { select(selectedSegment) } }
 }
 
 /// All coordinates, including the chart mark to avoid, are local to the tracking view.

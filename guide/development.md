@@ -21,11 +21,20 @@ TOKENORY_CONFIGURATION=Debug ./script/build_and_run.sh
 
 两种本地构建都使用 ad-hoc 签名，应用内包含 Rust helper。工程由 XcodeGen 根据 [macos/project.yml](../macos/project.yml) 生成。修改工程配置时请编辑这个文件。
 
+## 内置订阅采集组件
+
+Xcode 的构建阶段调用 [embed_subscription_helper.py](../script/embed_subscription_helper.py)。首次构建按目标架构从 [CodexBar 0.88.3](https://github.com/steipete/CodexBar/releases/tag/v0.88.3) 下载 macOS CLI 归档。脚本验证固定的 SHA-256、版本和开发者签名，再把可执行文件与同版资源包一起放进应用的 `Contents/Helpers`。应用资源保留 MIT 许可、版本和第三方声明。独立安装的 CodexBar 不参与构建。
+
+可以先执行 `python3 script/embed_subscription_helper.py --arch arm64` 将归档缓存到 `.build/subscriptions`。后续构建会重新校验缓存。更新固定版本时需核对两个架构的发布摘要和签名、内置服务商清单、凭据字段、滚动时间窗和可能收费的查询，再运行打包和原生测试。
+
+0.88.3 的清单与命令行可用选项有差别。用空配置和测试值核对 `config set-cookie`，其中 DeepSeek、Sakana 和 Proton Lumo 的手动登录没有在清单中标出。DeepSeek 的 API 密钥需写入 `tokenAccounts` 并执行 `config validate`。检查 Kimi 的网页来源时，使用其站点选择与 `usage --source web`。
+
 ## 验证改动
 
 在仓库根目录运行。改过 worker 或 IPC 时，先重建 Debug helper，Xcode 才能复制到应用中。
 
 ```sh
+python3 -m unittest discover -s script/tests -p 'test_embed_subscription_helper.py'
 cargo test --manifest-path cli/Cargo.toml --workspace
 cargo clippy --manifest-path cli/Cargo.toml --workspace --all-targets -- -D warnings
 ./script/build.sh

@@ -1,5 +1,5 @@
 // [INPUT]: Bundled Kubai strips, actual buttons and a native window.
-// [OUTPUT]: Click-only playback, static layout, interruption and teardown checks.
+// [OUTPUT]: Click-only playback including the subscription ring, static layout, interruption and teardown checks.
 // [POS]: Motion contracts shared by toolbar, sidebar, settings and overview.
 import AppKit
 import XCTest
@@ -10,7 +10,8 @@ final class IconMotionTests: XCTestCase {
     func testAllControlStripsContainDistinctPoses() throws {
         let names = DesktopLineGlyph.allCases.map(\.assetName)
             + DashboardSection.allCases.map { $0.icon.assetName }
-            + SettingsSection.allCases.map { $0.icon.assetName } + [DesktopGlyph.globalSettings.assetName]
+            + SettingsSection.allCases.map { $0.icon.assetName }
+            + [DesktopGlyph.globalSettings.assetName, DesktopGlyph.subscriptions.assetName]
         for name in names {
             let image = try XCTUnwrap(NSImage(named: "Motion-" + name), name)
             let strip = try XCTUnwrap(image.cgImage(forProposedRect: nil, context: nil, hints: nil))

@@ -1,5 +1,5 @@
 // [INPUT]: Effective daily ledger aggregates in Beijing reporting dates.
-// [OUTPUT]: Calendar cells, habits and aligned model history with optional costs and a padded stacked peak. Model totals are computed once before ranking.
+// [OUTPUT]: Calendar cells, habits and aligned model history with optional costs and a padded stacked peak. Both raw totals are available together without computing a second chart.
 // [POS]: Pure presentation data. Dashboard navigation remembers the chosen metric without totals.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import Foundation
@@ -89,7 +89,9 @@ struct UsageHistory {
     let days: [ActivityDay]
     let series: [HistorySeries]
     let maximum: Double
-    let total: Double?
+    let totalTokens: Int64
+    let knownCost: Double?
+    var total: Double? { metric == .tokens ? Double(totalTokens) : knownCost }
     let unpricedTokens: Int64
     let metric: UsageMetric
     let average: Bool
@@ -125,8 +127,8 @@ struct UsageHistory {
         }
         days = newestFirst ? Array(calendarDays.reversed()) : calendarDays
         let costs = rows.compactMap(\.summary.knownEstimatedCostUsd)
-        total = metric == .tokens ? Double(rows.reduce(Int64(0)) { $0 + $1.summary.tokens })
-            : rows.isEmpty ? 0 : costs.isEmpty ? nil : costs.reduce(0, +)
+        totalTokens = ranked.reduce(0) { $0 + $1.tokens }
+        knownCost = rows.isEmpty ? 0 : costs.isEmpty ? nil : costs.reduce(0, +)
         unpricedTokens = rows.reduce(0) { $0 + $1.summary.unpricedTokens }
         let plottedSeries = series
         let peak = calendarDays.indices.reduce(0.0) { peak, index in

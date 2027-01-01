@@ -1,6 +1,6 @@
 // [INPUT]: Desktop version, local preview asset and the public App Store URL.
-// [OUTPUT]: Hover-only dismissal, Kubai Line controls and anchored AirDrop chooser, reversible copy-to-check motion and on-demand QR page.
-// [POS]: One panel serves the transient dashboard popover and the persistent mobile settings page.
+// [OUTPUT]: Shared row typography in settings, hover-only dismissal, Kubai Line controls and anchored AirDrop chooser, reversible copy-to-check motion and on-demand QR page.
+// [POS]: The dashboard popover keeps its heading. The inline panel uses the selected settings section as its title.
 import AppKit
 import CoreImage
 
@@ -131,7 +131,7 @@ final class MobileDownloadPanel: TopView, NSPopoverDelegate, NSSharingServiceDel
     private(set) var qr: NSImageView?
     var showingCode: Bool { !scanPage.isHidden }
 
-    init(pasteboard: NSPasteboard = .general, share: ((URL) -> Bool)? = nil) {
+    init(pasteboard: NSPasteboard = .general, inline: Bool = false, share: ((URL) -> Bool)? = nil) {
         super.init(frame: NSRect(x: 0, y: 0, width: 424, height: 336))
         addPhone()
         addSubview(home)
@@ -140,21 +140,28 @@ final class MobileDownloadPanel: TopView, NSPopoverDelegate, NSSharingServiceDel
 
         let icon = NSImageView(image: NSApp.applicationIconImage)
         icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.frame = NSRect(x: 83, y: 27, width: 70, height: 70)
+        icon.frame = NSRect(x: 83, y: inline ? 38 : 27, width: 70, height: 70)
         home.addSubview(icon)
-        let title = UI.label(L("mobile.title"), 15, .semibold)
-        title.alignment = .center
-        title.frame = NSRect(x: 0, y: 110, width: 236, height: 22)
-        home.addSubview(title)
+        if !inline {
+            let title = UI.label(L("mobile.title"), 15, .semibold)
+            title.alignment = .center
+            title.frame = NSRect(x: 0, y: 110, width: 236, height: 22)
+            home.addSubview(title)
+        }
         let detail = UI.label(L("mobile.description"), 12, .regular, .secondaryLabelColor, wrap: true)
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.lineSpacing = 2
+        if inline { paragraph.lineBreakStrategy = .pushOut }
         detail.attributedStringValue = NSAttributedString(string: detail.stringValue, attributes: [
-            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: detail.textColor ?? .secondaryLabelColor,
+            .font: inline ? WorkspaceType.row : NSFont.systemFont(ofSize: 12),
+            .foregroundColor: inline ? WorkspaceStyle.text : detail.textColor ?? .secondaryLabelColor,
             .paragraphStyle: paragraph])
-        detail.preferredMaxLayoutWidth = 184
-        detail.frame = NSRect(x: 26, y: 140, width: 184, height: 68)
+        let textWidth: CGFloat = inline ? home.bounds.width : 184
+        detail.preferredMaxLayoutWidth = textWidth
+        let height: CGFloat = inline ? ceil(detail.intrinsicContentSize.height) : 68
+        detail.frame = NSRect(x: (home.bounds.width - textWidth) / 2, y: inline ? 160 - height / 2 : 140,
+                              width: textWidth, height: height)
         home.addSubview(detail)
 
         air.invoke = { [weak self] in

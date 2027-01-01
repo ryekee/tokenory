@@ -1,5 +1,5 @@
 // [INPUT]: Private-library state, ledger operations and deliberate user actions.
-// [OUTPUT]: Sync and backup feedback in the existing descriptions, read-only checks for pending deletions.
+// [OUTPUT]: Centered actions alongside sync feedback, backup and ledger-location details, and read-only checks for pending deletions.
 // [POS]: Data and sync pane, active only while the user visits the pane.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -25,15 +25,10 @@ extension PrefSession {
             cards.append(PrefRegion { [self] in syncControls(cloud) })
             cards.append(PrefRegion { [self] in storageControls(cloud) })
         } else {
-            cards.append(Pref.card([Pref.row([Pref.symbol("icloud.slash"), Pref.note(L("cloud.default_ledger_only"), size: 13)])]))
+            cards.append(Pref.options([Pref.row([Pref.symbol("icloud.slash"), Pref.note(L("cloud.default_ledger_only"), size: 13)])]))
         }
         cards.append(PrefRegion { [self] in importCard() })
         cards.append(PrefRegion { [self] in backupCard() })
-        let path = store.dataDirectory
-        cards.append(Pref.card([Pref.row([
-            Pref.explanation(L("data.location"), path.path, selectable: true),
-            Pref.button(L("data.finder")) { NSWorkspace.shared.open(path) }
-        ], gap: 12, top: true)]))
         return cards
     }
 
@@ -51,7 +46,7 @@ extension PrefSession {
             message = L("sync.automatic_retry")
         }
         var rows: [NSView] = [Pref.row([Pref.explanation(L("settings.cloud"), L("cloud.scope"), feedback: message,
-                                                      selectable: true), toggle], gap: 16, top: true)]
+                                                      selectable: true), toggle])]
         var status: [NSView] = []
         if let date = sync.lastContact { status.append(PrefSyncTime(date)) }
         if refreshing || (sync.enabled && !pending) || !status.isEmpty {
@@ -63,7 +58,7 @@ extension PrefSession {
         }
         if sync.pausing { rows.append(Pref.note(L("cloud.pausing"))) }
         if let notice = sync.compatibilityNotice { rows.append(Pref.note(notice)) }
-        return Pref.card(rows)
+        return Pref.options(rows)
     }
 
     private func storageControls(_ sync: DeviceSyncStore) -> NSView {
@@ -85,10 +80,10 @@ extension PrefSession {
         let actions = NSStackView(views: controls)
         actions.orientation = .vertical
         actions.alignment = .trailing
-        actions.spacing = 8
+        actions.spacing = Pref.controlGap
         actions.setHuggingPriority(.required, for: .horizontal)
-        return Pref.card([Pref.row([Pref.explanation(L("cloud.storage"), L("cloud.pauseNote"),
-                                                feedback: available == [.delete] ? nil : L("sync.pending_note")), actions], gap: 16, top: true)])
+        return Pref.options([Pref.row([Pref.explanation(L("cloud.storage"), L("cloud.pauseNote"),
+                                                feedback: available == [.delete] ? nil : L("sync.pending_note")), actions])])
     }
 
     private func confirmCloudRemoval(_ sync: DeviceSyncStore) {
@@ -122,9 +117,14 @@ extension PrefSession {
         let menu = Pref.menu(L("data.backup_management"), enabled: !busy, actions: [
             (backupTitle, backup), (restoreTitle, chooseRestore)
         ])
-        let rows = [Pref.row([Pref.explanation(L("data.backups"), L("data.backup_note"), feedback: note, selectable: true),
-                              Pref.activity(ledgerStatus?.isPending == true), menu], gap: 10, top: true)]
-        return Pref.card(rows, gap: 12)
+        let backupRow = Pref.row([Pref.explanation(L("data.backups"), L("data.backup_note"), feedback: note, selectable: true),
+                                  Pref.activity(ledgerStatus?.isPending == true), menu])
+        let path = store.dataDirectory
+        let location = Pref.row([
+            Pref.explanation(L("data.location"), path.path, selectable: true),
+            Pref.button(L("data.finder")) { NSWorkspace.shared.open(path) }
+        ])
+        return Pref.options([backupRow, location])
     }
 }
 

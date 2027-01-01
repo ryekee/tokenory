@@ -8,7 +8,7 @@ import XCTest
 
 final class TurnAnalyticsTests: XCTestCase {
     @MainActor
-    func testSearchAndSortLabelAndChevronStayTogether() throws {
+    func testSearchAndSortKeepsTheLabelAndChevronAnchored() throws {
         let defaults = UserDefaults.standard
         let original = defaults.object(forKey: "appLanguage")
         defer { defaults.set(original, forKey: "appLanguage") }
@@ -18,14 +18,14 @@ final class TurnAnalyticsTests: XCTestCase {
             let label = try XCTUnwrap(picker.subviews.compactMap { $0 as? NSTextField }.first)
             let arrow = try XCTUnwrap(picker.subviews.compactMap { $0 as? NSImageView }.first)
             let width = picker.preferredWidth
-            picker.frame.size = .init(width: width, height: 24)
+            picker.frame.size = .init(width: width, height: WorkspaceLayout.controlHeight)
             for title in [L("turns.search_sort"), "QA", String(repeating: "Long search ", count: 8)] {
                 picker.displayText = title
                 picker.layoutSubtreeIfNeeded()
                 XCTAssertEqual(picker.preferredWidth, width)
-                XCTAssertEqual(arrow.frame.minX - label.frame.maxX, 6, accuracy: 0.5)
-                XCTAssertEqual(label.frame.minX, picker.bounds.maxX - arrow.frame.maxX, accuracy: 1)
-                XCTAssertGreaterThanOrEqual(label.frame.minX, 9)
+                XCTAssertGreaterThanOrEqual(arrow.frame.minX - label.frame.maxX, 8)
+                XCTAssertEqual(label.frame.minX, WorkspaceMenuLabel.leading - WorkspaceLayout.fieldInset, accuracy: 0.5)
+                XCTAssertEqual(picker.bounds.maxX - arrow.frame.maxX, 7, accuracy: 0.5)
                 if title == L("turns.search_sort") || title == "QA" {
                     let textWidth = ceil(label.attributedStringValue.size().width)
                     XCTAssertGreaterThanOrEqual(label.frame.width - 4, textWidth)

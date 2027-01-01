@@ -1,5 +1,5 @@
-// [INPUT]: Selected-range and annual reports for all Macs, this Mac, or a specific synced Mac.
-// [OUTPUT]: Device-scoped overview that preserves the visible insight row and restores positions through lazy history layout. A hidden child can lay out the supplied chart without requesting data.
+// [INPUT]: Selected reports plus an optional locally scoped account disclosure, independent of the dashboard date filters.
+// [OUTPUT]: Device-scoped overview with shared page margins that preserves the visible insight row and restores positions through lazy history layout. A hidden child can lay out the supplied chart without requesting data.
 // [POS]: The overview drops offscreen sections while paused. Only value-type navigation crosses a process restart.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -103,6 +103,32 @@ final class OverviewView: NSView {
     private let openDatePicker: () -> Void
     private let scroll = NSScrollView()
     private let document = OVDocumentView()
+    private var quota: SubscriptionsView?
+    private var sizingQuota = false
+
+    // Mount a single disclosure in the same document as the chart. Changing a
+    // provider never rebuilds the graph, loses a filter or starts a second scroll.
+    func presentQuota(_ view: SubscriptionsView?, reveal: Bool = false) {
+        guard quota !== view || reveal else { return }
+        if quota !== view {
+            quota?.removeFromSuperview()
+            quota = view
+            if let view { document.addSubview(view) }
+        }
+        if reveal {
+            restoredOffset = 0
+            isScrolling = false
+        }
+        guard width > 80, !updating else { return }
+        reflow()
+        demand()
+    }
+
+    func quotaResized() {
+        guard !sizingQuota, !updating, quota != nil, width > 80 else { return }
+        reflow()
+        demand()
+    }
     private var report: UsageReport!
     private var scope = OverviewDeviceScope.all
     private(set) var isActive = false
@@ -197,11 +223,12 @@ final class OverviewView: NSView {
         guard self.isActive else {
             insightQuery.pause()
             workQuery.pause()
+            quota?.setVisible(false)
             if wasActive { endHover(document) }
             return
         }
         applyReport(restoring: saved)
-        if preparedFirstScreen {
+        if preparedFirstScreen || (!wasActive && quota != nil) {
             preparedFirstScreen = false
             demand()
         }
@@ -313,6 +340,7 @@ final class OverviewView: NSView {
     @objc private func demand() {
         guard !updating, isActive, window != nil, report != nil else { return }
         let viewport = scroll.documentVisibleRect
+        if let quota { quota.setVisible(viewport.intersects(quota.frame)) }
         let nearby = viewport.insetBy(dx: 0, dy: -72)
         var changed = false
         updating = true
@@ -400,7 +428,7 @@ final class OverviewView: NSView {
         let filter = reportFilter
         let work = workHistory.map { $0.report(from: filter.from, through: filter.to) }
         return DesktopInsightsView(wide: width >= 790, insights: tiles, work: selectedRemote ? nil : work,
-                                   deviceName: multiDevice ? store.localDeviceName : nil, width: width - 44)
+                                   deviceName: multiDevice ? store.localDeviceName : nil, width: width - 2 * WorkspaceLayout.page)
     }
 
     private func anchor() -> OverviewInsightAnchor? {
@@ -410,11 +438,18 @@ final class OverviewView: NSView {
         let before = previous ?? anchor()
         let point = scroll.documentVisibleRect.origin
         var y: CGFloat = 4
+        if let quota {
+            sizingQuota = true
+            quota.fit(width: width - 2 * WorkspaceLayout.page)
+            sizingQuota = false
+            quota.frame.origin = NSPoint(x: WorkspaceLayout.page, y: y)
+            y += quota.frame.height + OverviewSpacing.sectionGap
+        }
         for section in sections {
-            section.frame.origin = CGPoint(x: 22, y: y)
+            section.frame.origin = CGPoint(x: WorkspaceLayout.page, y: y)
             y += section.frame.height + OverviewSpacing.sectionGap
         }
-        let desired = max(1, y - OverviewSpacing.sectionGap + 22)
+        let desired = max(1, y - OverviewSpacing.sectionGap + WorkspaceLayout.page)
         document.frame = CGRect(x: 0, y: 0, width: width, height: desired)
         var next = point.y
         if let offset = restoredOffset {
@@ -444,7 +479,7 @@ final class OverviewView: NSView {
         updating = true
         defer { updating = false; demand() }
         let old = anchor()
-        let contentWidth = width - 44
+        let contentWidth = width - 2 * WorkspaceLayout.page
         let range = DashboardDateSpan(from: reportFilter.from, to: reportFilter.to)
         if insightsRequested { query() }
         sections.removeAll()
@@ -514,7 +549,7 @@ final class OverviewView: NSView {
             timeline = history
             sections.append(history)
         }
-        for previous in document.subviews where !sections.contains(previous) { previous.removeFromSuperview() }
+        for previous in document.subviews where previous !== quota && !sections.contains(previous) { previous.removeFromSuperview() }
         for section in sections where section.superview == nil { document.addSubview(section) }
         reflow(previous: old)
     }

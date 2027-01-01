@@ -1,6 +1,7 @@
-// [INPUT]: Today's local usage in display order and a selected tool.
-// [OUTPUT]: Proportional tool cells with an interruptible in-place disclosure of names and exact token counts.
+// [INPUT]: Today's local usage, eligible account deltas, and the selected tool's matched ledger comparison.
+// [OUTPUT]: Tools pair daily totals with quota changes. Expanded comparisons retain the estimate mark, ledger scope and average on hover.
 // [POS]: Animate shared edges and content together. Keep the panel height and cell gaps fixed.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import QuartzCore
 
@@ -11,6 +12,28 @@ final class MenuToolStrip: TopView {
     private let reduceMotion: () -> Bool
     private var segments: [ToolSegment] = []
     private(set) var selection: String?
+    var didSelect: () -> Void = {}
+    private var quotas: [String: MenuToolQuota] = [:]
+
+    func setQuotas(_ values: [String: MenuToolQuota]) {
+        guard values != quotas else { return }
+        quotas = values
+        for segment in segments { segment.bind(values[segment.key]) }
+        arrange(focus: transition?.focus)
+    }
+
+    func showComparison(_ comparison: MenuToolQuota.Comparison?) {
+        guard let segment = segments.first(where: { $0.key == selection }), segment.comparison != comparison else { return }
+        segment.setComparison(comparison)
+        arrange(focus: selection)
+    }
+
+    func resetDisclosure() {
+        guard selection != nil || transition != nil else { return }
+        selection = nil
+        arrange(focus: nil)
+    }
+
     private var link: CADisplayLink?
     private var transition: Transition?
     private var language = Localization.identifier
@@ -42,7 +65,7 @@ final class MenuToolStrip: TopView {
         if sameTools, language == Localization.identifier,
            segments.elementsEqual(clients, by: { $0.tokens == $1.summary.tokens }) { return }
         language = Localization.identifier
-        if let selection, !clients.contains(where: { $0.key == selection }) { self.selection = nil }
+        if let selection, !clients.contains(where: { $0.key == selection }) { self.selection = nil; didSelect() }
         if !sameTools {
             stopTransition()
             let previous = Dictionary(uniqueKeysWithValues: segments.map { ($0.key, $0) })
@@ -55,12 +78,14 @@ final class MenuToolStrip: TopView {
         let total = clients.reduce(0.0) { $0 + Double($1.summary.tokens) }
         for (segment, client) in zip(segments, clients) {
             segment.configure(tokens: client.summary.tokens, total: total)
+            segment.bind(quotas[client.key])
         }
         arrange(focus: transition?.focus)
     }
 
     private func toggle(_ key: String) {
         selection = selection == key ? nil : key
+        didSelect()
         arrange(focus: key)
     }
 
@@ -137,12 +162,38 @@ final class MenuToolStrip: TopView {
             let x = (edge * scale).rounded() / scale
             edge += width
             segment.frame = NSRect(x: x, y: 0, width: (edge * scale).rounded() / scale - x, height: Self.height)
+            if reveal == 0, segment.key != selection, segment.comparison != nil { segment.setComparison(nil) }
             segment.display(reveal: reveal)
             if segment.key == focus { focused = segment.frame }
             edge += Self.gap
         }
         frame.size.width = segments.last?.frame.maxX ?? availableWidth
         if let focused, !visibleRect.contains(focused) { scrollToVisible(focused) }
+    }
+}
+
+// AppKit applies extra cell padding inside status-item buttons even when a
+// field's intrinsic width fits. Measure and paint the very same glyph run.
+private final class ToolReadout: NSTextField {
+    static func make(_ title: String, _ font: NSFont, _ color: NSColor) -> ToolReadout {
+        let field = ToolReadout(labelWithString: title)
+        field.font = font
+        field.textColor = color
+        field.alignment = .center
+        return field
+    }
+
+    private var run: NSAttributedString {
+        .init(string: stringValue, attributes: [.font: font ?? NSFont.systemFont(ofSize: 10),
+                                                .foregroundColor: textColor ?? NSColor.white])
+    }
+
+    override var intrinsicContentSize: NSSize { run.size() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let line = run
+        let size = line.size()
+        line.draw(at: NSPoint(x: round(bounds.midX - size.width / 2), y: round(bounds.midY - size.height / 2)))
     }
 }
 
@@ -154,13 +205,20 @@ private final class ToolSegment: ActionButton {
     private let mark: BrandIcon
     private let name: NSTextField
     private static let countFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-    private let count = UI.label("", 10, .regular, .white)
+    private let count = ToolReadout.make("", ToolSegment.countFont, .white)
     private let tint: NSColor
     private var compact = ""
     private var exact = ""
     private var nameWidth: CGFloat = 0
     private var compactWidth: CGFloat = 0
     private var exactWidth: CGFloat = 0
+    private var usageHint = ""
+    private var quota: MenuToolQuota?
+    private(set) var comparison: MenuToolQuota.Comparison?
+    private var periodWidth: CGFloat = 0
+    private var badge: NSTextField?
+    private var badgeWidth: CGFloat = 0
+    private var comparisonColumn: TopView?
     private(set) var reveal: CGFloat = 0
     private var hovered = false
     private var area: NSTrackingArea?
@@ -185,9 +243,7 @@ private final class ToolSegment: ActionButton {
         isBordered = false
         hoverBackground = false
         if mark.image?.isTemplate == true { mark.contentTintColor = NSColor.white.withAlphaComponent(0.94) }
-        count.font = Self.countFont
         count.textColor = NSColor.white.withAlphaComponent(0.58)
-        count.alignment = .center
         for view in [mark, name, count] as [NSView] {
             view.setAccessibilityElement(false)
             addSubview(view)
@@ -208,28 +264,111 @@ private final class ToolSegment: ActionButton {
         compactWidth = ceil((compact as NSString).size(withAttributes: [.font: Self.countFont]).width)
         exactWidth = ceil((exact as NSString).size(withAttributes: [.font: Self.countFont]).width)
         let share = total > 0 ? (Double(tokens) / total).formatted(.percent.precision(.fractionLength(0...2)).locale(Localization.locale)) : nil
-        toolTip = [clientName(key), exact + " toks", share].compactMap { $0 }.joined(separator: " · ")
-        setAccessibilityValue(exact + " toks")
+        usageHint = [clientName(key), exact + " toks", share].compactMap { $0 }.joined(separator: " · ")
+        updateHelp()
+    }
+
+    func bind(_ value: MenuToolQuota?) {
+        guard value != quota else { return }
+        quota = value
+        setComparison(nil)
+        badge?.removeFromSuperview()
+        badge = nil
+        badgeWidth = 0
+        if let text = value?.badge {
+            let field = ToolReadout.make(text, .monospacedDigitSystemFont(ofSize: 10, weight: .medium),
+                                         NSColor(srgbRed: 0.65, green: 0.8, blue: 1, alpha: 1))
+            field.setAccessibilityElement(false)
+            field.setAccessibilityIdentifier("menu-quota-delta-" + key)
+            badgeWidth = ceil(field.intrinsicContentSize.width) + 8
+            badge = field
+            addSubview(field)
+        }
+        updateHelp()
+    }
+
+    private func updateHelp() {
+        let observation = quota?.consumption.isToday == true || comparison != nil ? quota?.detail : nil
+        let scope = observation == nil ? nil : L("subscription.accountScope")
+        let today = comparison == nil ? usageHint : L("subscription.period.today") + " · " + exact + " Tokens"
+        toolTip = [today, observation, comparison?.help, scope].compactMap { $0 }.joined(separator: "\n")
+        setAccessibilityValue(comparison.map { [$0.period, $0.title, $0.tokens, $0.amount].compactMap { $0 }.joined(separator: ", ") }
+            ?? exact + " toks")
+        setAccessibilityHelp(toolTip)
+    }
+
+    func setComparison(_ value: MenuToolQuota.Comparison?) {
+        guard comparison != value else { return }
+        comparisonColumn?.removeFromSuperview()
+        comparisonColumn = nil
+        periodWidth = 0
+        comparison = value
+        updateHelp()
+        guard let value else { return }
+        periodWidth = ceil((value.period as NSString).size(withAttributes: [.font: Self.countFont]).width)
+        let title = ToolReadout.make(value.title, .systemFont(ofSize: 11, weight: .medium), MenuGlassTokens.primaryInk)
+        let quantity = ToolReadout.make(value.tokens, .monospacedDigitSystemFont(ofSize: 10, weight: .medium),
+                                        MenuGlassTokens.secondaryInk)
+        // Preserve the measured percentage even when the provider names a long allowance.
+        if title.intrinsicContentSize.width > 152, let quota {
+            title.stringValue = LF("subscription.observedUse", quota.percentage)
+        }
+        if let amount = value.amount {
+            quantity.stringValue = value.tokens + " " + amount
+            if quantity.intrinsicContentSize.width > 176 { quantity.stringValue = value.tokens }
+        }
+        let width = ceil(max(title.intrinsicContentSize.width, quantity.intrinsicContentSize.width)) + 4
+        let panel = TopView(frame: .init(x: 0, y: 0, width: width + 24, height: MenuToolStrip.height))
+        let divider = PrefSurface(NSColor.white.withAlphaComponent(0.15))
+        divider.frame = .init(x: 12, y: 12, width: 1, height: 30)
+        panel.addSubview(divider)
+        for (i, text) in [title, quantity].enumerated() {
+            text.setAccessibilityElement(false)
+            text.frame = .init(x: 24, y: i == 0 ? 10 : 30, width: width, height: 15)
+            panel.addSubview(text)
+        }
+        panel.setAccessibilityIdentifier("menu-quota-comparison-" + key)
+        addSubview(panel)
+        comparisonColumn = panel
+    }
+
+    private var mainWidth: CGFloat {
+        let value = comparison == nil ? exactWidth + badgeWidth : periodWidth
+        return max(nameWidth + 24, max(compactWidth + badgeWidth, value) + 4)
     }
 
     func minimumWidth(expanded: Bool) -> CGFloat {
-        expanded ? max(nameWidth + 24, exactWidth) + 16 : max(40, compactWidth + 16)
+        expanded ? mainWidth + (comparisonColumn?.frame.width ?? 0) + 16 : max(40, compactWidth + badgeWidth + 16)
     }
 
     func display(reveal: CGFloat) {
         self.reveal = reveal
         let labelWidth = nameWidth + 6
-        // Give the icon a head start, then fade in the whole name once it fits.
         let slide = reveal * (2 - reveal)
-        mark.frame.origin = NSPoint(x: max(6, bounds.midX - (16 + labelWidth * slide) / 2), y: 10)
+        let comparisonWidth = comparisonColumn?.frame.width ?? 0
+        let fits = bounds.width >= mainWidth + comparisonWidth + 8
+        let center = (bounds.width - (fits ? comparisonWidth * slide : 0)) / 2
+        let showingPeriod = comparison != nil && fits && reveal >= 0.5
+        if let comparisonColumn {
+            comparisonColumn.frame.origin.x = floor(center + mainWidth / 2)
+            comparisonColumn.isHidden = !showingPeriod
+            comparisonColumn.alphaValue = max(0, reveal * 2 - 1)
+        }
+        // Give the icon a head start, then fade in the whole name once it fits.
+        mark.frame.origin = NSPoint(x: max(6, center - (16 + labelWidth * slide) / 2), y: 10)
         name.frame = NSRect(x: mark.frame.maxX + 6, y: 9, width: labelWidth, height: 18)
         let room = bounds.maxX - name.frame.maxX
         name.alphaValue = min(reveal, max(0, room / 3))
         name.isHidden = name.alphaValue == 0
-        let reading = reveal >= 0.5 && bounds.width >= exactWidth + 8 ? exact : compact
+        let expanded = reveal >= 0.5 && bounds.width >= exactWidth + badgeWidth + 8
+        let reading = showingPeriod ? comparison?.period ?? compact : (expanded ? exact : compact)
         if count.stringValue != reading { count.stringValue = reading }
-        count.alphaValue = compact == exact ? 1 : 0.5 + abs(reveal - 0.5)
-        count.frame = NSRect(x: 4, y: 30, width: bounds.width - 8, height: 15)
+        count.alphaValue = comparison == nil && compact == exact ? 1 : 0.5 + abs(reveal - 0.5)
+        let textWidth = (showingPeriod ? periodWidth : expanded ? exactWidth : compactWidth) + 2
+        let extra = showingPeriod ? 0 : badgeWidth
+        count.frame = NSRect(x: floor(center - (textWidth + extra) / 2), y: 30, width: textWidth, height: 15)
+        badge?.isHidden = showingPeriod
+        badge?.frame = NSRect(x: count.frame.maxX + 6, y: 30, width: badgeWidth - 6, height: 15)
         updateInk()
         needsDisplay = true
     }

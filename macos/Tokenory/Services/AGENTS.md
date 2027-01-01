@@ -1,6 +1,8 @@
 # macos/Tokenory/Services/
 > L2 | Parent: ../../../AGENTS.md
 
+SubscriptionClient.swift 从包内程序的空配置清单核对服务商 ID，限制子进程超时、输出量、浏览器授权和收费查询。SubscriptionCredentials.swift 校验特定服务的必填字段，按选定站点和登录方式写入配置。浏览器配置只保存用户选择，导入和手动设置的凭据均通过验证后的组件处理。手动凭据经 stdin 和私有临时文件保存，独立于其他应用配置。DeepSeek 的密钥按单账号配置写入并由内置组件校验。Kimi 通过所选站点的桌面或网页登录验证。DashboardConnection.swift 将订阅导航交给主进程，在总览或设置中打开。
+
 独立统计进程用 navigate 和 navigationResult 传递本地请求 ID、目标与结果。回调 URL 只由主进程处理。visible 只表示窗口已显示。开启同步后，主进程接收导航状态和窗口可见性，隐藏的窗口保持隐藏。
 
 DashboardConnection.swift 通过标准输入继承双向 Unix 套接字。控制消息和 worker 帧按发送顺序分行传输。DashboardInbox 在窗口启动期间暂存控制消息，主线程按接收顺序处理，解码和创建视图时不持锁。EngineClient 仅将受支持的统计查询和手动扫描交给主进程已有的 worker，按请求 ID 返回原始字节，并向子进程转发事件。HUDController 在独立统计实验中区分短暂经过与有意停留。

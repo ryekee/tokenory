@@ -1,5 +1,5 @@
 // [INPUT]: Selected tool/model totals and attributed local/remote subagent metrics.
-// [OUTPUT]: Rankings and nested conversation detail with clipped disclosure and per-device segments and a Fast bolt legend.
+// [OUTPUT]: Aligned tool and model rankings with a persistent metric switch, proportional bars, Fast and device splits, nested drill-downs.
 // [POS]: A row change resizes its own section, without reloading the overview.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -227,7 +227,7 @@ private func subagentShare(_ amount: Double?, of total: Double?) -> Double? {
 
 private func subagentShareText(_ share: Double?, partial: Bool = false) -> String {
     guard let share else { return "—" }
-    let value = share.formatted(.percent.precision(.fractionLength(0...1)).locale(Localization.locale))
+    let value = share > 0 && share < 0.001 ? "<0.1%" : share.formatted(.percent.precision(.fractionLength(0...1)).locale(Localization.locale))
     return partial ? "≈" + value : value
 }
 
@@ -363,8 +363,12 @@ private struct RankingColumn {
         let modelMap = modelSubagentSummaries
         let expanded = owner.state.expanded.contains(key)
         let items = owner.includesDetails(key) ? sorted : Array(sorted.prefix(5))
-        box.label(L(key), x, y, width, 24, size: 13, weight: .semibold, color: WorkspaceStyle.text)
-        var top = y + (kind == .tool ? 30 : 40)
+        let heading = WorkspaceType.heading
+        let header = box.label(L(key), x, y, OVText.width(L(key), font: heading), 24, color: WorkspaceStyle.text, font: heading)
+        header.setAccessibilityRole(.init(rawValue: "AXHeading"))
+        let titleFont = WorkspaceType.compactLabel
+        let rowHeight: CGFloat = 42
+        var top = y + 28
         if items.isEmpty {
             box.label(L("usage.empty"), x, top + 24, width)
             return top + 64
@@ -378,66 +382,76 @@ private struct RankingColumn {
             let rowID = "tool:" + group.key
             let opened = owner.state.expanded.contains(rowID)
             let amount = metric.amount(in: summary)
-            let value = metric == .tokens ? compactTokens(summary.tokens) : usd(amount)
+            let partial = metric == .cost && summary.costStatus == "partial" && amount != nil
+            let value = metric == .tokens ? compactTokens(summary.tokens) : (partial ? "≈" : "") + usd(amount)
             let share = amount.map { total > 0 ? $0 / total : 0 }
-            let text = share?.formatted(.percent.precision(.fractionLength(0))) ?? "—"
-            let available = width - 28 - 45
+            let text = OVRankings.shareText(share)
+            let available = width - 26 - 45
             let title = kind == .tool ? clientName(group.key) : group.key
             let remote = remoteGroups[group.key] ?? []
             let other = remote.reduce(0.0) { $0 + (metric.amount(in: $1.summary) ?? 0) }
             let otherFast = remote.reduce(0.0) { $0 + metric.fastAmount(in: $1.summary) }
-            let valueWidth = OVText.width(value, 12) + 6
+            let valueWidth = OVText.width(value, font: .monospacedDigitSystemFont(ofSize: 12, weight: .medium)) + 6
             let badge = subagentSummary(for: group, modelMap: modelMap)
-            let textX = x + 28
-            let line = top + (expandable ? 12 : 0)
-            box.place(BrandIcon(name: group.key, kind: kind, size: 18), x, line + 5, 18, 18)
-            var textWidth = max(1, available - valueWidth - 4)
+            let textX = x + 26
+            let line = top + 8
+            box.place(BrandIcon(name: group.key, kind: kind, size: 18), x, line, 18, 18)
+            let naturalWidth = OVText.width(title, font: titleFont)
+            let titleSpace = available - valueWidth - (expandable ? 17 : 0)
+            var textWidth = min(naturalWidth, max(1, titleSpace))
+            var badgeAdvance: CGFloat = 0
             if let badge {
                 let fraction = subagentShare(badge, in: group)
                 let partial = metric == .cost && ((badge.cost?.unpricedTokens ?? 0) > 0 || summary.unpricedTokens > 0)
                 let badgeName = fraction.map { subagentShareText($0, partial: partial) } ?? badge.starts.formatted()
-                let badgeWidth = OVText.width(badgeName, 10) + 26
-                textWidth = max(1, min(OVText.width(title, 12), textWidth - badgeWidth - 6))
-                let pill = OVTrackingView()
-                pill.surface = WorkspaceStyle.selection.withAlphaComponent(0.11)
-                pill.corner = 8
-                pill.place(DesktopSymbol(.subagents, size: 10), 5, 3, 10, 10)
-                pill.label(badgeName, 19, 0, badgeWidth - 22, size: 10, weight: .medium, color: WorkspaceStyle.selection)
+                let badgeWidth = OVText.width(badgeName, 10, weight: .medium) + 16
+                badgeAdvance = badgeWidth + 6
+                textWidth = max(1, min(naturalWidth, titleSpace - badgeAdvance))
+                let detail = OVTrackingView()
+                detail.place(DesktopSymbol(.subagents, size: 12), 0, 2, 12, 12)
+                detail.label(badgeName, 15, 0, badgeWidth - 15, size: 10, weight: .medium)
                 let heading = subagentTitle(for: group)
-                pill.content = {
+                detail.content = {
                     let starts = LF("subagents.started_value", badge.starts.formatted(.number.locale(Localization.locale)))
                     let details = compactTokens(badge.tokens) + " Tokens   " + subagentCostText(badge.cost) + "   " + badgeName
                     return InsightTooltipReadout(reading: .init(title: heading + "   " + starts, value: details))
                 }
-                box.place(pill, textX + textWidth + 5, line, badgeWidth, 16)
+                box.place(detail, textX + textWidth + 5, line, badgeWidth, 16)
             }
-            box.label(title, textX, line, textWidth, size: 12, color: WorkspaceStyle.text)
+            let name = box.label(title, textX, line, textWidth, color: WorkspaceStyle.text, font: titleFont)
+            if textWidth < naturalWidth && !expandable { name.toolTip = title }
             let keyPrefix = metric.rawValue + "." + key + "." + group.key
             owner.reading(value, key: keyPrefix, in: box, right: textX + available, y: line, size: 12)
-            owner.reading(text, key: keyPrefix + ".share", in: box, right: x + width, y: line + 5, size: 10, secondary: true)
+            owner.reading(text, key: keyPrefix + ".share", in: box, right: x + width, y: line, size: 11, secondary: true)
             let bar = OverviewShareBar(total: total, amount: amount ?? 0, other: other,
-                                       fast: metric.fastAmount(in: summary), otherFast: otherFast, height: 5)
+                                       fast: metric.fastAmount(in: summary), otherFast: otherFast, height: 3)
+            bar.showsTrack = false
+            if metric == .cost && !owner.multi { bar.standardColor = WorkspaceStyle.costColor }
             owner.register(bar, key: keyPrefix)
             bar.formatValue = metric == .tokens ? { compactTokens(Int64($0.rounded())) } : { usd($0) }
-            box.place(bar, textX, line + 22, available, 5)
+            box.place(bar, textX, line + 21, width - 26, 3)
             if expandable {
+                let chevron = OVDisclosureChevron(expanded: opened)
+                box.place(chevron, textX + textWidth + badgeAdvance + 3, line, 12, 16)
+                owner.attachChevron(chevron, for: rowID)
                 let button = OVButton("") { [weak owner] in owner?.toggleDisclosure(rowID) }
                 button.setAccessibilityLabel([title, value, text, metric.fastReadout(in: summary) ?? ""].joined(separator: " "))
                 button.setAccessibilityExpanded(opened)
-                box.place(button, x - 12, top, width + 24, 52)
+                if textWidth < naturalWidth { button.toolTip = title }
+                box.place(button, x - 10, top + 1, width + 20, rowHeight - 2)
             }
-            top += expandable ? 58 : (kind == .tool ? 34 : 44)
+            top += rowHeight
             guard expandable && owner.includesDetails(rowID) else { continue }
             owner.beginDisclosure(rowID, in: box, x: x - 12, y: top, width: width + 24)
-            top += 10
+            top += 4
             if let agents {
                 let badge = SubagentBadgeSummary(starts: agents.starts, tokens: agents.tokens, cost: agents.cost)
                 let share = subagentShare(badge, in: group)
                 let partial = metric == .cost && ((agents.cost?.unpricedTokens ?? 0) > 0 || summary.unpricedTokens > 0)
                 let starts = LF("subagents.started_value", agents.starts.formatted())
                 let trailing = subagentMetricText(agents) + "  " + subagentShareText(share, partial: partial)
-                box.place(DesktopSymbol(.subagents, size: 14), x + 18, top + 1, 14, 14)
-                box.label(subagentTitle(for: group) + "  " + starts, x + 38, top, width - 52 - OVText.width(trailing, 11))
+                box.place(DesktopSymbol(.subagents, size: 14), textX, top + 1, 14, 14)
+                box.label(subagentTitle(for: group) + "  " + starts, textX + 20, top, width - 62 - OVText.width(trailing, 11))
                 box.label(trailing, x, top, width, align: .right)
                 top += 24
             }
@@ -448,10 +462,14 @@ private struct RankingColumn {
             }) {
                 let partial = metric == .cost && model.summary.costStatus == "partial"
                 let text = metric == .tokens ? compactTokens(model.summary.tokens) : (partial ? "≈" : "") + usd(metric.amount(in: model.summary))
-                box.place(BrandIcon(name: model.key, kind: .model, size: 14), x + 18, top + 1, 14, 14)
-                box.label(model.key, x + 38, top, width - 46 - OVText.width(text, 11))
-                box.label(text, x, top, width, align: .right)
-                top += 23
+                let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+                let number = OVText.width(text, font: font)
+                let space = width - 56 - number
+                box.place(BrandIcon(name: model.key, kind: .model, size: 14), textX, top + 1, 14, 14)
+                let label = box.label(model.key, textX + 20, top, space)
+                if OVText.width(model.key, 11) > space { label.toolTip = model.key }
+                box.label(text, x + width - number, top, number, align: .right, font: font)
+                top += 24
             }
             top += 6
             owner.endDisclosure(rowID, in: box, y: top)
@@ -467,11 +485,24 @@ private struct RankingColumn {
 }
 
 final class OVRankings: OVDisclosureSection {
+    static func shareText(_ share: Double?) -> String {
+        guard let share, share.isFinite else { return "—" }
+        if share > 0 && share < 0.01 { return "<1%" }
+        if share > 0.99 && share < 1 { return ">99%" }
+        return share.formatted(.percent.precision(.fractionLength(0)).locale(Localization.locale))
+    }
+
     let report: UsageReport
     let local: UsageReport?
     let remote: [String: UsageReport]
     let multi: Bool
     let sideBySide: Bool
+    private let panel = OVCardSurface()
+    private lazy var segment = WorkspaceSegments(UsageMetric.allCases.map(\.title), selected: state.metric == .tokens ? 0 : 1, label: L("overview.sort")) { [weak self] index in
+        self?.stopDisclosure()
+        self?.state.metric = UsageMetric.allCases[index]
+        self?.populate()
+    }
     private var animate = false
     private var pending: [(DashboardRollingValue, String)] = []
     private var readings: [String: String] = [:]
@@ -512,7 +543,7 @@ final class OVRankings: OVDisclosureSection {
     }
     required init?(coder: NSCoder) { nil }
     fileprivate func reading(_ value: String, key: String, in box: OVBox, right: CGFloat, y: CGFloat, size: CGFloat, secondary: Bool = false) {
-        let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: secondary ? .regular : .medium)
         let width = ceil((value as NSString).size(withAttributes: [.font: font]).width) + 1
         let initial = animate && !reduceMotion ? state.displayed[key] ?? value : value
         readings[key] = value
@@ -542,45 +573,43 @@ final class OVRankings: OVDisclosureSection {
         finishShares()
         shares.removeAll(keepingCapacity: true)
         readings.removeAll(keepingCapacity: true)
-        subviews = []
-        title("overview.tools_models", glyph: .toolsAndModels)
-        let box = card(0, 36, bounds.width, 0)
-        let segment = OVSegments(UsageMetric.allCases.map(\.title), selected: state.metric == .tokens ? 0 : 1, label: L("overview.sort")) { [weak self] index in
-            self?.stopDisclosure()
-            self?.state.metric = UsageMetric.allCases[index]
-            self?.populate()
-        }
-        box.place(segment, 18, 18, segment.frame.width, segment.frame.height)
-        var trailing = box.bounds.width - 18
+        setAccessibilityLabel(L("overview.tools_models"))
+        let box = place(panel, 0, 0, bounds.width, panel.frame.height)
+        for view in box.subviews where view !== segment { view.removeFromSuperview() }
+        let headingY: CGFloat = 13
+        let w = sideBySide ? (bounds.width - 64) / 2 : bounds.width - 36
+        box.place(segment, bounds.width - WorkspaceLayout.card - segment.frame.width, round(headingY + 12 - segment.frame.height / 2),
+                  segment.frame.width, segment.frame.height)
+        let comparesDevices = multi && remote.values.contains(where: \.hasOverviewUsage)
+        var trailing = sideBySide && comparesDevices ? 18 + w : segment.frame.minX - WorkspaceLayout.headingGap
         if state.metric.fastAmount(in: report.summary) > 0 {
             let name = L("fast.title")
             let width = OVText.width(name, 11)
-            box.label(name, trailing - width, 19, width)
+            box.label(name, trailing - width, headingY + 4, width)
             let bolt = FastMark("Tokenory.ranking.fast")
             bolt.setAccessibilityElement(false)
-            box.place(bolt, trailing - width - 15, 21, 12, 12)
+            box.place(bolt, trailing - width - 15, headingY + 6, 12, 12)
             trailing -= width + 28
         }
-        if multi {
+        if comparesDevices {
             box.legend([(L("cloud.overview.local"), WorkspaceStyle.localUsage, 8),
                         (L("cloud.overview.others"), WorkspaceStyle.otherDevices, 8)],
-                       trailing: trailing, y: 19)
+                       trailing: trailing, y: headingY + 4)
         }
-        box.separator(at: 58)
         let tools = RankingColumn(groups: report.clients, remoteGroups: Dictionary(grouping: remote.values.flatMap(\.clients), by: \.key),
                                   kind: .tool, metric: state.metric, childModels: report.clientModels ?? [:], toolReport: report)
         let models = RankingColumn(groups: report.models, remoteGroups: Dictionary(grouping: remote.values.flatMap(\.models), by: \.key),
                                    kind: .model, metric: state.metric, codexSubagents: local?.codexSubagents,
                                    antigravitySubagents: multi ? local?.sharedAntigravitySubagents : local?.antigravitySubagents,
                                    claudeSubagents: multi ? local?.sharedClaudeSubagents : local?.claudeSubagents)
-        let w = sideBySide ? (bounds.width - 54) / 2 : bounds.width - 36
-        let end = tools.draw(in: box, x: 18, y: 74, width: w, owner: self)
+        let end = tools.draw(in: box, x: 18, y: headingY, width: w, owner: self)
         let toolsAnimating = sideBySide && endDisclosureColumn(in: box)
-        let end2 = models.draw(in: box, x: sideBySide ? 36 + w : 18, y: sideBySide ? 74 : end + 18,
+        if !sideBySide { box.separator(at: end + 9) }
+        let end2 = models.draw(in: box, x: sideBySide ? 46 + w : 18, y: sideBySide ? headingY : end + 18,
                                width: w, owner: self)
         state.displayed = readings
         state.shares = shares
-        finishLayout(in: box, height: max(end, end2) + 18, minimum: sideBySide ? (toolsAnimating ? end2 : end) + 18 : 0)
+        finishLayout(in: box, height: max(end, end2) + 12, minimum: sideBySide ? (toolsAnimating ? end2 : end) + 12 : 0)
     }
 }
 

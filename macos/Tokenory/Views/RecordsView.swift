@@ -1,37 +1,57 @@
 // [INPUT]: Paged records, filter identity, selected record and archived time zone.
-// [OUTPUT]: Price recovery with a trailing retry action, rounded, clipped table and footer inside a shadowed card, with exact totals and a revision-aware inspector shared with conversation requests.
-// [POS]: Restore the selected row by ID and constrain both scroll axes after eviction or relaunch. Fetch the full archived catalog only for Copy JSON.
+// [OUTPUT]: Aligned table labels and actions, exact totals, grouped archive days, the common ledger pager and the record inspector with shared spacing and labels.
+// [POS]: Reflow preserves the visible record. Scrolling moves the date anchor without reloading rows or fetching details.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import Observation
 
 private struct RecordColumns {
     let frames: [CGRect]
     let compact: Bool
-    init(width: CGFloat, compact: Bool, height: CGFloat) {
+    static let regularHeight: CGFloat = 39
+    static let pairedHeight: CGFloat = 50
+
+    init(width: CGFloat, compact: Bool, height: CGFloat, header: Bool = false) {
         self.compact = compact
-        let tokenWidth = max(74, min(96, width - 490))
-        let fixed: [CGFloat] = compact ? [92, 48, 72, 0, tokenWidth, 84, 12] : [108, 48, 104, 0, 102, 100, 12]
-        let gap: CGFloat = compact ? 8 : 12
-        let margin: CGFloat = compact ? 12 : 16
-        let flexible = width - margin * 2 - 6 * gap - fixed.reduce(0, +)
+        let margin = WorkspaceLayout.tableInset
+        let gap = WorkspaceLayout.group
+        let fixed: [CGFloat] = compact ? [94, 0, 74, 86, 12] : [108, 48, 104, 0, 102, 100, 12]
+        let flexible = width - margin * 2 - CGFloat(fixed.count - 1) * gap - fixed.reduce(0, +)
         var x = margin
-        frames = fixed.map { w in
+        let slots = fixed.map { w -> CGRect in
             let w = w == 0 ? max(40, flexible) : w
             defer { x += w + gap }
             return .init(x: x, y: 0, width: w, height: height)
+        }
+        // Preserve the same column indices for drawing, VoiceOver and the model tooltip.
+        if compact {
+            func pair(_ rect: CGRect) -> [CGRect] {
+                guard !header else { return [rect, rect] }
+                let top = CGRect(x: rect.minX, y: rect.midY - 18, width: rect.width, height: 18)
+                return [top, top.offsetBy(dx: 0, dy: 18)]
+            }
+            frames = pair(slots[0]) + pair(slots[1]) + Array(slots[2...])
+        } else {
+            frames = slots
         }
     }
     func textFrame(at column: Int, hasIcon: Bool = false, trailing: CGFloat = 0) -> CGRect {
         var box = frames[column]
         if hasIcon {
-            box.origin.x += 20
-            box.size.width -= 20
+            let inset: CGFloat = compact ? 26 : 20
+            box.origin.x += inset
+            box.size.width -= inset
         }
         box.size.width = max(0, box.width - trailing)
         return box
     }
-    func paint(_ value: String, column: Int, font: NSFont, color: NSColor, hasIcon: Bool = false, trailing: CGFloat = 0) {
+    func paint(_ value: String, column: Int, font: NSFont, color: NSColor, hasIcon: Bool = false,
+               trailing: CGFloat = 0, centeredTime: Bool = false) {
         var box = textFrame(at: column, hasIcon: hasIcon, trailing: trailing)
+        if compact && centeredTime {
+            if column == 1 { box.origin.y -= box.height / 2 }
+            if column == 0 { box.origin.y -= 6 }
+        }
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = column == 3 ? .byTruncatingMiddle : .byTruncatingTail
         paragraph.alignment = column >= 4 ? .right : .left
@@ -43,6 +63,7 @@ private struct RecordColumns {
 }
 
 private final class RecordRow: NSTableCellView {
+    private static let numberFont = DisplayNumberFont.native(size: 13)
     private var strings: [String] = []
     private let tool = NSImageView()
     private let model = NSImageView()
@@ -54,13 +75,13 @@ private final class RecordRow: NSTableCellView {
     override func layout() {
         super.layout()
         let layout = RecordColumns(width: bounds.width, compact: compact, height: bounds.height)
-        for (index, icon) in [(2, tool), (3, model)] {
-            icon.frame = NSRect(x: layout.frames[index].minX, y: floor(bounds.midY - 7), width: 14, height: 14)
-        }
-        model.isHidden = !fast.isHidden && layout.frames[3].width < 90
+        // One tool mark identifies both lines in a paired row.
+        let side: CGFloat = compact ? 18 : 14
+        tool.frame = NSRect(x: layout.frames[2].minX, y: floor(bounds.midY - side / 2), width: side, height: side)
         let column = layout.frames[3]
-        fast.frame = .init(x: column.maxX - 12, y: floor(bounds.midY - 6), width: 12, height: 12)
-        modelTextFrame = layout.textFrame(at: 3, hasIcon: !model.isHidden, trailing: fast.isHidden ? 0 : 16)
+        model.frame = NSRect(x: column.minX, y: floor(column.midY - 7), width: 14, height: 14)
+        fast.frame = .init(x: column.maxX - 12, y: floor(column.midY - 6), width: 12, height: 12)
+        modelTextFrame = layout.textFrame(at: 3, hasIcon: true, trailing: fast.isHidden ? 0 : 16)
         if let name = modelName, (name as NSString).size(withAttributes: [
             .font: NSFont.systemFont(ofSize: 12, weight: .medium),
         ]).width > modelTextFrame.width {
@@ -76,6 +97,10 @@ private final class RecordRow: NSTableCellView {
     private var area: NSTrackingArea?
     private var hover = false
     var compact = false
+    var showsDay = false {
+        didSet { if showsDay != oldValue { needsDisplay = true } }
+    }
+    var endsDay = false
     var chosen = false {
         didSet {
             needsDisplay = true
@@ -113,11 +138,14 @@ private final class RecordRow: NSTableCellView {
             tool.image = Brand.image(detail.client, kind: .tool)
             tool.contentTintColor = tool.image?.isTemplate == true ? .labelColor : nil
         }
-        if modelName != detail.model {
-            modelName = detail.model
+        model.isHidden = compact
+        if !compact, modelName != detail.model || model.image == nil {
             model.image = Brand.image(detail.model, kind: .model)
             model.contentTintColor = model.image?.isTemplate == true ? .labelColor : nil
+        } else if compact {
+            model.image = nil
         }
+        modelName = detail.model
         needsLayout = true
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
@@ -152,23 +180,35 @@ private final class RecordRow: NSTableCellView {
         if chosen || hover {
             let rect = bounds.insetBy(dx: 8, dy: 2)
             let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
-            (chosen ? WorkspaceStyle.selection.withAlphaComponent(0.14) : NSColor.labelColor.withAlphaComponent(0.055))
-                .setFill()
+            (chosen ? WorkspaceStyle.sidebarSelectionFill : NSColor.labelColor.withAlphaComponent(0.055)).setFill()
             path.fill()
             if chosen {
-                WorkspaceStyle.selection.withAlphaComponent(0.26).setStroke()
+                WorkspaceStyle.sidebarSelectionStroke.setStroke()
                 path.lineWidth = 0.5
                 path.stroke()
             }
         }
         let columns = RecordColumns(width: bounds.width, compact: compact, height: bounds.height)
+        let dateVisible = showsDay || hover
         for (i, value) in strings.enumerated() {
-            let font =
-                [1, 4, 5].contains(i)
-                ? NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-                : .systemFont(ofSize: 12, weight: i == 3 ? .medium : .regular)
-            columns.paint(value, column: i, font: font, color: .labelColor,
-                          hasIcon: i == 2 || (i == 3 && !model.isHidden), trailing: i == 3 && !fast.isHidden ? 16 : 0)
+            if i == 0 && !dateVisible { continue }
+            let font: NSFont = switch i {
+            case 0: WorkspaceStyle.rounded(compact ? 11 : 12, .medium)
+            case 1: .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            case 4, 5: Self.numberFont
+            case 2: WorkspaceType.compactLabel
+            default: .systemFont(ofSize: 12, weight: .medium)
+            }
+            let muted = i == 0 || i == 2 || value == "—"
+            columns.paint(value, column: i, font: font, color: muted ? WorkspaceStyle.subtext : WorkspaceStyle.text,
+                          hasIcon: i == 2 || i == 3, trailing: i == 3 && !fast.isHidden ? 16 : 0,
+                          centeredTime: !showsDay)
+        }
+        if !chosen && !hover {
+            let x = endsDay ? columns.frames[0].minX : columns.frames[compact ? 2 : 1].minX
+            (endsDay ? NSColor.separatorColor : WorkspaceStyle.rowHairline).setFill()
+            NSRect(x: x, y: bounds.maxY - 0.5, width: max(0, bounds.width - x - 16), height: 0.5).fill()
+            return
         }
         let cx = columns.frames[6].midX
         let cy = bounds.midY
@@ -179,39 +219,8 @@ private final class RecordRow: NSTableCellView {
         arrow.lineWidth = 1.4
         arrow.lineCapStyle = .round
         arrow.lineJoinStyle = .round
-        NSColor.tertiaryLabelColor.setStroke()
+        WorkspaceStyle.selection.setStroke()
         arrow.stroke()
-        if !chosen && !hover {
-            NSColor.separatorColor.withAlphaComponent(0.12).setFill()
-            NSRect(x: 16, y: bounds.maxY - 0.5, width: max(0, bounds.width - 32), height: 0.5).fill()
-        }
-    }
-}
-
-private final class PagePillButton: ActionButton {
-    private let active: Bool
-    init(_ label: String, active: Bool, action: @escaping () -> Void) {
-        self.active = active
-        super.init(label, action: action)
-        isBordered = false
-        hoverBackground = !active
-        hoverCornerRadius = 8
-        let style = NSMutableParagraphStyle()
-        style.alignment = .center
-        attributedTitle = NSAttributedString(
-            string: label,
-            attributes: [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: active ? .semibold : .regular),
-                .foregroundColor: active ? WorkspaceStyle.onSelection : NSColor.labelColor,
-                .paragraphStyle: style,
-            ])
-    }
-    override func draw(_ dirtyRect: NSRect) {
-        if active {
-            WorkspaceStyle.selection.setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
-        }
-        super.draw(dirtyRect)
     }
 }
 
@@ -299,11 +308,12 @@ private final class RecordTable: NSTableView {
 }
 
 private final class RecordHeader: TopView {
+    static let height: CGFloat = 78
     var compact = false
-    private let fonts: [NSFont] = [
-        .monospacedDigitSystemFont(ofSize: 13, weight: .semibold),
-        .monospacedDigitSystemFont(ofSize: 12, weight: .medium),
-        .monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+    private var fonts: [NSFont] = [
+        WorkspaceStyle.rounded(17, .semibold),
+        DisplayNumberFont.native(size: 12),
+        DisplayNumberFont.native(size: 12),
     ]
     private lazy var totals = fonts.map { DashboardRollingValue(value: "", font: $0) }
     private var readings = ["", "", ""]
@@ -314,11 +324,18 @@ private final class RecordHeader: TopView {
             summary.recordCount > 0 ? summary.tokens.formatted(.number.locale(Localization.locale)) : "",
             summary.recordCount > 0 ? summary.knownEstimatedCostUsd.map { usd($0) } ?? "—" : "",
         ]
+        // Both amounts keep the same size. Very long totals need room for the exact digits.
+        let digits = max(readings[1].count, readings[2].count)
+        let numberFont = DisplayNumberFont.native(size: digits <= 8 ? 19 : digits <= 10 ? 16 : 12)
+        fonts[1] = numberFont
+        fonts[2] = numberFont
         for (label, value) in zip(totals, readings) {
             if label.superview == nil { addSubview(label) }
             label.setValue(value, animated: animated)
         }
         totals[1].setAccessibilityLabel(L("usage.tokens"))
+        totals[1].textColor = WorkspaceStyle.selection
+        totals[2].textColor = summary.knownEstimatedCostUsd == nil ? WorkspaceStyle.subtext : WorkspaceStyle.costColor
         totals[2].setAccessibilityLabel(L(summary.costStatus == "partial" ? "cost.known" : "cost.estimate"))
         needsLayout = true
     }
@@ -327,7 +344,7 @@ private final class RecordHeader: TopView {
         let columns = RecordColumns(width: bounds.width, compact: compact, height: 50).frames
         let leading = columns[0].minX
         let gap: CGFloat = compact ? 8 : 12
-        let countWidth = min(110, widthOfReading(0))
+        let countWidth = min(bounds.width / 3, widthOfReading(0))
 
         // Totals can extend into the empty model area above the column labels.
         let tokenWidth = widthOfReading(1)
@@ -341,7 +358,7 @@ private final class RecordHeader: TopView {
             let available = max(1, right - leftLimit)
             let base = fonts[index]
             let scale = min(1, available / max(1, widthOfReading(index)))
-            label.font = scale == 1 ? base : .monospacedDigitSystemFont(ofSize: base.pointSize * scale, weight: .medium)
+            label.font = scale == 1 ? base : DisplayNumberFont.native(size: base.pointSize * scale)
             let size = label.intrinsicContentSize
             label.frame = NSRect(x: right - size.width, y: floor((50 - size.height) / 2),
                                  width: size.width, height: size.height)
@@ -356,20 +373,18 @@ private final class RecordHeader: TopView {
         ceil((readings[index] as NSString).size(withAttributes: [.font: fonts[index]]).width)
     }
     override func draw(_ dirtyRect: NSRect) {
-        WorkspaceStyle.canvas.withAlphaComponent(0.65).setFill()
-        CGRect(x: 0, y: 51, width: bounds.width, height: 36).fill()
         NSColor.separatorColor.setFill()
-        for y in [50, 87] { CGRect(x: 0, y: CGFloat(y), width: bounds.width, height: 0.5).fill() }
+        CGRect(x: 16, y: bounds.height - 0.5, width: max(0, bounds.width - 32), height: 0.5).fill()
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
         let translation = NSAffineTransform()
-        translation.translateX(by: 0, yBy: 51)
+        translation.translateX(by: 0, yBy: 43)
         translation.concat()
-        let cols = RecordColumns(width: bounds.width, compact: compact, height: 36)
-        for (index, value) in [
-            L("field.date"), L("field.time"), L("field.tool"), L("field.model"), "Tokens", L("cost.estimate"),
-        ].enumerated() {
-            cols.paint(value, column: index, font: .systemFont(ofSize: 11, weight: .medium), color: .secondaryLabelColor)
+        let cols = RecordColumns(width: bounds.width, compact: compact, height: 36, header: true)
+        let labels = [L("field.date"), L("field.time"), L("field.tool"), L("field.model"), "Tokens", L("cost.estimate")]
+        for index in compact ? [0, 2, 4, 5] : Array(labels.indices) {
+            let title = compact && index < 4 ? labels[index] + " · " + labels[index + 1] : labels[index]
+            cols.paint(title, column: index, font: WorkspaceType.column, color: WorkspaceStyle.subtext)
         }
     }
 }
@@ -384,9 +399,8 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
     private let horizontal = NSScrollView()
     private let body = TopView()
     private let header = RecordHeader()
-    private let footer = TopView()
-    private let line = UI.rule()
-    private let label = UI.label("", 11, .regular, .secondaryLabelColor)
+    private var visibleDayRow = 0
+    private lazy var footer = LedgerPagination(scope: "records") { [weak self] in self?.go(to: $0) }
     private var labels = [UsageDetail.ID: RecordLabels]()
     private var labelTask: Task<Void, Never>?
     private var filter: UsageFilter
@@ -396,8 +410,6 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
     private var selectedID: UsageDetail.ID?
     private var openDetail: (UsageDetail) -> Void
     private let openDatePicker: () -> Void
-    private var pageButtons: NSStackView?
-    private var pageSize: WorkspaceDropdown<Int>?
     private var empty: NSView?
     private var currentZone: TimeZone
     private var wasLoading = false
@@ -406,36 +418,13 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
         displayedFilter.client != nil || displayedFilter.provider != nil || displayedFilter.model != nil
             || displayedFilter.source != nil || displayedFilter.conversation != nil
     }
-    private var page: Int { displayedFilter.offset / displayedFilter.limit }
-    private var pageCount: Int {
-        max(1, (Int(report.summary.recordCount) + displayedFilter.limit - 1) / displayedFilter.limit)
+    private var page: LedgerPagination.Page {
+        .init(offset: displayedFilter.offset, limit: displayedFilter.limit,
+              total: Int(report.summary.recordCount), rows: report.details.count)
     }
     private var replacementPage: Int? {
-        guard isActive, displayedFilter == store.reportSelection, !store.loading, page >= pageCount else { return nil }
-        return pageCount - 1
-    }
-    enum PageItem: Hashable {
-        case page(Int)
-        case leadingEllipsis
-        case trailingEllipsis
-
-        static func make(page: Int, pageCount: Int) -> [Self] {
-            guard pageCount > 7 else { return (0..<max(0, pageCount)).map(Self.page) }
-            let last = pageCount - 1
-            if page <= 3 {
-                return (0...4).map(Self.page) + [.trailingEllipsis, .page(last)]
-            }
-            if page >= last - 3 {
-                return [.page(0), .leadingEllipsis] + ((last - 4)...last).map(Self.page)
-            }
-            return [
-                .page(0), .leadingEllipsis, .page(page - 1), .page(page), .page(page + 1), .trailingEllipsis, .page(last),
-            ]
-        }
-    }
-
-    private var pageItems: [PageItem] {
-        PageItem.make(page: page, pageCount: pageCount)
+        guard isActive, displayedFilter == store.reportSelection, !store.loading, page.index >= page.count else { return nil }
+        return page.count - 1
     }
 
     init(
@@ -459,8 +448,6 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
         addSubview(content)
         content.addSubview(horizontal)
         content.addSubview(footer)
-        footer.addSubview(line)
-        footer.addSubview(label)
         horizontal.drawsBackground = false
         horizontal.hasHorizontalScroller = true
         horizontal.autohidesScrollers = true
@@ -478,7 +465,7 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
         table.backgroundColor = .clear
         table.style = .plain
         table.intercellSpacing = .zero
-        table.rowHeight = 39
+        table.rowHeight = RecordColumns.regularHeight
         table.selectionHighlightStyle = .none
         table.dataSource = self
         table.delegate = self
@@ -489,6 +476,8 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
         scroll.documentView = table
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(table, selector: #selector(RecordTable.resetModelHover),
+                                               name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        NotificationCenter.default.addObserver(self, selector: #selector(updateVisibleDay),
                                                name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         updateRows(reset: true, animate: false)
     }
@@ -505,7 +494,6 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
         let rebuild =
             changed || report.revision != next.revision || next.details.count != report.details.count
             || report.details.first?.id != next.details.first?.id || currentZone != store.systemTimeZone
-        let paged = filter.offset != selectedFilter.offset
         let dateChanged = filter.from != selectedFilter.from || filter.to != selectedFilter.to
         filter = selectedFilter
         report = next
@@ -528,13 +516,28 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
             }
         }
         if rebuild {
-            if active && paged { UI.fade(footer, duration: DashboardMotion.paginationDuration) }
             updateRows(reset: changed, animate: active && dateChanged)
         } else if wasLoading != store.loading || (active && replacementPage != nil) {
             updateFooter()
         }
     }
     func numberOfRows(in tableView: NSTableView) -> Int { report.details.count }
+    func isDateAnchor(_ row: Int) -> Bool {
+        guard report.details.indices.contains(row) else { return false }
+        return row == visibleDayRow || row == 0 || report.details[row - 1].date != report.details[row].date
+    }
+    @objc private func updateVisibleDay() {
+        // Keep the first readable date in view. Full labels remain on every row for VoiceOver.
+        let offset = max(0, scroll.contentView.bounds.minY - 6)
+        let index = min(max(0, report.details.count - 1), Int(ceil(offset / table.rowHeight)))
+        guard index != visibleDayRow else { return }
+        let old = visibleDayRow
+        visibleDayRow = index
+        for row in [old, index] where row < table.numberOfRows {
+            let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? RecordRow
+            cell?.showsDay = isDateAnchor(row)
+        }
+    }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard report.details.indices.contains(row) else { return nil }
         let identifier = NSUserInterfaceItemIdentifier("usage.record")
@@ -542,6 +545,8 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
         cell.identifier = identifier
         let detail = report.details[row]
         cell.configure(detail, labels: labels[detail.id], zone: currentZone, compact: compact)
+        cell.showsDay = isDateAnchor(row)
+        cell.endsDay = row + 1 == report.details.count || report.details[row + 1].date != detail.date
         cell.chosen = selectedID == detail.id
         cell.activate = { [weak self] in self?.openDetail(detail) }
         return cell
@@ -565,6 +570,7 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
         header.update(report.summary, animated: animate)
         table.reloadData()
         if reset && !details.isEmpty { table.scrollRowToVisible(0) }
+        updateVisibleDay()
         updateFooter()
     }
     private func updateFooter() {
@@ -586,7 +592,7 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
             if displayedFilter == store.reportSelection && !store.loading {
                 let key = pages ? "record.first_page" : hasDimensions ? "record.clear_filters" : "record.change_dates"
                 group.addArrangedSubview(
-                    ActionButton(L(key)) { [weak self] in
+                    ActionButton.command(L(key)) { [weak self] in
                         guard let self else { return }
                         if pages { go(to: 0) } else if hasDimensions { store.clearRecordFilters() } else { openDatePicker() }
                     })
@@ -594,103 +600,41 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
             empty = group
             body.addSubview(group)
         }
-        let count = report.summary.recordCount
-        label.stringValue = LF(
-            "record.range", report.details.isEmpty ? 0 : filter.offset + 1, filter.offset + report.details.count, count)
-        label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-        label.textColor = .secondaryLabelColor
-        footer.isHidden = report.details.isEmpty
-        pageSize?.removeFromSuperview()
-        pageSize = nil
-        if count > 50 {
-            let selector = WorkspaceDropdown(
-                value: filter.limit, options: [50, 100, 200], width: 120, title: { LF("pagination.per_page", $0) }
-            ) { [weak self] limit in
-                guard let self else { return }
-                var f = store.filter
-                f.limit = limit
-                f.offset = 0
-                store.filter = f
-            }
-            selector.setAccessibilityLabel(L("pagination.page_size"))
-            selector.controlSize = .small
-            selector.isEnabled = !store.loading
-            footer.addSubview(selector)
-            pageSize = selector
-        }
-        pageButtons?.removeFromSuperview()
-        pageButtons = nil
-        if pageCount > 1 {
-            let buttons = UI.row([], gap: 3)
-            let width = max(
-                28,
-                ceil(
-                    (String(pageCount) as NSString).size(withAttributes: [
-                        .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-                    ]).width) + 4)
-            func arrow(_ symbol: String, _ name: String, _ target: Int) {
-                let b = UI.icon(symbol, L(name)) { [weak self] in self?.go(to: target) }
-                b.isEnabled = (0..<pageCount).contains(target) && !store.loading
-                buttons.addArrangedSubview(b.sized(28, 28))
-            }
-            arrow("chevron.left", "action.previous", page - 1)
-            for item in pageItems {
-                if case .page(let n) = item {
-                    let b = PagePillButton(String(n + 1), active: n == page) { [weak self] in self?.go(to: n) }
-                    b.setAccessibilityLabel(LF("pagination.go_to", n + 1))
-                    b.isEnabled = !store.loading
-                    if n == page { b.setAccessibilityValue(1) }
-                    buttons.addArrangedSubview(b.sized(width, 28))
-                } else {
-                    let ellipsis = UI.label("…")
-                    ellipsis.alignment = .center
-                    buttons.addArrangedSubview(ellipsis.sized(width, 28))
-                }
-            }
-            arrow("chevron.right", "action.next", page + 1)
-            footer.addSubview(buttons)
-            pageButtons = buttons
-        }
+        footer.update(page, enabled: !store.loading && displayedFilter == store.reportSelection)
         needsLayout = true
     }
-    func footerHeight(width: CGFloat) -> CGFloat {
-        guard !footer.isHidden else { return 0 }
-        guard let buttons = pageButtons else { return 46 }
-        let n = report.summary.recordCount
-        let reserved = (LF("record.range", n, n, n) as NSString).size(withAttributes: [.font: label.font!]).width
-        return reserved + 164 + buttons.fittingSize.width > width ? 78 : 48
-    }
+    func footerHeight(width: CGFloat) -> CGFloat { footer.height(for: width) }
     override func layout() {
         super.layout()
         content.frame = bounds
         content.layer?.cornerRadius = radius
         let height = footerHeight(width: bounds.width)
         footer.frame = NSRect(x: 0, y: bounds.height - height, width: bounds.width, height: height)
-        line.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 1)
-        let wraps = height > 50
-        let buttonWidth = pageButtons?.fittingSize.width ?? 0
-        let buttonX = bounds.width - buttonWidth - 12
-        pageButtons?.frame = .init(x: buttonX, y: height - 37, width: buttonWidth, height: 28)
-        let end = wraps ? bounds.width - 12 : buttonX - (buttonWidth > 0 ? 16 : 0)
-        pageSize?.frame = .init(x: end - 120, y: wraps ? 6 : (height - 26) / 2, width: 120, height: 26)
-        label.frame = .init(
-            x: 12, y: wraps ? 10 : (height - 17) / 2, width: max(0, end - (pageSize == nil ? 12 : 140)), height: 17)
         horizontal.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - height))
         body.frame = CGRect(
             origin: .zero, size: .init(width: max(512, horizontal.contentSize.width), height: horizontal.contentSize.height))
-        scroll.frame = .init(x: 0, y: 88, width: body.bounds.width, height: max(0, body.bounds.height - 88))
-        let next = compactColumns || scroll.contentSize.width < 670
+        scroll.frame = .init(x: 0, y: RecordHeader.height, width: body.bounds.width,
+                             height: max(0, body.bounds.height - RecordHeader.height))
+        let next = scroll.contentSize.width < (compactColumns ? 760 : 710)
         if column.width != scroll.contentSize.width { column.width = scroll.contentSize.width }
         if header.frame.width != scroll.contentSize.width {
-            header.frame = .init(x: 0, y: 0, width: scroll.contentSize.width, height: 88)
+            header.frame = .init(x: 0, y: 0, width: scroll.contentSize.width, height: RecordHeader.height)
             header.needsDisplay = true
         }
         if compact != next {
+            let first = scroll.contentView.bounds.minY / table.rowHeight
+            let visible = table.rows(in: scroll.contentView.bounds)
+            let selected = selectedID.flatMap { id in report.details.firstIndex { $0.id == id } }
             compact = next
+            table.resetModelHover()
+            table.rowHeight = next ? RecordColumns.pairedHeight : RecordColumns.regularHeight
             header.compact = next
             header.needsDisplay = true
             header.needsLayout = true
             table.reloadData()
+            scroll.restorePosition(.init(x: 0, y: first * table.rowHeight))
+            if let selected, visible.contains(selected) { table.scrollRowToVisible(selected) }
+            updateVisibleDay()
         }
         if let empty {
             let size = empty.fittingSize
@@ -699,9 +643,9 @@ final class RecordsView: NativeCard, NSTableViewDelegate, NSTableViewDataSource 
                 height: size.height)
         }
     }
-    private func go(to page: Int) {
-        guard (0..<pageCount).contains(page) else { return }
-        let offset = page * store.filter.limit
+    private func go(to index: Int) {
+        guard (0..<page.count).contains(index), !store.loading, displayedFilter == store.reportSelection else { return }
+        let offset = index * displayedFilter.limit
         if store.filter.offset != offset { store.filter.offset = offset }
     }
 }
@@ -851,7 +795,7 @@ private final class RecordModelTitle: NSTextField {
     init(_ model: String) {
         super.init(frame: .zero)
         stringValue = model
-        font = .systemFont(ofSize: 17, weight: .semibold)
+        font = WorkspaceStyle.rounded(16, .semibold)
         isBordered = false
         drawsBackground = false
         isEditable = false
@@ -875,54 +819,34 @@ private final class RecordInsetGroup: NSView {
 
     init(_ rows: [NSView]) {
         super.init(frame: .zero)
-        wantsLayer = true
         for (index, row) in rows.enumerated() {
             if index > 0 {
                 let hairline = NSView()
                 hairline.wantsLayer = true
-                hairline.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
+                hairline.layer?.backgroundColor = WorkspaceStyle.rowHairline.cgColor
                 hairline.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
                 let wrapper = UI.row([hairline])
-                wrapper.edgeInsets = .init(top: 0, left: 10, bottom: 0, right: 10)
                 contentStack.addWide(wrapper)
             }
             contentStack.addWide(row)
         }
-        contentStack.pin(to: self, inset: 6)
+        contentStack.edgeInsets = .init(top: 9, left: 0, bottom: 0, right: 0)
+        contentStack.pin(to: self)
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    override var wantsUpdateLayer: Bool { true }
-    override func updateLayer() {
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        layer?.cornerCurve = .continuous
-        layer?.cornerRadius = 14
-        layer?.backgroundColor = (dark ? NSColor.black.withAlphaComponent(0.24) : NSColor.black.withAlphaComponent(0.03)).cgColor
-        layer?.borderWidth = 0.5
-        layer?.borderColor = (dark ? NSColor.white.withAlphaComponent(0.08) : NSColor.black.withAlphaComponent(0.06)).cgColor
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.separatorColor.setFill()
+        NSRect(x: 0, y: bounds.maxY - 0.5, width: bounds.width, height: 0.5).fill()
     }
 }
 
-/// Hoverable row with exact concentric 8pt corner radius (14pt card - 6pt uniform inset) and spacious 40pt height.
+/// Values are selectable. Keep hover treatment for the rows that open something.
 private final class RecordInsetRow: NSView {
-    private let highlight = NSView()
-    private var area: NSTrackingArea?
-    private weak var valueField: NSTextField?
-
     init(label labelText: String, dotColor: NSColor?, valueField: NSTextField, numeric: Bool) {
-        self.valueField = valueField
         super.init(frame: .zero)
-        wantsLayer = true
-        heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
-
-        highlight.wantsLayer = true
-        highlight.layer?.cornerCurve = .continuous
-        highlight.layer?.cornerRadius = 8
-        highlight.alphaValue = 0
-        highlight.setAccessibilityElement(false)
-        highlight.pin(to: self)
-
+        heightAnchor.constraint(greaterThanOrEqualToConstant: 34).isActive = true
         var leading: [NSView] = []
         if let dotColor {
             let dot = NSView()
@@ -941,47 +865,16 @@ private final class RecordInsetRow: NSView {
             title.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
         leading.append(title)
-        let leftGroup = UI.row(leading, gap: 8)
+        let leftGroup = UI.row(leading)
         let row = UI.row([leftGroup, UI.gap(), valueField], gap: numeric ? 6 : 12)
-        row.edgeInsets = .init(top: 10, left: 12, bottom: 10, right: 12)
+        row.edgeInsets = .init(top: 7, left: 0, bottom: 7, right: 0)
         row.pin(to: self)
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        guard area == nil else { return }
-        let tracking = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited], owner: self)
-        addTrackingArea(tracking)
-        area = tracking
-    }
-
-    override func mouseEntered(with event: NSEvent) { setHovered(true) }
-    override func mouseExited(with event: NSEvent) { setHovered(false) }
-
-    private func setHovered(_ hovered: Bool) {
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        highlight.layer?.backgroundColor = (dark ? NSColor.white.withAlphaComponent(0.075) : NSColor.black.withAlphaComponent(0.045)).cgColor
-        highlight.layer?.borderWidth = 0.5
-        highlight.layer?.borderColor = (dark ? NSColor.white.withAlphaComponent(0.12) : NSColor.black.withAlphaComponent(0.06)).cgColor
-        let target: CGFloat = hovered ? 1 : 0
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            highlight.alphaValue = target
-        } else {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.14
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                highlight.animator().alphaValue = target
-            }
-        }
-        if let valueField {
-            valueField.textColor = hovered ? WorkspaceStyle.text : WorkspaceStyle.text.withAlphaComponent(0.90)
-        }
-    }
 }
 
-/// Compact 5pt semantic token composition bar placed at the top of the Token Breakdown inset card.
+/// The strip shares the breakdown's color order, including reasoning and cached tokens.
 private final class RecordTokenStrip: NSView {
     private let segments: [(CGFloat, NSColor)]
 
@@ -996,13 +889,13 @@ private final class RecordTokenStrip: NSView {
         let total = max(1.0, parts.reduce(0.0) { $0 + Double($1.0) })
         self.segments = parts.map { (CGFloat(Double($0.0) / total), $0.1) }
         super.init(frame: .zero)
-        heightAnchor.constraint(equalToConstant: 5).isActive = true
+        heightAnchor.constraint(equalToConstant: 7).isActive = true
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds, xRadius: 2.5, yRadius: 2.5)
+        let path = NSBezierPath(roundedRect: bounds, xRadius: bounds.midY, yRadius: bounds.midY)
         WorkspaceStyle.localUsage.withAlphaComponent(0.08).setFill()
         path.fill()
         path.addClip()
@@ -1192,7 +1085,7 @@ final class RecordInspector: NativeCard {
     private let sheet: Bool
     private let close: () -> Void
     private let header = UI.column([], gap: 6)
-    private let stack = UI.column([], gap: 14)
+    private let stack = UI.column([], gap: WorkspaceLayout.headingGap)
 
     init(store: UsageStore, detail: UsageDetail, sheet: Bool, close: @escaping () -> Void) {
         self.store = store
@@ -1200,12 +1093,12 @@ final class RecordInspector: NativeCard {
         self.sheet = sheet
         self.close = close
         super.init(frame: .zero)
-        let wrapper = UI.column([], gap: 16)
+        let wrapper = UI.column([], gap: WorkspaceLayout.section)
         wrapper.addWide(header)
         let scroll = UI.scroll(stack)
         wrapper.addWide(scroll)
         if sheet {
-            let done = ActionButton(L("action.done"), action: close)
+            let done = ActionButton.command(L("action.done"), prominent: true, action: close)
             done.keyEquivalent = "\r"
             wrapper.addWide(UI.row([UI.gap(), done]))
         }
@@ -1229,7 +1122,7 @@ final class RecordInspector: NativeCard {
 
     private func updateHeader() {
         header.clearRows()
-        let titleRow = UI.row([], gap: 8)
+        let titleRow = UI.row([])
         titleRow.addArrangedSubview(BrandIcon(name: detail.model, kind: .model, size: 22))
         titleRow.addArrangedSubview(RecordModelTitle(detail.model))
         if let mode = detail.inferenceSpeed, mode.isFast {
@@ -1248,14 +1141,13 @@ final class RecordInspector: NativeCard {
 
         let timeText = RecordTime.display(detail, fallbackTimeZone: store.systemTimeZone)
         let dateStamp = timeText == "—" ? Localization.day(detail.date) : "\(Localization.day(detail.date)) \(timeText)"
+        let stamp = UI.label(dateStamp, 12, .regular, WorkspaceStyle.subtext)
+        stamp.setContentCompressionResistancePriority(.required, for: .horizontal)
         let meta = UI.row([
-            UI.label(dateStamp, 12, .regular, WorkspaceStyle.subtext),
+            stamp,
             UI.label("·", 12, .regular, WorkspaceStyle.subtext.withAlphaComponent(0.6)),
             BrandIcon(name: detail.client, kind: .tool, size: 12),
             UI.label(clientName(detail.client), 12, .medium, WorkspaceStyle.subtext),
-            UI.label("·", 12, .regular, WorkspaceStyle.subtext.withAlphaComponent(0.6)),
-            BrandIcon(name: detail.provider, kind: .provider, size: 12),
-            UI.label(detail.provider, 12, .regular, WorkspaceStyle.subtext),
             UI.gap(),
         ], gap: 5)
         header.addWide(meta)
@@ -1274,46 +1166,50 @@ final class RecordInspector: NativeCard {
         return row
     }
 
-    private func buildHeroCard() -> NSView {
-        func heroColumn(_ titleKey: String, value: String, subtitle: String? = nil) -> NSView {
-            let title = UI.label(L(titleKey), 11, .medium, WorkspaceStyle.subtext)
-            let number = UI.label(value, 22, .semibold, WorkspaceStyle.text)
-            number.font = DisplayNumberFont.native(size: sheet ? 22 : 18)
+    private func recordTotals() -> NSView {
+        func heroColumn(_ titleKey: String, value: String, color: NSColor, subtitle: String? = nil) -> NSView {
+            let title = UI.label(L(titleKey), font: WorkspaceType.compactLabel, color: WorkspaceStyle.subtext)
+            let number = UI.label(value, 22, .semibold, color)
+            let isCost = titleKey == "cost.estimate"
+            number.identifier = .init(isCost ? "record-inspector-cost" : "record-inspector-tokens")
+            let width: CGFloat = sheet ? 212 : 126
+            let size = stride(from: CGFloat(sheet ? 26 : 23), through: 12, by: -1).first {
+                (value as NSString).size(withAttributes: [.font: DisplayNumberFont.native(size: $0)]).width <= width
+            } ?? 12
+            number.font = DisplayNumberFont.native(size: size)
             number.isSelectable = true
             var items: [NSView] = [title, number]
             if let subtitle {
-                items.append(UI.label(subtitle, 11, .regular, WorkspaceStyle.subtext))
+                let note = UI.label(subtitle, 11, .regular, WorkspaceStyle.subtext, wrap: true)
+                note.alignment = .right
+                items.append(note)
             }
-            let col = UI.column(items, gap: 4)
-            col.edgeInsets = .init(top: 10, left: 12, bottom: 10, right: 12)
+            let col = UI.column(items, gap: WorkspaceLayout.captionGap)
+            col.alignment = isCost ? .trailing : .leading
+            col.edgeInsets = .init(top: 8, left: 0, bottom: 4, right: 0)
             return col
         }
-        let tokensCol = heroColumn("usage.tokens", value: detail.total.formatted(.number.locale(Localization.locale)))
+        let tokensCol = heroColumn("usage.tokens", value: detail.total.formatted(.number.locale(Localization.locale)),
+                                   color: WorkspaceStyle.selection)
         let sourceNote = detail.sourceCostUsd.map { "\(L("field.source_cost")) \(usd($0))" }
-        let costCol = heroColumn("cost.estimate", value: usd(detail.estimatedCostUsd), subtitle: sourceNote)
+        let costCol = heroColumn("cost.estimate", value: usd(detail.estimatedCostUsd),
+                                 color: detail.estimatedCostUsd == nil ? WorkspaceStyle.subtext : WorkspaceStyle.costColor,
+                                 subtitle: sourceNote)
 
-        let sep = NSView()
-        sep.wantsLayer = true
-        sep.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
-        sep.widthAnchor.constraint(equalToConstant: 0.5).isActive = true
-        sep.heightAnchor.constraint(equalToConstant: 44).isActive = true
-
-        let row = UI.row([tokensCol, sep, costCol], gap: 8)
-        row.distribution = .fill
-        tokensCol.widthAnchor.constraint(equalTo: costCol.widthAnchor).isActive = true
-        return RecordInsetGroup([row])
+        let row = UI.row([tokensCol, costCol], gap: 14)
+        row.alignment = .top
+        row.distribution = .fillEqually
+        return row
     }
 
     private func updateBody() {
         stack.clearRows()
 
-        // Tier 1: Hero dual readout (Total Tokens + Estimated Cost)
-        stack.addWide(buildHeroCard())
+        stack.addWide(recordTotals())
 
-        // Tier 2: Token Breakdown with semantic composition strip + spacious 40pt rows
         let t = detail.tokens
         let stripWrap = UI.row([RecordTokenStrip(tokens: t)])
-        stripWrap.edgeInsets = .init(top: 8, left: 12, bottom: 6, right: 12)
+        stripWrap.edgeInsets = .init(top: 0, left: 0, bottom: 6, right: 0)
         let tokenRows: [NSView] = [
             ("input", t.input, WorkspaceStyle.localUsage),
             ("output", t.output, WorkspaceStyle.outputTokens),
@@ -1323,17 +1219,14 @@ final class RecordInspector: NativeCard {
         ].map { key, n, color in
             makeRow("token." + key, n.formatted(.number.locale(Localization.locale)), dotColor: color, numeric: true)
         }
-        let tokenCard = RecordInsetGroup([UI.column([stripWrap] + tokenRows, gap: 2)])
-        stack.addWide(tokenCard)
+        stack.addWide(UI.column([stripWrap] + tokenRows, gap: 2))
 
-        // Tier 3: Pricing & Matched Rates (directly visible — no hidden disclosures!)
         if detail.costBasis != nil || detail.priceSnapshotId != nil {
             renderPricingSection()
             stack.addWide(RecordInsetGroup([pricingContainer]))
         }
 
-        // Tier 4: Provenance (Session, Source, Date basis)
-        var provenanceRows: [NSView] = []
+        var provenanceRows: [NSView] = [makeRow("field.provider", detail.provider)]
         if let id = detail.sessionId { provenanceRows.append(makeRow("field.session", id)) }
         provenanceRows.append(makeRow("field.source", detail.source))
         provenanceRows.append(makeRow("field.date_basis", detail.timezone ?? L("value.unknown_timezone")))
@@ -1386,7 +1279,7 @@ final class RecordInspector: NativeCard {
                 if let basisAssumption { rows.append(pricingNote(basisAssumption)) }
                 let copyButton = ActionButton(L("record.snapshot_copy_json"), action: {})
                 copyButton.isBordered = false
-                copyButton.font = .systemFont(ofSize: 11, weight: .medium)
+                copyButton.font = WorkspaceType.annotation
                 copyButton.contentTintColor = WorkspaceStyle.selection
                 copyButton.hoverCornerRadius = 6
                 copyButton.setAccessibilityIdentifier("record-copy-snapshot-json")
@@ -1406,7 +1299,7 @@ final class RecordInspector: NativeCard {
                 let recovery = connectionRecovery()
                 let title = UI.label(recovery?.title ?? L("record.snapshot_failed"), 12.5, .regular,
                                      WorkspaceStyle.subtext, wrap: true)
-                let retry = ActionButton(recovery?.action ?? L("action.retry"), action: recovery?.retry ?? { [weak self] in
+                let retry = ActionButton.command(recovery?.action ?? L("action.retry"), action: recovery?.retry ?? { [weak self] in
                     self?.loadPricing()
                 })
                 retry.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -1418,7 +1311,7 @@ final class RecordInspector: NativeCard {
             } else {
                 let spin = UI.spinner()
                 spin.startAnimation(nil)
-                let loadingRow = UI.row([spin, UI.label(L("usage.loading"), 12, .regular, WorkspaceStyle.subtext)], gap: 8)
+                let loadingRow = UI.row([spin, UI.label(L("usage.loading"), font: WorkspaceType.caption, color: WorkspaceStyle.subtext)])
                 loadingRow.edgeInsets = .init(top: 6, left: 12, bottom: 6, right: 12)
                 loadingRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
                 rows.append(loadingRow)

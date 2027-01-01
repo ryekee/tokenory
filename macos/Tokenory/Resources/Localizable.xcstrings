@@ -1,6 +1,1490 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "hud.position.custom": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Custom" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "自定义" } }
+      }
+    },
+    "overview.token_mix": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Token breakdown" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Token 构成" } }
+      }
+    },
+    "overview.chart_excludes": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Chart excludes %@ tokens" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "图表未含 %@ Tokens" } }
+      }
+    },
+    "status.compact_waiting": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Waiting" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "等待采集" } }
+      }
+    },
+    "status.compact_stopped": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Stopped" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已停止" } }
+      }
+    },
+    "status.compact_scanning": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Scanning…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "采集中…" } }
+      }
+    },
+    "price.show_all": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Show all rates" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看全部费率" } }
+      }
+    },
+    "price.no_used_models": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No used models to show" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "暂无匹配的已用模型" } }
+      }
+    },
+    "pagination.jump": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Enter a page number and press Return" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "输入页码，按回车前往" } }
+      }
+    },
+    "subscription.account": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Credentials…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "设置凭据…" } }
+      }
+    },
+    "subscription.accountScope": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Other devices may also use this allowance." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "其他设备也可能消耗此额度。" } }
+      }
+    },
+    "subscription.add": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Add plan" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加订阅" } }
+      }
+    },
+    "subscription.alertHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "After two readings predict the same shortfall, notify once per account and reset window. Requires an identifiable account." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "连续两次预计会提前用完时提醒。每个账号的同一额度周期只提醒一次。需能识别账号。" } }
+      }
+    },
+    "subscription.alerts": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Notify if at risk" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用量过快时通知" } }
+      }
+    },
+    "subscription.allModels": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Local usage covers all models. This quota can’t be isolated in the ledger." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机账本无法单独识别这项额度，这里汇总所选来源的全部模型。" } }
+      }
+    },
+    "subscription.approximate": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Some records use the time reported by the source and may shift across a reset." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "部分记录按来源提供的时间归入周期，重置前后的记录可能有偏差。" } }
+      }
+    },
+    "subscription.arkHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sign in with arkcli auth login, then refresh. Tokenory uses arkcli to check your plan without sending a model request." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请先运行 arkcli auth login 登录，再刷新。Tokenory 通过 arkcli 查询套餐，不发起模型请求。" } }
+      }
+    },
+    "subscription.authMenu": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sign-in options" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "登录方式" } }
+      }
+    },
+    "subscription.autoTool": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Auto · %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "自动 · %@" } }
+      }
+    },
+    "subscription.awsConfirm": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Check AWS usage this time?" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "要查询这一次的 AWS 用量吗？" } }
+      }
+    },
+    "subscription.awsHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "AWS may charge for Cost Explorer and CloudWatch requests. Tokenory only queries AWS when you confirm each check." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "AWS 可能对 Cost Explorer 和 CloudWatch 查询收费。每次查询前，Tokenory 都会请你确认。" } }
+      }
+    },
+    "subscription.azureHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Azure OpenAI’s deployment check can incur an API charge and reports no account quota. Only activity on this Mac is shown." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Azure OpenAI 的部署检测可能消耗 API 费用，且不返回账号额度。这里只显示本机用量。" } }
+      }
+    },
+    "subscription.basis": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "How these numbers are calculated" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "统计口径" } }
+      }
+    },
+    "subscription.browser": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Browser" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "浏览器" } }
+      }
+    },
+    "subscription.browserConfirm": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Use your browser sign-in for %@?" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "使用浏览器中已登录的 %@ 账号？" } }
+      }
+    },
+    "subscription.browserContinue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Check Sign-In" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "读取登录状态" } }
+      }
+    },
+    "subscription.browserHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Tokenory will use the browser account for future checks. The bundled collector may ask for Keychain access and shares its sign-in cache with CodexBar." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今后将使用浏览器账号查询用量。内置组件可能请求访问钥匙串，并与 CodexBar 共用登录缓存。" } }
+      }
+    },
+    "subscription.browserSelected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Browser sign-in…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "浏览器登录…" } }
+      }
+    },
+    "subscription.budget": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Next 24h budget" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未来 24 小时建议用量" } }
+      }
+    },
+    "subscription.budgetHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This is a share of the full quota. It spreads what’s left evenly until the reset." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按重置前的剩余时间均匀分配，百分比以总额度为基准。" } }
+      }
+    },
+    "subscription.catalogError": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Couldn’t load providers" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法读取服务商列表" } }
+      }
+    },
+    "subscription.catalogHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Try again. If the list is still unavailable, reinstall Tokenory." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请重试。如果仍然无法读取列表，请重新安装 Tokenory。" } }
+      }
+    },
+    "subscription.checkOnce": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Check Once…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "查询一次…" } }
+      }
+    },
+    "subscription.chooseProfile": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Choose Profile…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "选择配置…" } }
+      }
+    },
+    "subscription.chromeProfile": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Choose the signed-in profile folder shown on chrome://version or edge://version." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请选择已登录账号的配置文件夹，路径见 chrome://version 或 edge://version。" } }
+      }
+    },
+    "subscription.collapse": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Close details" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "收起详情" } }
+      }
+    },
+    "subscription.connectHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Check that you’re signed in to this provider and connected to the internet, then refresh." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请检查网络连接，确认已登录该服务商后再刷新。" } }
+      }
+    },
+    "subscription.connectionIssue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Couldn’t refresh the account. Check your connection or sign in again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法更新账号用量，请检查网络或重新登录。" } }
+      }
+    },
+    "subscription.cost": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "API equivalent" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "API 等价费用" } }
+      }
+    },
+    "subscription.daily": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Daily quota" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "日额度" } }
+      }
+    },
+    "subscription.dayShort": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Daily" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "日额度" } }
+      }
+    },
+    "subscription.denied": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Allow alerts in System Settings" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请在系统设置中允许通知" } }
+      }
+    },
+    "subscription.durationQuota": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ quota" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@额度" } }
+      }
+    },
+    "subscription.early": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "May run out %@ early" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "预计提前 %@用完" } }
+      }
+    },
+    "subscription.estimate": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Estimated quota" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "估算额度" } }
+      }
+    },
+    "subscription.excludesSpark": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Excludes Codex Spark, which has a separate quota." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已排除单独计量的 Codex Spark。" } }
+      }
+    },
+    "subscription.exhausted": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Used up" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已用完" } }
+      }
+    },
+    "subscription.existingLogin": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Existing sign-in" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已有登录" } }
+      }
+    },
+    "subscription.extra.accessToken": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Personal access token" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "个人访问令牌" } }
+      }
+    },
+    "subscription.extra.address": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Base URL" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "服务地址" } }
+      }
+    },
+    "subscription.extra.addressError": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Use HTTPS or local HTTP, without credentials or a query." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请使用 HTTPS 或本机 HTTP 地址，去掉账号、密码和查询参数。" } }
+      }
+    },
+    "subscription.extra.addressHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This server will receive your key. Use a trusted HTTPS address. HTTP is allowed only on this Mac." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "此服务器会收到你的密钥。请填写可信的 HTTPS 地址。仅本机服务可使用 HTTP。" } }
+      }
+    },
+    "subscription.extra.agent": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "User-Agent (optional)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "User-Agent（可选）" } }
+      }
+    },
+    "subscription.extra.destination": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Send key to %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "密钥将发送至 %@" } }
+      }
+    },
+    "subscription.extra.idError": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Enter a single ID without spaces or path separators." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请输入单个 ID，去掉空格和路径分隔符。" } }
+      }
+    },
+    "subscription.extra.keyID": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "API key ID" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "API 密钥 ID" } }
+      }
+    },
+    "subscription.extra.management": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Management API key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "管理 API 密钥" } }
+      }
+    },
+    "subscription.extra.project": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Project ID" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "项目 ID" } }
+      }
+    },
+    "subscription.extra.secret": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Secret key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Secret Key" } }
+      }
+    },
+    "subscription.extra.serviceKey": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Team service key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "团队服务密钥" } }
+      }
+    },
+    "subscription.extra.team": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Team ID" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "团队 ID" } }
+      }
+    },
+    "subscription.extra.virtualKey": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Virtual key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "虚拟密钥" } }
+      }
+    },
+    "subscription.extra.workspace": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Workspace ID" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "工作区 ID" } }
+      }
+    },
+    "subscription.extra.workspaceError": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Use a workspace ID starting with ws_ followed by letters or digits." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "工作区 ID 应以 ws_ 开头，后接字母或数字。" } }
+      }
+    },
+    "subscription.familyOnly": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Includes only models identified as %@ on this Mac." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅统计本机能识别为 %@ 的模型。" } }
+      }
+    },
+    "subscription.fiveHours": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "5-hour quota" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "5 小时额度" } }
+      }
+    },
+    "subscription.forecastAt": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Projected to run out %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "预计 %@ 用完" } }
+      }
+    },
+    "subscription.hourBudget": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Next hour’s budget" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未来 1 小时建议用量" } }
+      }
+    },
+    "subscription.hoursCompact": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "5h" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "5小时" } }
+      }
+    },
+    "subscription.inferredReset": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The quota dropped between %@ and %@. The table uses the later reading." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "额度在 %@ 至 %@ 之间回落，以第二次读数的时间分界。" } }
+      }
+    },
+    "subscription.kimiConfirm": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Use a Kimi desktop or web sign-in?" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "使用 Kimi 桌面或网页账号？" } }
+      }
+    },
+    "subscription.kimiHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Tokenory checks the Kimi desktop sign-in first, then web sign-ins for the selected region. Future checks use this order." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Tokenory 会先尝试所选站点的 Kimi 桌面登录，再尝试网页登录。后续查询沿用此顺序。" } }
+      }
+    },
+    "subscription.kimiLogin": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Desktop or web…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "桌面或网页登录…" } }
+      }
+    },
+    "subscription.lastHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Last recorded usage in each cycle. A dash means no reading was recorded." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "各周期最后一次记录的已用额度。横线表示没有读数。" } }
+      }
+    },
+    "subscription.lastReading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Showing the last reading. Forecasts and alerts are paused until the next successful update." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "当前显示上次读数，获取新用量后再恢复预测和提醒。" } }
+      }
+    },
+    "subscription.lead": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ early" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "预计提前 %@" } }
+      }
+    },
+    "subscription.ledgerFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Couldn’t read the local ledger. Refresh to try again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法读取本机账本，请刷新重试。" } }
+      }
+    },
+    "subscription.leftCaption": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ left" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@剩余" } }
+      }
+    },
+    "subscription.localHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Quota is for this account. Tokens and API estimates include matching activity on this Mac across accounts." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "额度按账号统计。Tokens 和 API 等价费用来自本机匹配记录，可能包含其他账号。" } }
+      }
+    },
+    "subscription.localMatched": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Matched on this Mac: %@ Tokens" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机同期 %@ Tokens" } }
+      }
+    },
+    "subscription.localOnly": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "On this Mac" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机用量" } }
+      }
+    },
+    "subscription.localRolling": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "7-day usage on this Mac" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机用量 · 每 7 天" } }
+      }
+    },
+    "subscription.localScope": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Match local usage" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "匹配本机用量" } }
+      }
+    },
+    "subscription.localTokens": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Local Tokens" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机 Tokens" } }
+      }
+    },
+    "subscription.localWeek": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Usage on this Mac by quota cycle" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "按额度周期统计的本机用量" } }
+      }
+    },
+    "subscription.loginFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Couldn’t use the browser sign-in. Sign in to this provider in a supported browser and retry, or enter a credential if available." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未能使用浏览器登录。请先在支持的浏览器中登录该服务商并重试，或通过“设置凭据”手动配置。" } }
+      }
+    },
+    "subscription.manage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Manage…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "管理…" } }
+      }
+    },
+    "subscription.manual": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Manual updates" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "手动查询" } }
+      }
+    },
+    "subscription.menu.always": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Always" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "始终" } }
+      }
+    },
+    "subscription.menu.consumed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ · %@ used" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@消耗 %@" } }
+      }
+    },
+    "subscription.menu.cycle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This cycle" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本期" } }
+      }
+    },
+    "subscription.menu.help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The ring shows the remaining quota. Figures next to tools show usage observed today. At risk shows these only if a quota could run out early or is exhausted." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "圆环显示剩余额度，工具旁显示今天观测到的消耗。「仅预警」只在预计提前用完或额度已用完时显示。" } }
+      }
+    },
+    "subscription.menu.hidden": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Off" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "关闭" } }
+      }
+    },
+    "subscription.menu.intervals": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Today · %lld spans" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今天 · %lld 段" } }
+      }
+    },
+    "subscription.menu.partial": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Only the intervals shown have matching readings." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "只统计有额度读数的时段。" } }
+      }
+    },
+    "subscription.menu.previousSample": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Estimated from yesterday’s reading at %@." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用昨天 %@ 的读数估算零点额度。" } }
+      }
+    },
+    "subscription.menu.risk": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "At risk" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅预警" } }
+      }
+    },
+    "subscription.menu.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Menu bar" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "菜单栏显示额度" } }
+      }
+    },
+    "subscription.metric.allowance": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Allowance" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "额度上限" } }
+      }
+    },
+    "subscription.metric.balance": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Balance" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "余额" } }
+      }
+    },
+    "subscription.metric.budget": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Used / limit" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已用 / 上限" } }
+      }
+    },
+    "subscription.metric.cacheHits": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Cache hits" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "缓存命中" } }
+      }
+    },
+    "subscription.metric.credits": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Credits left" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "剩余点数" } }
+      }
+    },
+    "subscription.metric.keyLimit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Key spending limit" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "密钥支出上限" } }
+      }
+    },
+    "subscription.metric.keyRemaining": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Remaining key budget" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "密钥剩余预算" } }
+      }
+    },
+    "subscription.metric.keyUsed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "All-time key usage" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "密钥累计支出" } }
+      }
+    },
+    "subscription.metric.loaded": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Loaded" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已加载" } }
+      }
+    },
+    "subscription.metric.memory": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Memory in use" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "内存占用" } }
+      }
+    },
+    "subscription.metric.monthlyCredits": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Monthly credits used" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本月已用点数" } }
+      }
+    },
+    "subscription.metric.personal": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Personal usage" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "个人用量" } }
+      }
+    },
+    "subscription.metric.requests": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Requests" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请求数" } }
+      }
+    },
+    "subscription.metric.resets": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Resets available" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "可用重置次数" } }
+      }
+    },
+    "subscription.metric.reviews": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Reviews" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "审查次数" } }
+      }
+    },
+    "subscription.metric.spend": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Spend" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已用金额" } }
+      }
+    },
+    "subscription.metric.stored": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Stored" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已存储" } }
+      }
+    },
+    "subscription.metric.tokens": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Tokens" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Tokens" } }
+      }
+    },
+    "subscription.metric.usage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Usage" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "用量" } }
+      }
+    },
+    "subscription.monthly": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Monthly quota" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "月额度" } }
+      }
+    },
+    "subscription.monthlyBlockedHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Your monthly quota is used up. Shorter allowances are unavailable until the monthly quota resets." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "月额度已用完。月额度重置后，才能继续使用短时额度。" } }
+      }
+    },
+    "subscription.moveDown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Move Down" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "下移" } }
+      }
+    },
+    "subscription.moveUp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Move Up" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "上移" } }
+      }
+    },
+    "subscription.nextRefillShort": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Refills %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 回补" } }
+      }
+    },
+    "subscription.noArchive": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Couldn’t save quota history on this Mac." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法在这台 Mac 上保存额度历史。" } }
+      }
+    },
+    "subscription.noPercentage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Usage unavailable" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未提供用量比例" } }
+      }
+    },
+    "subscription.noQuota": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This provider didn’t report a quota." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "服务商未提供额度。" } }
+      }
+    },
+    "subscription.noRecords": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No matching usage recorded on this Mac." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这台 Mac 没有匹配的用量记录。" } }
+      }
+    },
+    "subscription.noScope": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Choose a tool to compare its local usage. This provider has no automatic match." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请选择同期对比的本机工具。暂时无法自动匹配该服务商。" } }
+      }
+    },
+    "subscription.noTools": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No matching tools" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "没有匹配的工具" } }
+      }
+    },
+    "subscription.noneSelected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No providers selected" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "还没选择服务商" } }
+      }
+    },
+    "subscription.notObserved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No quota reading for this period" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本周期没有额度读数" } }
+      }
+    },
+    "subscription.observedUse": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Account used %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "账号消耗 %@" } }
+      }
+    },
+    "subscription.onlySelected": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Selected only" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "只看已选" } }
+      }
+    },
+    "subscription.otherHosts": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "May also connect to %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "还可能连接到 %@" } }
+      }
+    },
+    "subscription.paceHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The mark shows how much would remain with steady use since the last reset. Forecasts use the provider’s measured percentage and time elapsed." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "刻度表示从上次重置起均匀使用应剩的额度。预测按服务商上报的用量比例和已过时间计算。" } }
+      }
+    },
+    "subscription.partial": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "≥ includes only usage with known rates." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "≥ 仅计入已有费率的用量。" } }
+      }
+    },
+    "subscription.perDay": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ / day" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ / 天" } }
+      }
+    },
+    "subscription.perHour": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ / hour" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ / 小时" } }
+      }
+    },
+    "subscription.perPoint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Per %@ of quota" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "平均每 %@" } }
+      }
+    },
+    "subscription.period": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Period" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "周期" } }
+      }
+    },
+    "subscription.period.billing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Billing cycle" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "账单周期" } }
+      }
+    },
+    "subscription.period.daily": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Daily" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "每天" } }
+      }
+    },
+    "subscription.period.last30": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Last 30 days" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "近 30 天" } }
+      }
+    },
+    "subscription.period.month": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This month" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本月" } }
+      }
+    },
+    "subscription.period.monthly": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Monthly" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "每月" } }
+      }
+    },
+    "subscription.period.today": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Today" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "今天" } }
+      }
+    },
+    "subscription.period.week": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This week" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本周" } }
+      }
+    },
+    "subscription.period.weekly": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Weekly" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "每周" } }
+      }
+    },
+    "subscription.pickTool": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Choose a tool…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "选择工具…" } }
+      }
+    },
+    "subscription.providers": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Providers" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "服务商" } }
+      }
+    },
+    "subscription.quota": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Quota" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "额度" } }
+      }
+    },
+    "subscription.recovers": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Next recovery %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 起恢复" } }
+      }
+    },
+    "subscription.recoversIn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Recovers in %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@后恢复" } }
+      }
+    },
+    "subscription.refresh": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Refresh usage" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "刷新额度" } }
+      }
+    },
+    "subscription.remainingShort": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Left" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "剩余" } }
+      }
+    },
+    "subscription.reorder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Drag to reorder" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "拖动以调整顺序" } }
+      }
+    },
+    "subscription.resetIn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Resets in %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@后重置" } }
+      }
+    },
+    "subscription.resetShort": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Resets %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 重置" } }
+      }
+    },
+    "subscription.resets": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Resets %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 重置" } }
+      }
+    },
+    "subscription.restoreBrowser": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Tokenory will return to the default login for this provider and remove its local browser preference. You’ll stay signed in to your browser." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Tokenory 会恢复此服务的默认登录，并移除本机的浏览器选择。浏览器会保持登录。" } }
+      }
+    },
+    "subscription.rolling": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Rolling quota" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "滚动额度" } }
+      }
+    },
+    "subscription.safariProfile": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Choose the cookie store file for the signed-in Safari profile." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请选择已登录的 Safari 浏览器配置所用的 Cookie 文件。" } }
+      }
+    },
+    "subscription.searchTools": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Search tools" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "搜索本机工具" } }
+      }
+    },
+    "subscription.sessionShort": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "5 hours" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "5 小时" } }
+      }
+    },
+    "subscription.setup.apiKey": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "API Key" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "API 密钥" } }
+      }
+    },
+    "subscription.setup.ark": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Requires arkcli sign-in" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "需要用 arkcli 登录" } }
+      }
+    },
+    "subscription.setup.clear": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Clear Selection" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "清空选择" } }
+      }
+    },
+    "subscription.setup.configured": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Configured" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已有配置" } }
+      }
+    },
+    "subscription.setup.cookie": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Cookie" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Cookie" } }
+      }
+    },
+    "subscription.setup.count": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%lld of %lld selected" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已选 %lld / %lld" } }
+      }
+    },
+    "subscription.setup.empty": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No matching providers" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "没有匹配的服务商" } }
+      }
+    },
+    "subscription.setup.explain": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "After you click Done, Tokenory periodically checks the selected providers using existing sign-ins on this Mac." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "点「完成」后，Tokenory 会使用本机已有的登录，定期查询所选服务的用量。" } }
+      }
+    },
+    "subscription.setup.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Couldn’t save this credential. Check it and try again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "凭据保存失败，请检查后重试。" } }
+      }
+    },
+    "subscription.setup.forget": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Remove Credential" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "移除凭据" } }
+      }
+    },
+    "subscription.setup.forgetDetail": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Tokenory will use the existing sign-in on this Mac. To use the removed credential again, you’ll need to enter it again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "Tokenory 会恢复使用本机已有的登录。以后若要使用这份凭据，需要重新输入。" } }
+      }
+    },
+    "subscription.setup.forgetTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Remove the saved credential for %@?" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "移除在 Tokenory 中保存的 %@ 凭据？" } }
+      }
+    },
+    "subscription.setup.invalid": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Enter a single line shorter than 16 KB." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请输入单行凭据，长度需小于 16 KB。" } }
+      }
+    },
+    "subscription.setup.kind": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Credential type" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "凭据类型" } }
+      }
+    },
+    "subscription.setup.local": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Local usage only" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅看本机用量" } }
+      }
+    },
+    "subscription.setup.lumoInvalid": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Enter just one AUTH-<UID>=<value> cookie." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅输入一条 AUTH-<UID>=<value> 格式的 Cookie。" } }
+      }
+    },
+    "subscription.setup.paid": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Manual · Charges may apply" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "手动查询 · 可能收费" } }
+      }
+    },
+    "subscription.setup.platformToken": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Platform token" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "开放平台令牌" } }
+      }
+    },
+    "subscription.setup.private": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Tokenory saves this credential in plain text on this Mac, in a file only your user account can read or write. Saving replaces this provider’s credential in Tokenory." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "凭据以明文保存在这台 Mac 上，仅当前用户可读写。保存后会替换该服务商在 Tokenory 中的凭据。" } }
+      }
+    },
+    "subscription.setup.removeFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Couldn’t remove the credential. Try again." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "凭据移除失败，请重试。" } }
+      }
+    },
+    "subscription.setup.restore": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Use Existing Sign-In…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "恢复原有登录…" } }
+      }
+    },
+    "subscription.setup.search": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Search by provider name or ID" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "搜索服务商名称或 ID" } }
+      }
+    },
+    "subscription.setup.selectConfigured": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Select Configured" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "勾选已有配置" } }
+      }
+    },
+    "subscription.setup.signIn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ Credentials" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 凭据" } }
+      }
+    },
+    "subscription.setup.stop": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Stop Tracking" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "停止追踪" } }
+      }
+    },
+    "subscription.setup.stopHelp": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Their saved quota history will be removed from this Mac. Your local usage ledger and credentials will be kept." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这些服务商的额度历史会从本机移除。已有用量账本和登录凭据会保留。" } }
+      }
+    },
+    "subscription.setup.stopTitle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Stop tracking the unchecked providers?" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "停止追踪已取消勾选的服务商？" } }
+      }
+    },
+    "subscription.setup.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Manage Subscriptions" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "管理订阅" } }
+      }
+    },
+    "subscription.setup.tokenInvalid": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Enter the Platform token on one line without spaces." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "请输入单行开放平台令牌，去掉空格。" } }
+      }
+    },
+    "subscription.sidebarLeft": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%2$@ left · %1$@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "剩余 %2$@ · %1$@" } }
+      }
+    },
+    "subscription.site": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Service site" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "服务站点" } }
+      }
+    },
+    "subscription.source": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Local source" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "本机来源" } }
+      }
+    },
+    "subscription.stale": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Last reading" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "上次读数" } }
+      }
+    },
+    "subscription.start": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Start Tracking" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "开始追踪" } }
+      }
+    },
+    "subscription.target": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Steady pace · %@ left" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "匀速使用应剩 %@" } }
+      }
+    },
+    "subscription.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Subscriptions" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "订阅额度" } }
+      }
+    },
+    "subscription.unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Couldn’t update" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "更新失败" } }
+      }
+    },
+    "subscription.unknownReset": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Reset time unavailable" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未提供重置时间" } }
+      }
+    },
+    "subscription.unmatched": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No local match" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "未匹配本机来源" } }
+      }
+    },
+    "subscription.updated": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Updated %@" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "更新于 %@" } }
+      }
+    },
+    "subscription.updating": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Checking usage…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在查询用量…" } }
+      }
+    },
+    "subscription.useBrowser": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Use Browser…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "使用浏览器登录…" } }
+      }
+    },
+    "subscription.usedShort": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Used" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已用" } }
+      }
+    },
+    "subscription.warning.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ left. At this pace, you may run out %@ early. %@." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "还剩 %@。按目前的速度，可能提前 %@用完。%@。" } }
+      }
+    },
+    "subscription.warning.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%@ · %@ may run out early" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "%@ 的%@可能提前用完" } }
+      }
+    },
+    "subscription.weekCompact": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Week" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "周" } }
+      }
+    },
+    "subscription.weekShort": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Weekly" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "周额度" } }
+      }
+    },
+    "subscription.weekly": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Weekly quota" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "周额度" } }
+      }
+    },
+    "subscription.whenStarted": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Once you start, Tokenory periodically checks usage using existing sign-ins on this Mac." } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "开始追踪后，Tokenory 会使用本机已有的登录，定期查询所选服务的用量。" } }
+      }
+    },
     "link.confirm.title": {
       "extractionState": "manual",
       "localizations": {
@@ -300,13 +1784,6 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Regular input and cache writes" } },
         "zh-Hans": { "stringUnit": { "state": "translated", "value": "普通输入与缓存写入" } }
-      }
-    },
-    "insight.streak_active": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "You're on fire!" } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "火力全开！" } }
       }
     },
     "insight.recent_streak_days": {
@@ -5289,40 +6766,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "转到第 %lld 页"
-          }
-        }
-      }
-    },
-    "pagination.page_size": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Rows per page"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "每页条数"
-          }
-        }
-      }
-    },
-    "pagination.per_page": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld / page"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "每页 %lld 条"
           }
         }
       }

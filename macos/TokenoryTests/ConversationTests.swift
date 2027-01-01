@@ -1,5 +1,5 @@
 // [INPUT]: Isolated Codex and Claude logs, the bundled engine, real AppKit views and controlled asynchronous replies.
-// [OUTPUT]: Live navigation, bounded page restoration, full-day headers across pages, midnight drill-down, aligned readings and lifecycle regressions.
+// [OUTPUT]: Live navigation, bounded page restoration, full-day headers, separate same-day and midnight drill-down fixtures, and aligned readings.
 import AppKit
 import XCTest
 @testable import Tokenory
@@ -365,17 +365,20 @@ final class ConversationTests: XCTestCase {
         let index = zip(ids, names).map { "{\"id\":\"\($0)\",\"thread_name\":\"\($1)\"}" }
         try Data(index.joined(separator: "\n").utf8).write(to: home.appending(path: ".codex/session_index.jsonl"))
         let files = ids.map { dir.appending(path: "rollout-2026-11-21T23-59-00-" + $0 + ".jsonl") }
+        // Keep the completed hour inside one archive day even when this runs
+        // just after midnight. The independent “split” turn tests the boundary.
+        let completed = midnight - 12 * 3_600
         for (i, file) in files.enumerated() {
-            let sessionStart = i == 1 ? midnight - 15 : (i == 0 ? -3600 : 0)
+            let sessionStart = i == 1 ? midnight - 15 : (i == 0 ? completed - 3600 : 0)
             var text = "{\"timestamp\":\"\(time(sessionStart))\",\"type\":\"session_meta\",\"payload\":{\"id\":\"\(ids[i])\",\"source\":\"cli\",\"thread_source\":\"user\",\"model_provider\":\"openai\"}}\n"
             switch i {
             case 0:
                 // Exercise both hour and minute durations and different request count widths.
-                text += start("first", -3599)
+                text += start("first", completed - 3599)
                 for request in 1...10 {
-                    text += sample("first", 3 * request, 10240, 92, 10240 * request, 92 * request, turnOutput: 92 * request)
+                    text += sample("first", completed + 3 * request, 10240, 92, 10240 * request, 92 * request, turnOutput: 92 * request)
                 }
-                text += finish("first", 33, 3632000)
+                text += finish("first", completed + 33, 3632000)
                 text += start("stopped", 35, model: "gpt-5")
                 text += """
                 {"timestamp":"\(time(39))","type":"event_msg","payload":{"type":"turn_aborted","turn_id":"stopped"}}

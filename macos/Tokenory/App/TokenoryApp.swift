@@ -1,9 +1,10 @@
-// [INPUT]: AppKit window controllers, confirmed dashboard reopens and tokenory:// navigation.
+// [INPUT]: AppKit window controllers, dashboard quota selection and subscription settings, confirmed reopens and tokenory:// navigation.
 // URL navigation waits for the foreground destination. Third-party returns use one nonmodal, scrollable confirmation.
 // [OUTPUT]: Prepare a supplied chart without fetching, receive dashboard commands during AppKit startup, restore navigation on host handoff, single-copy launch handoff, nonactivating upgrade feedback, dashboard suspension on app hide and HUD navigation.
 import AppKit
 import Combine
 import QuartzCore
+import UserNotifications
 
 /// macOS can post the midnight notification on a background queue.
 @MainActor
@@ -38,6 +39,11 @@ func openConversation(_ id: UsageConversation.ID) {
 
 @MainActor
 func openSettings() { (NSApp.delegate as? AppDelegate)?.showSettings() }
+
+@MainActor
+func openSubscriptions(provider: String? = nil, lane: String? = nil) {
+    (NSApp.delegate as? AppDelegate)?.showSubscriptions(provider: provider, lane: lane)
+}
 
 @MainActor
 func openAnnualRecap(year: Int? = nil) {
@@ -104,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuBar: MenuBarController?
     private var dashboard: NSWindow?
     private var preferences: NSWindow?
+    private var pendingQuota: (provider: String, lane: String?)?
     private var updateSubscription: AnyCancellable?
     private var clockObserver: SystemClockObserver?
     private var navigation = TokenoryNavigation()
@@ -158,7 +165,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installMenus()
         NotificationCenter.default.addObserver(
             self, selector: #selector(languageChanged), name: .init("TokenoryLanguageChanged"), object: nil)
-        clockObserver = SystemClockObserver { UsageStore.shared.systemClockChanged() }
+        clockObserver = SystemClockObserver {
+            UsageStore.shared.systemClockChanged()
+            if !DashboardConnection.isChild { UsageStore.shared.subscriptions.start() }
+        }
     }
 
     private func finishLaunch(loginLaunch: Bool) {
@@ -169,6 +179,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let dashboard { prepareDashboard(dashboard) }
         UsageStore.shared.dashboardIsVisible = dashboard?.isVisible == true && dashboard?.isMiniaturized == false
         UsageStore.shared.start()
+        UNUserNotificationCenter.current().delegate = self
+        UsageStore.shared.subscriptions.start()
         HUDController.shared.start()
         let arguments = ProcessInfo.processInfo.arguments
         let previewOffer = arguments.contains("--preview-update-offer")
@@ -246,6 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard menuBar != nil else { return .terminateNow }
         if useDashboardProcess { statistics.stop() }
         UsageStore.shared.cancelStartup()
+        UsageStore.shared.subscriptions.stop()
         HUDController.shared.stop()
         Task {
             await UsageStore.shared.engine.stop()
@@ -360,6 +373,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         let view = dashboard?.contentView as? DashboardView
+        if let pendingQuota {
+            self.pendingQuota = nil
+            if case .show = command {
+                view?.openQuota(provider: pendingQuota.provider, lane: pendingQuota.lane)
+            }
+        }
         if case .conversation(let id) = command {
             view?.openConversation(id)
         } else if case .navigate(let id, let overview) = command {
@@ -401,6 +420,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func showAnnualRecapMenu() {
         showAnnualRecap(year: nil)
+    }
+
+    @objc private func showSubscriptionMenu() { showSubscriptions() }
+
+    func showSubscriptions(provider: String? = nil, lane: String? = nil) {
+        if let host { host.send(.subscriptions); return }
+        let store = UsageStore.shared.subscriptions
+        guard let id = [provider, SubscriptionMenuItem.make(store: store, now: .now)?.provider, store.selected.first]
+            .compactMap({ $0 }).first(where: store.selected.contains) else {
+            showSubscriptionSettings()
+            return
+        }
+        // An experimental child can be handing its existing window back. Only
+        // the host retains the selection, and no account data crosses the link.
+        pendingQuota = (id, id == provider ? lane : nil)
+        showDashboard()
+    }
+
+    func showSubscriptionSettings(provider: String? = nil) {
+        if let host { host.send(.subscriptions); return }
+        showSettings()
+        (preferences?.contentViewController as? SettingsView)?.showSubscription(provider)
     }
 
     @objc func showSettings() {
@@ -508,6 +549,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let file = menu(L("appMenu.file"))
         file.addItem(withTitle: L("action.open_stats"), action: #selector(showDashboard), keyEquivalent: "o").target = self
+        file.addItem(withTitle: L("subscription.title"), action: #selector(showSubscriptionMenu), keyEquivalent: "").target = self
         file.addItem(
             withTitle: RecapFormat.text("年度回顾", "Annual Recap"),
             action: #selector(showAnnualRecapMenu),
@@ -699,5 +741,23 @@ final class LinkConfirmationPanel: NSPanel {
         decision = nil
         super.close()
         completion?(accepted)
+    }
+}
+
+extension AppDelegate: UNUserNotificationCenterDelegate {
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .list]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
+    ) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              response.notification.request.identifier.hasPrefix("subscription."),
+              let provider = response.notification.request.content.userInfo["provider"] as? String else { return }
+        let lane = response.notification.request.content.userInfo["lane"] as? String
+        await MainActor.run { openSubscriptions(provider: provider, lane: lane) }
     }
 }

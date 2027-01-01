@@ -1,6 +1,6 @@
 // [INPUT]: 接收原生应用的 JSON 请求，读取采集数据，独立刷新价格和工具别名。
 // [OUTPUT]: 输出协议响应、HUD 与菜单栏使用的实时合计、工具分组和当日平均速度、设置费率目录及准确切档边界、明细有效单价、分页记录、系统时区设置、分块设备快照、年度回顾、有效来源、多工具对话详情与活动变化、回合及 Agent 工时查询、扫描状态和账本更新事件。
-// [POS]: 直接转移统计结果到响应，批量提交历史解析缓存，采集与查询后回收系统堆空闲页。单写者 worker 协调采集、查询与计价。年度查询在独立只读连接串行执行，按请求 ID 异步回复，结束后也安排空闲回收。更新设置时保留仍在采集范围内的文件跟踪。启动时先合并官方费率和上游目录，再为新模型补价。
+// [POS]: 直接转移统计结果到响应，批量提交历史解析缓存，采集与查询后回收系统堆空闲页。单写者 worker 协调采集、查询与计价。年度和订阅用量查询在独立只读连接串行执行，按请求 ID 异步回复，结束后也安排空闲回收。更新设置时保留仍在采集范围内的文件跟踪。启动时先合并官方费率和上游目录，再为新模型补价。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use crate::{
     collector::{self, DiagnosticCache, ScanBatch},
@@ -167,6 +167,10 @@ struct SpeedWindow {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AnnualRecap {
     year: i32,
+}
+enum BackgroundRead {
+    Recap(Option<i32>),
+    Subscription(crate::subscription_usage::Query),
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -477,10 +481,10 @@ fn reclaim_after_batch(db: &Database) {
 
 pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    let mut recap_job = None;
+    let mut read_job = None;
     let mut input_closed = false;
     let mut recap_cache = crate::annual_recap::RecapCache::default();
-    let mut pending_recaps = std::collections::VecDeque::<(String, Option<i32>)>::new();
+    let mut pending_reads = std::collections::VecDeque::<(String, BackgroundRead)>::new();
     let mut inspected_snapshot = None;
     let mut claude_titles = crate::claude_subagents::CustomTitleCache::default();
     let mut cache_savings = Some(crate::cache_savings::Backfill::default());
@@ -531,27 +535,29 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
     send(json!({"version":1,"event":"ready","revision":revision(&db.connection)?}))?;
     send(json!({"version":1,"event":"scanStarted"}))?;
     loop {
-        // One blocking job at a time. Duplicate requests reuse the completed
-        // snapshot. The writer never waits for a reader or a full queue.
-        if recap_job.is_none() {
-            if let Some((id, year)) = pending_recaps.pop_front() {
+        // One blocking read at a time. The writer never waits for a reader or a full queue.
+        if read_job.is_none() {
+            if let Some((id, read)) = pending_reads.pop_front() {
                 let directory = db.directory.clone();
                 let mut cache = std::mem::take(&mut recap_cache);
                 let task = tokio::task::spawn_blocking(move || {
-                    let result = cache.query(&directory, year);
+                    let result = match read {
+                        BackgroundRead::Recap(year) => cache.query(&directory, year),
+                        BackgroundRead::Subscription(query) => query.read(&directory),
+                    };
                     (result, cache)
                 });
-                recap_job = Some((id, task));
+                read_job = Some((id, task));
             } else if input_closed {
                 break;
             }
         }
         tokio::select! {
-         done = async { match &mut recap_job {
+         done = async { match &mut read_job {
              Some((_, task)) => task.await,
              None => std::future::pending().await,
          }} => {
-             let (id, _) = recap_job.take().unwrap();
+             let (id, _) = read_job.take().unwrap();
              match done {
                  Ok((result, cache)) => {
                      recap_cache = cache;
@@ -587,15 +593,17 @@ pub async fn run(db: &mut Database, mut config: Config) -> Result<()> {
                reply(&r.id, Ok(json!({"started":started,"queued":queued})))?;
            },
            "status"=>reply(&r.id,Ok(json!({"scanning":scan.is_some(),"lastScan":last_scan,"dataDirectory":db.directory,"revision":before,"refreshingPrices":price_task.is_some()})))?,
-           "availableRecapYears" | "available_recap_years" | "annualRecap" | "annual_recap" => {
-               let year = match r.operation.as_str() {
-                   "annualRecap" | "annual_recap" => payload::<AnnualRecap>(r.payload).map(|p| Some(p.year)),
-                   _ => Ok(None),
+           "availableRecapYears" | "available_recap_years" | "annualRecap" | "annual_recap" | "subscriptionUsage" => {
+               let read = match r.operation.as_str() {
+                   "subscriptionUsage" => payload::<crate::subscription_usage::Query>(r.payload)
+                       .and_then(|query| query.validate()).map(BackgroundRead::Subscription),
+                   "annualRecap" | "annual_recap" => payload::<AnnualRecap>(r.payload).map(|p| BackgroundRead::Recap(Some(p.year))),
+                   _ => Ok(BackgroundRead::Recap(None)),
                };
-               match year {
+               match read {
                    Err(error) => reply(&r.id, Err(error))?,
-                   Ok(_) if pending_recaps.len() >= 16 => reply(&r.id, Err(anyhow!("annual recap queue is full")))?,
-                   Ok(year) => pending_recaps.push_back((r.id, year)),
+                   Ok(_) if pending_reads.len() >= 16 => reply(&r.id, Err(anyhow!("background read queue is full")))?,
+                   Ok(read) => pending_reads.push_back((r.id, read)),
                }
            },
            "deviceUsageSnapshot"=>reply_snapshot(db,&r.id,r.payload["stream"].as_bool() == Some(true))?,

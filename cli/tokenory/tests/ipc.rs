@@ -1,5 +1,5 @@
 // [INPUT]: 临时账本、配置和真正的 worker 进程。
-// [OUTPUT]: 校验按回合时长加权的半开窗口查询、普通请求、明细有效费率与原始目录、错误、退出、进程锁、异步年度请求和完整多帧快照。
+// [OUTPUT]: 校验按回合时长加权的半开窗口查询、订阅周期的模型组、本机用量和计价覆盖、普通请求、明细有效费率与原始目录、错误、退出、进程锁、异步年度请求和完整多帧快照。
 // [POS]: Rust worker 的进程级 IPC 回归。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 use serde_json::{json, Value};
@@ -409,6 +409,267 @@ fn run_requests(data: &std::path::Path, input: Vec<u8>) -> std::collections::Has
         }
     }
     replies
+}
+
+#[test]
+fn subscription_windows_keep_exact_filters_local_coverage_and_archived_prices() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    tokenory::config::Config {
+        home_dir: home.path().into(),
+        ..Default::default()
+    }
+    .save(data.path())
+    .unwrap();
+    let db = Database::open(data.path()).unwrap();
+    let mut input = Vec::new();
+    // The archived date is deliberately different from the request time.
+    for (i, (client, provider, ts, kind, tokens, cost)) in [
+        ("codex", "OpenAI", Some(999), "event", 1, None),
+        ("codex", "OpenAI", Some(1000), "event", 10, Some(0.25)),
+        ("codex", "org", Some(1999), "event", 12, None),
+        ("codex", "openai", Some(2000), "event", 25, None),
+        ("codex", "openai", Some(3000), "event", 30, Some(0.0)),
+        ("codex", "openai", Some(4000), "event", 40, Some(1.0)),
+        ("pi", "openai", Some(1500), "sourceRecord", 3, Some(0.5)),
+        ("codex-copy", "openai", Some(1100), "event", 80, None),
+        ("codex", "openai-copy", Some(1200), "event", 160, None),
+        ("codex", "openai", Some(1250), "day", 320, None),
+        ("codex", "openai", None, "event", 640, None),
+        ("codex", "openai", Some(0), "sourceRecord", 1280, None),
+        ("copilot", "openai", Some(1300), "event", 2560, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let record: UsageRecord = serde_json::from_value(json!({
+            "key":i.to_string(), "date":"2026-12-30", "client":client, "provider":provider,
+            "model":"openai", "timestampMs":ts, "metadata":{"granularity":kind},
+            "tokens":{"input":tokens,"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0},
+            "estimatedCostUsd":cost, "sourceCostUsd":999.0
+        }))
+        .unwrap();
+        put_record(&db.connection, "local", "", &record).unwrap();
+        // A selected import hides both its own amount and the superseded local row.
+        if client == "copilot" {
+            put_record(&db.connection, "tokens-ci", "batch", &record).unwrap();
+            db.connection
+                .execute(
+                    "INSERT INTO coverage_choices VALUES ('2026-12-30',?1,'tokens-ci','batch')",
+                    [client],
+                )
+                .unwrap();
+        } else {
+            db.connection
+                .execute(
+                    "INSERT OR IGNORE INTO coverage_choices VALUES ('2026-12-30',?1,'local','')",
+                    [client],
+                )
+                .unwrap();
+        }
+    }
+    let revision = tokenory::db::advance_revision(&db.connection).unwrap();
+    drop(db);
+    let range = json!([{"fromMs":1000,"toMs":2000}]);
+    for (id, operation, payload) in [
+        (
+            "usage",
+            "subscriptionUsage",
+            json!({
+                "clients":["CODEX","pi","copilot"], "providers":["openai","ORG","openai"],
+                "windows":[{"fromMs":3000,"toMs":4000},{"fromMs":1000,"toMs":2000},
+                           {"fromMs":2000,"toMs":3000},{"fromMs":0,"toMs":998}]
+            }),
+        ),
+        ("years", "availableRecapYears", json!({})),
+        (
+            "client",
+            "subscriptionUsage",
+            json!({
+                "clients":["codex"], "providers":[], "windows":range
+            }),
+        ),
+        ("status", "status", json!({})),
+        (
+            "provider",
+            "subscriptionUsage",
+            json!({
+                "clients":[], "providers":["OpenAI"], "windows":range
+            }),
+        ),
+    ] {
+        writeln!(
+            input,
+            "{}",
+            json!({
+                "version":1,"id":id,"operation":operation,"payload":payload
+            })
+        )
+        .unwrap();
+    }
+    let replies = run_requests(data.path(), input);
+    let report = &replies["usage"]["result"];
+    assert!(report["ledgerRevision"].as_i64().unwrap() >= revision);
+    assert_eq!(
+        report["windows"],
+        json!([
+            {"fromMs":3000,"toMs":4000,"tokens":30,"knownEstimatedCostUsd":0.0,
+             "unpricedTokens":0,"recordCount":1,"sourceRecordCount":0},
+            {"fromMs":1000,"toMs":2000,"tokens":25,"knownEstimatedCostUsd":0.75,
+             "unpricedTokens":12,"recordCount":3,"sourceRecordCount":1},
+            {"fromMs":2000,"toMs":3000,"tokens":25,"knownEstimatedCostUsd":null,
+             "unpricedTokens":25,"recordCount":1,"sourceRecordCount":0},
+            {"fromMs":0,"toMs":998,"tokens":0,"knownEstimatedCostUsd":null,
+             "unpricedTokens":0,"recordCount":0,"sourceRecordCount":0}
+        ])
+    );
+    assert_eq!(replies["client"]["result"]["windows"][0]["tokens"], 182);
+    assert_eq!(replies["provider"]["result"]["windows"][0]["tokens"], 93);
+    assert!(replies["years"]["result"]["years"].is_array());
+    assert!(replies["status"]["result"]["revision"].is_number());
+}
+
+#[test]
+fn subscription_model_groups_intersect_the_original_scope_and_window() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    tokenory::config::Config {
+        home_dir: home.path().into(),
+        ..Default::default()
+    }
+    .save(data.path())
+    .unwrap();
+    let db = Database::open(data.path()).unwrap();
+    for (i, (client, provider, model, ts, tokens)) in [
+        ("antigravity", "google", "gemini-4-helium", 1000, 1),
+        ("antigravity", "anthropic", "claude-opus-5-5", 1500, 2),
+        ("antigravity", "openai", "gpt-oss-120b", 1999, 4),
+        ("antigravity", "google", "gemini-4-helium", 2000, 8),
+        ("claude", "anthropic", "claude-opus-5-5", 1000, 16),
+        ("claude", "anthropic", "claude-3-5-sonnet", 1500, 32),
+        ("claude", "anthropic", "claude-fable-5", 1999, 64),
+        ("claude", "other", "claude-opus-5-5", 1000, 128),
+        ("codex", "openai", "gpt-5.3-codex-spark", 1000, 256),
+        ("codex", "openai", "gpt-5.3-codex", 1999, 512),
+        ("codex", "other", "gpt-5.3-codex-spark", 1500, 1024),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let record: UsageRecord = serde_json::from_value(json!({
+            "key":i.to_string(), "date":"2026-12-30", "client":client, "provider":provider,
+            "model":model, "timestampMs":ts, "metadata":{"granularity":"event"},
+            "tokens":{"input":tokens,"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0},
+            "estimatedCostUsd":tokens as f64 / 8.0
+        }))
+        .unwrap();
+        put_record(&db.connection, "local", "", &record).unwrap();
+        db.connection
+            .execute(
+                "INSERT OR IGNORE INTO coverage_choices VALUES ('2026-12-30',?1,'local','')",
+                [client],
+            )
+            .unwrap();
+    }
+    drop(db);
+    let groups = [
+        ("gemini", "antigravity", 1),
+        ("claudeGpt", "antigravity", 6),
+        ("opus", "claude", 16),
+        ("sonnet", "claude", 32),
+        ("fable", "claude", 64),
+        ("spark", "codex", 256),
+        ("codexMain", "codex", 512),
+        ("%", "codex", -1),
+        ("claudeGPT", "antigravity", -1),
+    ];
+    let mut input = Vec::new();
+    for (group, client, _) in groups {
+        writeln!(
+            input,
+            "{}",
+            json!({
+                "version":1, "id":group, "operation":"subscriptionUsage",
+                "payload":{"clients":[client],"providers":["google","anthropic","openai"],
+                           "modelGroup":group, "windows":[{"fromMs":1000,"toMs":2000}]}
+            })
+        )
+        .unwrap();
+    }
+    let replies = run_requests(data.path(), input);
+    for (group, _, expected) in groups {
+        let reply = &replies[group];
+        if expected < 0 {
+            assert_eq!(reply["error"]["code"], "invalidRequest", "{group}");
+        } else {
+            let window = &reply["result"]["windows"][0];
+            assert_eq!(window["tokens"], expected, "{group}: {reply}");
+            assert_eq!(
+                window["knownEstimatedCostUsd"],
+                expected as f64 / 8.0,
+                "{group}"
+            );
+        }
+    }
+}
+
+#[test]
+fn subscription_windows_reject_unscoped_overlapping_and_excessive_reads() {
+    let data = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    tokenory::config::Config {
+        home_dir: home.path().into(),
+        ..Default::default()
+    }
+    .save(data.path())
+    .unwrap();
+    let mut input = Vec::new();
+    let range = json!([{"fromMs":1000,"toMs":2000}]);
+    let clients = json!(["codex"]);
+    let invalid = [
+        (json!([]), range.clone()),
+        (json!([" "]), range.clone()),
+        (json!(["codex\u{0}"]), range.clone()),
+        (json!(["x".repeat(129)]), range.clone()),
+        (json!(vec!["a"; 129]), range.clone()),
+        (clients.clone(), json!([])),
+        (clients.clone(), json!([{"fromMs":-1,"toMs":2000}])),
+        (clients.clone(), json!([{"fromMs":1000,"toMs":1000}])),
+        (clients.clone(), json!([{"fromMs":1,"toMs":i64::MAX}])),
+        (
+            clients.clone(),
+            json!([{"fromMs":1200,"toMs":2000},{"fromMs":1000,"toMs":1201}]),
+        ),
+        (
+            clients.clone(),
+            json!([{"fromMs":1,"toMs":1000,"typo":true}]),
+        ),
+        (
+            clients,
+            json!((1..=17)
+                .map(|i| json!({"fromMs":i,"toMs":i+1}))
+                .collect::<Vec<_>>()),
+        ),
+    ];
+    for (id, (clients, windows)) in invalid.iter().enumerate() {
+        writeln!(
+            input,
+            "{}",
+            json!({
+                "version":1,"id":id.to_string(),"operation":"subscriptionUsage",
+                "payload":{"clients":clients,"providers":[],"windows":windows}
+            })
+        )
+        .unwrap();
+    }
+    let replies = run_requests(data.path(), input);
+    assert_eq!(replies.len(), invalid.len());
+    for (id, reply) in replies {
+        assert_eq!(
+            reply["error"]["code"], "invalidRequest",
+            "case {id}: {reply}"
+        );
+    }
 }
 
 #[test]

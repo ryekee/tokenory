@@ -1,5 +1,7 @@
 // [INPUT]: The built notice, appearance-aware assets and native notice panels.
-// [OUTPUT]: Coverage of the HUD sound illustration, frame strips, nonactivating presentation, long scrolling, recovery and dismissal.
+// [OUTPUT]: Coverage of the subscription dials, frame strips, nonactivating presentation, long scrolling, recovery and dismissal.
+// [POS]: Check the shipped notice in the same panel as first launch and Settings.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import XCTest
 @testable import Tokenory
@@ -10,6 +12,10 @@ final class UpdateNoticeTests: XCTestCase {
         let notice = try XCTUnwrap(UpdateNotice.load())
         XCTAssertFalse(notice.items.isEmpty)
         XCTAssertEqual(Set(notice.items.map(\.icon)).count, notice.items.count)
+        for example in NoticeHero.examples {
+            XCTAssertNotNil(NSImage(named: "Brand-" + example.brand))
+            XCTAssertTrue((0...1).contains(example.remaining))
+        }
         for item in notice.items {
             XCTAssertFalse(item.chinese.title.isEmpty || item.chinese.body.isEmpty)
             XCTAssertFalse(item.english.title.isEmpty || item.english.body.isEmpty)
@@ -59,7 +65,14 @@ final class UpdateNoticeTests: XCTestCase {
             let views = descendants(content)
             let scroll = try XCTUnwrap(views.compactMap { $0 as? NSScrollView }.first)
             let document = try XCTUnwrap(scroll.documentView)
-            XCTAssertEqual(L("hud.sound"), key == "zh-Hans" ? "滚轮音效" : "Roller sound")
+            XCTAssertEqual(L("subscription.title"), key == "zh-Hans" ? "订阅额度" : "Subscriptions")
+            XCTAssertGreaterThan(document.frame.height, 0)
+            if width == 418 {
+                XCTAssertLessThanOrEqual(scroll.contentSize.height - document.frame.height, 1)
+                if panel.frame.height < 600, (panel.screen?.visibleFrame.height ?? 0) >= 624 {
+                    XCTAssertEqual(scroll.contentSize.height, document.frame.height, accuracy: 1)
+                }
+            }
             let icons = views.compactMap { $0 as? NSImageView }.filter { $0.frame.width == 25 }
             let icon = try XCTUnwrap(icons.first)
             let original = try XCTUnwrap(icon.image)
@@ -75,7 +88,7 @@ final class UpdateNoticeTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(150))
                 XCTAssertGreaterThan(scroll.contentView.bounds.minY, 0)
             }
-            controller.present(.incomplete("0.5.3"))
+            controller.present(.incomplete("0.6.0"))
             XCTAssertFalse(panel.isVisible)
             let failure = try XCTUnwrap(controller.panel)
             failure.appearance = NSAppearance(named: name)

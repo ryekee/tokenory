@@ -1,5 +1,5 @@
 // [INPUT]: Daily aggregates with gaps, free and unknown costs.
-// [OUTPUT]: Regression coverage for calendar layout and pointer geometry, model history and rounded axis ticks.
+// [OUTPUT]: Regression coverage for calendar layout and pointer geometry, paired history totals and rounded axis ticks.
 // [POS]: Pure native presentation tests.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import XCTest
@@ -197,6 +197,11 @@ final class UsageActivityTests: XCTestCase {
         XCTAssertEqual(daily.series.count, 2)
         XCTAssertNotEqual(daily.series[0].id, daily.series[1].id)
         XCTAssertEqual(daily.total, 90)
+        XCTAssertEqual(daily.knownCost, 3)
+        let unknown = UsageHistory(report: report, metric: .cost, average: true, client: "claude")
+        XCTAssertEqual(unknown.totalTokens, 60)
+        XCTAssertNil(unknown.knownCost)
+        XCTAssertNil(unknown.total)
         XCTAssertEqual(average.total, 90)
         XCTAssertEqual(reverse.total, 90)
         let codex = average.series.first { $0.client == "codex" }!

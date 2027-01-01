@@ -1,5 +1,5 @@
 // [INPUT]: Plot-local device segments, cost curve, dots and committed date range.
-// [OUTPUT]: Animated trend marks and the model history focus overlay.
+// [OUTPUT]: Top-rounded columns with flush stacks, a separately outlined estimate curve and the model history focus overlay.
 // [POS]: AppKit drawing surface under the dashboard chart's hover controls; a focus change reuses the existing curve geometry.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -35,6 +35,7 @@ struct DashboardChartMarks {
         let frame: CGRect
         let emphasized: Bool
         var otherDevice = false
+        var continuesAbove = false
     }
 
     struct Dot: Equatable {
@@ -57,7 +58,9 @@ struct DashboardChartMarks {
         private let barContainer = CALayer()
         private let exitingBarContainer = CALayer()
         private let lineContainer = CALayer()
+        private let lineEdge = CAShapeLayer()
         private let line = CAShapeLayer()
+        private let outline: CGFloat = 1
         private var barLayers: [CALayer] = []
         private var dotLayers: [CALayer] = []
         private var rendered: DashboardChartMarks?
@@ -75,11 +78,14 @@ struct DashboardChartMarks {
             root.addSublayer(barContainer)
             root.addSublayer(exitingBarContainer)
             root.addSublayer(lineContainer)
-            line.fillColor = nil
+            for stroke in [lineEdge, line] {
+                stroke.fillColor = nil
+                stroke.lineJoin = .round
+                stroke.lineCap = .round
+                lineContainer.addSublayer(stroke)
+            }
             line.lineWidth = 2
-            line.lineJoin = .round
-            line.lineCap = .round
-            lineContainer.addSublayer(line)
+            lineEdge.lineWidth = line.lineWidth + 2 * outline
         }
 
         @available(*, unavailable)
@@ -123,6 +129,7 @@ struct DashboardChartMarks {
                 exitingBarContainer.frame = frame
                 lineContainer.frame = frame
                 line.frame = frame
+                lineEdge.frame = frame
                 if let mask = lineContainer.mask {
                     mask.bounds.size = CGSize(width: frame.width + 16, height: frame.height + 16)
                 }
@@ -137,18 +144,26 @@ struct DashboardChartMarks {
                     ? Self.resampledPath(marks.series[0], plotHeight: marks.frameSize.height)
                     : nil
                 renderedMorphPath = nextMorphPath
-                let targetPath = Self.linePath(marks.series, plotHeight: marks.frameSize.height)
-                if canMorphLine, let fromPath = (line.presentation()?.path ?? previousMorphPath), let toMorph = nextMorphPath {
+                // Both strokes share the same geometry and reveal mask, including interrupted range changes.
+                if canMorphLine, let fromPath = (line.animation(forKey: "range") == nil ? nil : line.presentation()?.path)
+                    ?? previousMorphPath, let toMorph = nextMorphPath {
                     lineContainer.mask = nil
-                    line.removeAnimation(forKey: "range")
-                    line.path = toMorph
                     let morph = Self.animation("path", from: fromPath, to: toMorph)
                     morph.duration = DashboardMotion.growDuration
                     morph.timingFunction = DashboardMotion.rangeTimingFunction
-                    line.add(morph, forKey: "range")
+                    // A fixed sample count is suitable for interpolation only. Keep every measurement at rest.
+                    let path = Self.linePath(marks.series, plotHeight: marks.frameSize.height)
+                    for stroke in [lineEdge, line] {
+                        stroke.removeAnimation(forKey: "range")
+                        stroke.path = path
+                        stroke.add(morph, forKey: "range")
+                    }
                 } else {
-                    line.removeAnimation(forKey: "range")
-                    line.path = targetPath
+                    let path = Self.linePath(marks.series, plotHeight: marks.frameSize.height)
+                    for stroke in [lineEdge, line] {
+                        stroke.removeAnimation(forKey: "range")
+                        stroke.path = path
+                    }
                 }
             }
 
@@ -205,9 +220,9 @@ struct DashboardChartMarks {
             rule.lineDashPattern = [3, 3]
             rule.strokeColor = NSColor.secondaryLabelColor.withAlphaComponent(pinned ? 0.95 : 0.5).cgColor
             if let dot {
-                focusedDot.frame = CGRect(x: dot.x - 2.25, y: height - dot.y - 2.25, width: 4.5, height: 4.5)
-                focusedDot.cornerRadius = 2.25
-                focusedDot.backgroundColor = rendered.lineColor.cgColor
+                let radius: CGFloat = 3 + outline
+                focusedDot.frame = CGRect(x: dot.x - radius, y: height - dot.y - radius, width: radius * 2, height: radius * 2)
+                focusedDot.cornerRadius = radius
             }
         }
 
@@ -228,6 +243,7 @@ struct DashboardChartMarks {
                     snapshot.bounds = live.bounds
                     snapshot.position = live.position
                     snapshot.cornerRadius = live.cornerRadius
+                    snapshot.maskedCorners = live.maskedCorners
                     snapshot.backgroundColor = live.backgroundColor
                     snapshot.opacity = 0
                     exitingBarContainer.addSublayer(snapshot)
@@ -250,6 +266,7 @@ struct DashboardChartMarks {
             while barLayers.count < count {
                 let bar = CALayer()
                 bar.anchorPoint = .zero
+                bar.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
                 barContainer.addSublayer(bar)
                 barLayers.append(bar)
             }
@@ -263,7 +280,8 @@ struct DashboardChartMarks {
                 }
 
                 let isNew = index >= previousCount
-                guard isNew || heightChanged || previous?.bars[index].frame != bar.frame else { continue }
+                guard isNew || heightChanged || previous?.bars[index].frame != bar.frame
+                        || previous?.bars[index].continuesAbove != bar.continuesAbove else { continue }
                 let target = CGRect(
                     x: bar.frame.minX, y: marks.frameSize.height - bar.frame.maxY,
                     width: bar.frame.width, height: bar.frame.height
@@ -278,7 +296,7 @@ struct DashboardChartMarks {
                 layer.removeAnimation(forKey: "range.opacity")
                 layer.bounds = CGRect(origin: .zero, size: target.size)
                 layer.position = target.origin
-                layer.cornerRadius = min(2, target.width / 2, target.height / 2)
+                layer.cornerRadius = bar.continuesAbove ? 0 : min(4, target.width / 2, target.height / 2)
                 if animate {
                     if previousHeight != target.height {
                         let growth = Self.animation("bounds.size.height", from: previousHeight, to: target.height)
@@ -318,10 +336,10 @@ struct DashboardChartMarks {
             }
             let timing = DashboardMotion.rangeTimingFunction
             for (index, (dot, layer)) in zip(dots, dotLayers).enumerated() {
-                let radius = dot.diameter / 2
+                let radius = dot.diameter / 2 + outline
                 let targetFrame = CGRect(
                     x: dot.center.x - radius, y: plotHeight - dot.center.y - radius,
-                    width: dot.diameter, height: dot.diameter
+                    width: 2 * radius, height: 2 * radius
                 )
                 let live = layer.presentation() ?? layer
                 let isNew = index >= previousCount
@@ -347,20 +365,32 @@ struct DashboardChartMarks {
 
         private func updateColors(_ marks: DashboardChartMarks) {
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                let accent = marks.barColor.cgColor
-                let other = (marks.otherDeviceColor ?? marks.barColor).cgColor
+                // Blend into the card once so grid lines do not show through the columns.
+                let surface = WorkspaceStyle.surface
+                func column(_ color: NSColor, mix: CGFloat) -> CGColor {
+                    (color.usingColorSpace(.sRGB)?.blended(withFraction: mix, of: surface) ?? color).cgColor
+                }
+                let accent = column(marks.barColor, mix: 0.32)
+                let other = column(marks.otherDeviceColor ?? marks.barColor, mix: 0.24)
                 let cost = marks.lineColor.cgColor
                 for (bar, layer) in zip(marks.bars, barLayers) {
                     layer.backgroundColor = bar.otherDevice ? other : accent
                     layer.opacity = bar.emphasized ? 1 : 0.35
                 }
                 line.strokeColor = cost
-                for dot in dotLayers { dot.backgroundColor = cost }
+                let edge = surface.cgColor
+                lineEdge.strokeColor = edge
+                for dot in dotLayers + [focusedDot] {
+                    dot.backgroundColor = cost
+                    dot.borderWidth = outline
+                    dot.borderColor = edge
+                }
             }
         }
 
         private func updateContentsScale() {
             line.contentsScale = window?.backingScaleFactor ?? 1
+            lineEdge.contentsScale = line.contentsScale
         }
 
         private func revealLine(in size: CGSize) {

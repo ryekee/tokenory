@@ -1,6 +1,6 @@
 // [INPUT]: 接收用量存储、本版更新通告、更新服务、菜单栏图标偏好及系统登录项状态。
 // [OUTPUT]: 移动端分页直接展示下载面板，独立于总览入口的隐藏状态。保存采集设置时自动去重。设置侧栏显示待处理错误，切换分区时从首张卡片的顶边距开始显示。价格目录按分区加载，区分费率刷新失败和重估预览失败，已过期的重估预览自动重读，写入仍由用户确认。
-// [POS]: 设置窗口按就绪的滚动区域宽度布局卡片，价格目录交给 PriceCatalogView 展示。
+// [POS]: 设置窗口按滚动区域宽度布局七个分区，订阅入口直接定位和展开目标账号。通用选项对齐预览与当前值，版本与更新集中在同一组，操作按钮按文案定宽。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 import Combine
@@ -9,11 +9,12 @@ import UniformTypeIdentifiers
 import ServiceManagement
 
 enum SettingsSection: String, CaseIterable {
-    case general, hud, collection, prices, data, mobile
+    case general, hud, collection, subscriptions, prices, data, mobile
     var title: String {
         switch self {
         case .mobile: L("mobile.devices")
         case .collection: L("settings.collection_and_sources")
+        case .subscriptions: L("subscription.title")
         case .data: L("settings.data_and_sync")
         default: L("settings." + rawValue)
         }
@@ -24,6 +25,7 @@ enum SettingsSection: String, CaseIterable {
         case .hud: .hudSettings
         case .prices: .pricing
         case .collection: .collection
+        case .subscriptions: .subscriptions
         case .data: .dataSettings
         case .mobile: .mobileSettings
         }
@@ -152,17 +154,24 @@ final class PrefSession {
     var missingExpanded = false
     @ObservationIgnored var expandedProviders: Set<String> = []
     var selectedModel: PriceModelIdentity?
-    var usedOnly = UserDefaults.standard.bool(forKey: "priceCatalog.usedOnly") {
-        didSet { UserDefaults.standard.set(usedOnly, forKey: "priceCatalog.usedOnly") }
+    private let defaults: UserDefaults
+    var usedOnly: Bool {
+        didSet { defaults.set(usedOnly, forKey: "priceCatalog.usedOnly") }
     }
     var expandedTools: Set<String> = []
     var expandedDiagnostics: Set<String> = []
     var showSupportedClients = false
     var showBatches = false
     var sourceLoading = false
+    var requestingQuotaAlerts = false
+    let subscriptionDraft = SubscriptionSelectionDraft()
+    let subscriptionRows = NSMapTable<NSString, SubscriptionAccountRow>.strongToWeakObjects()
+    @ObservationIgnored var expandedSubscription: String?
 
-    init(store: UsageStore) {
+    init(store: UsageStore, defaults: UserDefaults = .standard) {
         self.store = store
+        self.defaults = defaults
+        usedOnly = defaults.bool(forKey: "priceCatalog.usedOnly")
     }
     var interval = 60
     var scanPaths: [String: String] = [:]
@@ -537,6 +546,20 @@ final class SettingsView: NSViewController {
         ])
     }
 
+    func showSubscription(_ provider: String?) {
+        show(.subscriptions)
+        prefs.showSubscriptionEditor(provider)
+        view.layoutSubtreeIfNeeded()
+        guard let provider, let row = prefs.subscriptionRows.object(forKey: provider as NSString), row.window != nil else {
+            scroll.restorePosition(.zero)
+            return
+        }
+        guard let document = scroll.documentView else { return }
+        let target = row.convert(row.bounds, to: document)
+        guard !scroll.documentVisibleRect.contains(target) else { return }
+        scroll.restorePosition(.init(x: 0, y: (target.midY - scroll.contentSize.height / 2).rounded()))
+    }
+
     func show(_ section: SettingsSection, reload: Bool = false) {
         guard reload || prefs.tab != section || page == nil else { return }
         entry?.cancel()
@@ -560,6 +583,7 @@ final class SettingsView: NSViewController {
             guard !Task.isCancelled else { return }
             switch section {
             case .general, .hud, .mobile: break
+            case .subscriptions: prefs.store.subscriptions.prepare()
             case .prices: await prefs.loadPriceCatalog()
             case .data: await prefs.store.loadManagement(.data, notifyOnFailure: false)
             case .collection:
@@ -571,15 +595,14 @@ final class SettingsView: NSViewController {
     }
 
     private func mobileCards() -> [NSView] {
-        let panel = MobileDownloadPanel()
+        let panel = MobileDownloadPanel(inline: true)
         let left = Pref.space(), right = Pref.space()
         let preview = Pref.row([left, panel.sized(panel.frame.width, panel.frame.height), right], gap: 0)
         left.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
 
-        let sync = Pref.explanation(L("settings.cloud"), L(prefs.store.cloud.availableForLedger
-            ? "mobile.sync_setup" : "cloud.default_ledger_only"))
+        let sync = Pref.note(L(prefs.store.cloud.availableForLedger ? "mobile.sync_setup" : "cloud.default_ledger_only"))
         let settings = Pref.button(L("settings.data_and_sync")) { [weak self] in self?.show(.data) }
-        return [Pref.card([preview]), Pref.card([Pref.row([sync, settings], gap: 16)])]
+        return [Pref.options([preview, Pref.row([sync, settings])])]
     }
 
     private func renderPage() {
@@ -590,11 +613,12 @@ final class SettingsView: NSViewController {
         case .general: cards = prefs.generalCards()
         case .hud: cards = prefs.hudCards()
         case .collection: cards = prefs.collectionCards()
+        case .subscriptions: cards = prefs.subscriptionCards()
         case .prices: cards = prefs.priceCards()
         case .data: cards = prefs.dataCards()
         case .mobile: cards = mobileCards()
         }
-        let content = Pref.column(cards)
+        let content = Pref.column(cards, gap: Pref.cardGap)
         content.translatesAutoresizingMaskIntoConstraints = false
         document.addSubview(content)
         NSLayoutConstraint.activate([
@@ -626,9 +650,10 @@ private final class PrefNavigation: NSView {
             button.hover = true
             button.isBordered = false
             button.setAccessibilityLabel(section.title)
-            let label = Pref.text(section.title)
+            let label = Pref.text(section.title, weight: .medium)
             labels.append(label)
-            Pref.pin(Pref.row([DesktopSymbol(section.icon, size: 18).sized(18, 18), label], gap: 10), in: button, x: 12)
+            let icon = DesktopSymbol(section.icon, size: 19)
+            Pref.pin(Pref.row([icon.sized(19, 19), label], gap: 10), in: button, x: 11)
             button.frame = NSRect(x: 0, y: index * 42, width: 186, height: 38)
             addSubview(button)
         }
@@ -643,10 +668,10 @@ private final class PrefNavigation: NSView {
         for (index, tab) in SettingsSection.allCases.enumerated() {
             let label = labels[index]
             let weight: NSFont.Weight = tab == section ? .semibold : .medium
-            let full = NSFont.systemFont(ofSize: 13, weight: weight)
+            let full = WorkspaceStyle.rounded(13, weight)
             let width = (tab.title as NSString).size(withAttributes: [.font: full]).width
-            label.font = width > 132 ? .systemFont(ofSize: 12, weight: weight) : full
-            label.textColor = tab == section ? WorkspaceStyle.selection : WorkspaceStyle.text
+            label.font = width > 132 ? WorkspaceStyle.rounded(12, weight) : full
+            label.textColor = tab == section ? WorkspaceStyle.selectedText : WorkspaceStyle.text
             subviews[index + 1].setAccessibilitySelected(tab == section)
             if tab == section {
                 let target = NSRect(x: 0, y: index * 42, width: 186, height: 38)
@@ -697,46 +722,56 @@ extension PrefSession {
         let updates = UpdateChecker.shared
         let icon = NSImageView(image: NSApp.applicationIconImage)
         icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.widthAnchor.constraint(equalToConstant: 56).isActive = true
-        icon.heightAnchor.constraint(equalToConstant: 56).isActive = true
-        let version = Pref.text(LF("update.current", updates.currentVersion), color: .secondaryLabelColor)
+        icon.widthAnchor.constraint(equalToConstant: 50).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 50).isActive = true
+        let version = Pref.text(LF("update.current", updates.currentVersion), size: 12, color: WorkspaceStyle.subtext)
         version.setContentCompressionResistancePriority(.required, for: .horizontal)
         let about = Pref.row([
-            icon, Pref.column([Pref.text("Tokenory", size: 17, weight: .semibold), version], gap: 4),
+            icon, Pref.column([Pref.text("Tokenory", size: 16, weight: .semibold), version], gap: WorkspaceLayout.captionGap),
             Pref.button(L("notice.review")) { UpdateNoticeController.shared.review() },
             Pref.button(L("update.check"), enabled: updates.canCheckForUpdates, updates.check)
-        ], gap: 14)
-        var settings = [Pref.toggleRow("update.automatic", value: updates.automaticallyChecksForUpdates, issue: updates.startupError, change: updates.setAutomaticChecks)]
+        ])
+        var settings: [NSView] = [
+            about, Pref.toggleRow("update.automatic", value: updates.automaticallyChecksForUpdates,
+                                  issue: updates.startupError, change: updates.setAutomaticChecks)
+        ]
         if updates.automaticallyChecksForUpdates {
             let frequency = Pref.dropdown("update.frequency", updates.checkIntervalHours, UpdateChecker.intervalHours,
                                           title: { L("update.interval_\($0)") }, change: updates.setIntervalHours)
-            settings += [Pref.divider(), Pref.row([Pref.text(L("update.frequency")), Pref.space(), frequency])]
+            settings.append(Pref.valueRow("update.frequency", frequency))
         }
-        return [PrefRegion { [self] in generalOptions() }, Pref.card([about]), Pref.card(settings)]
+        return [PrefRegion { [self] in generalOptions() }, Pref.options(settings)]
     }
 
     private func generalOptions() -> NSView {
-        let width = Pref.dropdownWidth(AppLanguage.allCases.map(\.title) + AppAppearance.allCases.map(\.title)
-                                       + MenuBarIconStyle.allCases.map(\.title))
         let current = AppAppearance(rawValue: UserDefaults.standard.string(forKey: AppAppearance.defaultsKey) ?? "") ?? .system
-        let appearance = Pref.dropdown("appearance.title", current, AppAppearance.allCases, width: width, title: { $0.title }) {
+        let appearance = Pref.dropdown("appearance.title", current, AppAppearance.allCases, preview: { mode in
+            let name = switch mode {
+            case .system: "circle.lefthalf.filled"
+            case .light: "sun.max"
+            case .dark: "moon.fill"
+            }
+            return NSImage(systemSymbolName: name, accessibilityDescription: nil)
+        }, title: { $0.title }) {
             UserDefaults.standard.set($0.rawValue, forKey: AppAppearance.defaultsKey)
             $0.apply()
         }
-        let menuIcon = Pref.dropdown("menubar.icon.title", MenuBarIconStyle.current(), MenuBarIconStyle.allCases,
-                                     width: width, title: { $0.title }) { $0.save() }
         // Reserve the preview column for Hidden as well, so the three titles line up.
-        menuIcon.icon = { $0.image ?? NSImage(size: NSSize(width: 18, height: 18)) }
+        let menuIcon = Pref.dropdown("menubar.icon.title", MenuBarIconStyle.current(), MenuBarIconStyle.allCases,
+                                     preview: { $0.image ?? NSImage(size: NSSize(width: 18, height: 18)) },
+                                     title: { $0.title }) { $0.save() }
         menuIcon.setAccessibilityIdentifier("settings-menu-bar-icon")
-        let language = Pref.dropdown("language.title", Localization.language, AppLanguage.allCases, width: width, title: { $0.title }) {
+        let language = Pref.dropdown("language.title", Localization.language, AppLanguage.allCases,
+                                     preview: { _ in NSImage(systemSymbolName: "globe", accessibilityDescription: nil) },
+                                     title: { $0.title }) {
             UserDefaults.standard.set($0.rawValue, forKey: "appLanguage")
             NotificationCenter.default.post(name: .init("TokenoryLanguageChanged"), object: nil)
         }
         var rows: [NSView] = [
-            Pref.row([Pref.text(L("appearance.title")), Pref.space(), appearance]), Pref.divider(),
-            Pref.row([Pref.text(L("menubar.icon.title")), Pref.space(), menuIcon]), Pref.divider(),
-            Pref.row([Pref.text(L("language.title")), Pref.space(), language]), Pref.divider(),
-            Pref.row([Pref.text(L("currency.title")), Pref.space(), Pref.note(L("currency.usd"), size: 13)]), Pref.divider(),
+            Pref.valueRow("appearance.title", appearance),
+            Pref.valueRow("menubar.icon.title", menuIcon),
+            Pref.valueRow("language.title", language),
+            Pref.valueRow("currency.title", Pref.note(L("currency.usd"), size: 13)),
             Pref.toggleRow("settings.login", value: login.enabled) { [self] value in
                 do { try login.setEnabled(value) } catch { login.refresh(); store.fail(error) }
             }
@@ -746,6 +781,6 @@ extension PrefSession {
                 SMAppService.openSystemSettingsLoginItems()
             }]))
         }
-        return Pref.card(rows, gap: 16)
+        return Pref.options(rows)
     }
 }

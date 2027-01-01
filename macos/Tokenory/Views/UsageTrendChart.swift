@@ -1,6 +1,6 @@
 // [INPUT]: Selected device scope, its reporting time zone and daily or hourly usage buckets.
-// [OUTPUT]: Dual-axis trend with immediate hover emphasis, on-demand readout sizing and instant pinning.
-// [POS]: Upper overview chart with cached axis labels and vector grid lines; the placeholder shares its header, units and plot height.
+// [OUTPUT]: Dual-axis trend with full localized ticks, device legend where needed, hover and pinned readouts.
+// [POS]: Under the summary readouts, which also serve as the series keys. The placeholder and pinned rows use the same base height.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 @MainActor
@@ -41,6 +41,7 @@ private extension UsageTrend {
 
 
 final class UsageTrendChart: OVTrackingView {
+    static let chartHeight: CGFloat = 220
     let trend: UsageTrend
     private let sources: [DeviceBuckets]
     private let timeZone: TimeZone
@@ -51,6 +52,7 @@ final class UsageTrendChart: OVTrackingView {
         tokens: trend.points.compactMap(\.tokens).max() ?? 0, cost: trend.points.compactMap(\.cost).max(),
         partial: partial)
     private let marks: DashboardChartMarks.PlotView
+    private let ticks: [(tokens: NSAttributedString, cost: NSAttributedString)]
     private let plot: CGRect
     private let tokenColor: NSColor
     private let active: Bool
@@ -108,26 +110,30 @@ final class UsageTrendChart: OVTrackingView {
         partial = trend.points.contains { ($0.summary?.unpricedTokens ?? 0) > 0 }
         if case .remote = scope { tokenColor = WorkspaceStyle.otherDevices }
         else { tokenColor = WorkspaceStyle.localUsage }
-        let left = max(48, OVText.width(compactTokens(Int64(trend.tokenMaximum)), 10) + 7)
-        let right = max(52, OVText.width(usd(trend.costMaximum), 10) + 7)
-        plot = CGRect(x: left, y: 55, width: max(width - left - right, 1), height: 193)
+        let ticks = Self.makeTicks(for: trend)
+        self.ticks = ticks
+        let left = max(48, ceil(ticks.map { $0.tokens.size().width }.max() ?? 0) + 8)
+        let right = max(52, ceil(ticks.map { $0.cost.size().width }.max() ?? 0) + 8)
+        let comparesDevices = remote.values.contains(where: \.hasOverviewUsage)
+        let top: CGFloat = !comparesDevices && trend.unallocatedTokens == 0 ? 8 : 32
+        plot = CGRect(x: left, y: top, width: max(width - left - right, 1), height: Self.chartHeight - top - 24)
         active = report.hourly?.buckets.isEmpty != true
         self.pinned = pinned
         self.selected = pinned
-        super.init(frame: CGRect(x: 0, y: 0, width: width, height: 265))
-        let title = L(trend.hourly ? "usage.hourly" : "usage.trend")
-        let headingWidth = OVText.width(title, 13, weight: .semibold)
-        label(title, 0, 0, headingWidth, 18, size: 13, weight: .semibold, color: WorkspaceStyle.text)
-        if trend.unallocatedTokens > 0 {
-            label(LF("usage.hourly_unallocated", compactTokens(trend.unallocatedTokens)),
-                  headingWidth + 10, 0, width - headingWidth - (sources.isEmpty ? 174 : 250), 18)
+        super.init(frame: CGRect(x: 0, y: 0, width: width, height: Self.chartHeight))
+        if comparesDevices {
+            legend([(L("cloud.overview.local"), WorkspaceStyle.localUsage, 8),
+                    (L("cloud.overview.others"), WorkspaceStyle.otherDevices, 8)], trailing: width, y: 1)
         }
-        var keys: [(String, NSColor, CGFloat)] = sources.isEmpty ? [("Tokens", tokenColor, 12)] :
-            [(L("cloud.overview.local"), WorkspaceStyle.localUsage, 8), (L("cloud.overview.others"), WorkspaceStyle.otherDevices, 8)]
-        keys.append((L(report.summary.costStatus == "partial" ? "cost.known" : "cost.estimate"), WorkspaceStyle.costColor, 2))
-        legend(keys, trailing: width, y: 1)
-        label("Tokens", 0, 30, 70, size: 10)
-        label("USD", width - 70, 30, 70, size: 10, align: .right)
+        if trend.unallocatedTokens > 0 {
+            let count = compactTokens(trend.unallocatedTokens)
+            let note = LF("usage.hourly_unallocated", count)
+            let occupied = !comparesDevices ? 0 : OVText.width(L("cloud.overview.local"), 11)
+                + OVText.width(L("cloud.overview.others"), 11) + 52
+            let field = label(LF("overview.chart_excludes", count), 0, 0, width - occupied, 18)
+            field.toolTip = note
+            field.setAccessibilityHelp(note)
+        }
         let range = DashboardDateSpan(from: filter.from, to: filter.to)
         let presence = DashboardPlotPresence(range: range, hasData: report.summary.recordCount > 0 && active)
         transition.commit(presence)
@@ -139,7 +145,7 @@ final class UsageTrendChart: OVTrackingView {
         if let pinned { showPinned(pinned) }
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel(L("usage.combined_chart"))
+        setAccessibilityLabel(L(trend.hourly ? "usage.hourly" : "usage.trend") + ", " + L("usage.combined_chart"))
     }
     required init?(coder: NSCoder) { nil }
 
@@ -147,6 +153,12 @@ final class UsageTrendChart: OVTrackingView {
         let span = max(1, trend.domain.upperBound.timeIntervalSince(trend.domain.lowerBound))
         return date.timeIntervalSince(trend.domain.lowerBound) * plot.width / span
     }
+    // A short time range should not turn each column into a block covering most of the plot.
+    private func columnWidth(_ point: UsageTrendPoint) -> CGFloat {
+        let interval = 2 * (x(point.center) - x(point.start))
+        return min(42, interval * (interval > 36 ? 0.48 : 0.6))
+    }
+
     private func plotData(range: DashboardDateSpan, entrance: @escaping () -> Bool, animate: Bool) {
         var bars: [DashboardChartMarks.Bar] = []
         var lines: [[CGPoint]] = []
@@ -154,13 +166,14 @@ final class UsageTrendChart: OVTrackingView {
         var lastSegment: Int?
         for point in trend.points {
             let mid = x(point.center)
-            let left = x(point.start.addingTimeInterval(point.duration * 0.16))
-            let barWidth = (mid - left) * 2
+            let barWidth = columnWidth(point)
+            let left = mid - barWidth / 2
             let highlighted = selected == nil || point.id == selected
             let remote = point.isFuture ? 0 : sources.dropFirst().reduce(Int64(0)) { $0 + ($1.values[point.start]?.tokens ?? 0) }
             let local = max(0, (point.tokens ?? 0) - remote)
             let split = plot.height * (1 - Double(local) / trend.tokenMaximum)
-            bars.append(.init(frame: CGRect(x: left, y: split, width: barWidth, height: max(0, plot.height - split)), emphasized: highlighted))
+            bars.append(.init(frame: CGRect(x: left, y: split, width: barWidth, height: max(0, plot.height - split)),
+                              emphasized: highlighted, continuesAbove: remote > 0))
             if !sources.isEmpty {
                 let top = plot.height * (1 - Double(point.tokens ?? 0) / trend.tokenMaximum)
                 bars.append(.init(frame: CGRect(x: left, y: top, width: barWidth, height: max(0, split - top)), emphasized: highlighted, otherDevice: true))
@@ -172,7 +185,9 @@ final class UsageTrendChart: OVTrackingView {
             }
             let center = CGPoint(x: mid, y: plot.height * (1 - cost / trend.costMaximum))
             lines[lines.count - 1].append(center)
-            if trend.hourly || trend.points.count <= 7 { dots.append(.init(center: center, diameter: 4.5)) }
+            if (trend.hourly || trend.points.count <= 7) && (cost > 0 || (point.tokens ?? 0) > 0) {
+                dots.append(.init(center: center, diameter: 5))
+            }
         }
         marks.update(DashboardChartMarks(bars: bars, series: lines, dots: dots, frameSize: plot.size,
                                          range: range, animateRangeChanges: animate, takeEntrance: entrance,
@@ -183,31 +198,41 @@ final class UsageTrendChart: OVTrackingView {
 
     // The data marks already have their own layers. Cache only axis text and
     // geometry so an empty plot does not require a second Retina bitmap.
-    private struct AxisLabel {
+    struct AxisLabel {
         let text: NSAttributedString
         let rect: CGRect
     }
-    private lazy var axisLabels = makeAxisLabels()
-    private func makeAxisLabels() -> [AxisLabel] {
-        var labels: [AxisLabel] = []
-        for tick in 0...4 {
+
+    // The widest tick is not necessarily the largest value: 11.25M takes more space than 15M.
+    private static func makeTicks(for trend: UsageTrend) -> [(tokens: NSAttributedString, cost: NSAttributedString)] {
+        (0...4).map { tick in
             let fraction = Double(tick) * 0.25
-            let y = plot.maxY - fraction * plot.height
             let tokens = compactTokens(Int64((fraction * trend.tokenMaximum).rounded()))
             let price = trend.hasPricedUsage ? usd(fraction * trend.costMaximum) : "—"
-            labels.append(AxisLabel(text: OVText.label(tokens, align: .right),
+            return (OVText.label(tokens, align: .right), OVText.label(price, align: .right))
+        }
+    }
+
+    private(set) lazy var axisLabels = makeAxisLabels()
+    private func makeAxisLabels() -> [AxisLabel] {
+        var labels: [AxisLabel] = []
+        for (index, tick) in ticks.enumerated() {
+            let fraction = Double(index) * 0.25
+            let y = plot.maxY - fraction * plot.height
+            labels.append(AxisLabel(text: tick.tokens,
                                     rect: CGRect(x: 0, y: y - 6, width: plot.minX - 5, height: 15)))
-            labels.append(AxisLabel(text: OVText.label(price, align: .right),
+            labels.append(AxisLabel(text: tick.cost,
                                     rect: CGRect(x: plot.maxX + 5, y: y - 6, width: bounds.width - plot.maxX - 5, height: 15)))
         }
         let format = Date.FormatStyle(locale: Localization.locale, calendar: calendar, timeZone: timeZone).month(.abbreviated).day()
         var previous: CGFloat = -1
         for point in trend.axisPoints {
             let text = trend.hourly ? hour(point.start) : point.start.formatted(format)
-            let width = OVText.width(text, 10) + 3
+            let label = OVText.label(text, align: .center)
+            let width = ceil(label.size().width) + 2
             let left = plot.minX + x(point.center) - width / 2
             if left > previous {
-                labels.append(AxisLabel(text: OVText.label(text, align: .center),
+                labels.append(AxisLabel(text: label,
                                         rect: CGRect(x: left, y: plot.maxY + 4, width: width, height: 16)))
                 previous = left + width + 3
             }
@@ -221,7 +246,7 @@ final class UsageTrendChart: OVTrackingView {
             let y = plot.maxY - CGFloat(tick) * 0.25 * plot.height
             guard dirtyRect.minY <= y + 1, dirtyRect.maxY >= y - 1 else { continue }
             OVText.line(from: CGPoint(x: plot.minX, y: y), to: CGPoint(x: plot.maxX, y: y),
-                        color: NSColor.secondaryLabelColor.withAlphaComponent(0.2), dashed: true)
+                        color: NSColor.secondaryLabelColor.withAlphaComponent(tick == 0 ? 0.32 : 0.16))
         }
         for label in axisLabels where dirtyRect.intersects(label.rect) {
             label.text.draw(in: label.rect)
@@ -262,8 +287,8 @@ final class UsageTrendChart: OVTrackingView {
     override func track(_ point: CGPoint) {
         guard pinned == nil, let item = at(point) else { leave(); return }
         if item.id != selected { selected = item.id; updateFocus() }
-        let left = x(item.start.addingTimeInterval(item.duration * 0.16))
-        let mark = CGRect(x: plot.minX + left, y: plot.minY, width: (x(item.center) - left) * 2, height: plot.height)
+        let width = columnWidth(item)
+        let mark = CGRect(x: plot.minX + x(item.center) - width / 2, y: plot.minY, width: width, height: plot.height)
         showTip(key: String(item.id.timeIntervalSinceReferenceDate), point: point, mark: mark) { [weak self] in self?.readout(item) }
     }
     override func leave() {
@@ -278,14 +303,14 @@ final class UsageTrendChart: OVTrackingView {
         selected = pinned
         updateFocus()
         if let point {
-            let container = OVBox(frame: CGRect(x: 0, y: 274, width: bounds.width, height: 0))
+            let container = OVBox(frame: CGRect(x: 0, y: Self.chartHeight + 8, width: bounds.width, height: 0))
             container.pinnedReading(readout(point), y: 0) { [weak self] in self?.showPinned(nil) }
             details = container
             frame.size.height = container.frame.maxY
             addSubview(container)
             if window != nil { UI.fade(container, duration: DashboardMotion.disclosureDuration) }
         } else {
-            frame.size.height = 265
+            frame.size.height = Self.chartHeight
         }
         pin?(pinned)
     }

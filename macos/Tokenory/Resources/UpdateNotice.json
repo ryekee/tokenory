@@ -1,29 +1,53 @@
 {
-  "version": "0.5.4",
-  "build": 50,
+  "version": "0.6.0",
+  "build": 51,
   "items": [
     {
-      "category": "improved",
-      "icon": "gauge",
+      "category": "new",
+      "icon": "chart-donut",
       "zh-Hans": {
-        "title": "滚轮声更厚实",
-        "body": "机械表盘的滚轮声增加了低频，连续滚动时听起来更柔和。"
+        "title": "按周期对照用量",
+        "body": "在「设置 → 订阅额度」添加服务商。从侧栏点开订阅，就能按周期对照已用额度、本机 Tokens 和 API 等价费用。"
       },
       "en": {
-        "title": "A fuller roller sound",
-        "body": "The mechanical HUD now has a deeper, softer click as the digits roll."
+        "title": "Compare usage by cycle",
+        "body": "Add a provider in Settings → Subscriptions. Select it in the sidebar to compare quota used, local tokens, and estimated API cost for each cycle."
+      }
+    },
+    {
+      "category": "new",
+      "icon": "bell",
+      "zh-Hans": {
+        "title": "预计提前用完时提醒",
+        "body": "总览会根据剩余额度和重置时间给出用量建议。需要提醒时，在订阅设置中打开「用量过快时通知」。"
+      },
+      "en": {
+        "title": "Get a warning before you run out",
+        "body": "Overview suggests how much to use before your quota resets. Turn on “Notify if at risk” in Subscriptions to get an early warning."
+      }
+    },
+    {
+      "category": "new",
+      "icon": "menu",
+      "zh-Hans": {
+        "title": "在菜单栏看今日消耗",
+        "body": "开启菜单栏额度显示，随时查看余量。工具只对应一个订阅且有当天的起始读数时，Tokens 旁会显示今天已用的额度。"
+      },
+      "en": {
+        "title": "Check today’s usage in the menu bar",
+        "body": "Show remaining quota in the menu bar. If a tool maps to one plan and has a reading for the start of the day, you’ll see today’s quota use beside its token count."
       }
     },
     {
       "category": "improved",
-      "icon": "mouse-pointer-click",
+      "icon": "layout-dashboard",
       "zh-Hans": {
-        "title": "开启音效时连响三下",
-        "body": "在机械表盘或液态玻璃中打开音效，就能听到三声由快到慢的轻响。"
+        "title": "本机和 Fast 用量更好找",
+        "body": "在总览的大数字下方就能找到对应的小计。对话和明细现在用同样的方式翻页。"
       },
       "en": {
-        "title": "Hear when sound is on",
-        "body": "Turn on sound in the mechanical or Liquid Glass HUD to hear three quick taps that slow to a stop."
+        "title": "Find local and Fast usage at a glance",
+        "body": "Look below each total in Overview for the breakdown. Conversations and Details now share the same page controls."
       }
     }
   ]

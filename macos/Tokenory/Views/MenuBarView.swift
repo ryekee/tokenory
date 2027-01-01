@@ -1,5 +1,5 @@
-// [INPUT]: The saved menu bar icon style, today-only usage, today’s weighted turn speed with a unit-free heading, active conversations, paired HUD visibility, collection state, Sparkle updates and HUD visibility.
-// [OUTPUT]: In-place footer recovery with stable readings on glass, top-anchored menu, visible live speed meters, expandable tool shares and Kubai click motion and a shared centered scan rotation.
+// [INPUT]: Menu icon, today’s usage and speed, subscription readings started by the host, active conversations, collection, Sparkle and HUD.
+// [OUTPUT]: Today's tools and midnight-based quota comparisons, updated in place as account or ledger data arrives.
 // [POS]: Status item lifecycle and native menu content. The global store owns clock and timezone changes.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
@@ -736,7 +736,7 @@ enum MenuRelativeTime {
     }
 }
 
-/// Both refresh buttons prioritize partial collection over recency, with the time still available on hover and to VoiceOver.
+/// The sidebar keeps partial collection ahead of recency, with time available on hover and to VoiceOver.
 @MainActor
 struct CollectionStatusPresentation {
     enum Kind { case healthy, waiting, scanning, warning, stopped }
@@ -849,138 +849,6 @@ final class CenteredSpinIconLayer: CALayer {
     }
 }
 
-/// Bottom-bar refresh button that triggers scan/reconnect and displays live collection status via a glowing indicator dot.
-private final class MenuRefreshButton: ActionButton {
-    private let iconLayer = CenteredSpinIconLayer()
-    private let dot = NSImageView()
-    private var area: NSTrackingArea?
-    private var hovered = false
-    private var statusKind: CollectionStatusPresentation.Kind = .waiting
-
-    init() {
-        super.init("", action: {})
-        isBordered = false
-        focusRingType = .none
-        wantsLayer = true
-        layer?.addSublayer(iconLayer)
-        iconLayer.setIcon(UI.line(.refresh, size: 15), size: 15, scale: NSScreen.main?.backingScaleFactor ?? 2)
-        dot.wantsLayer = true
-        dot.layer?.masksToBounds = false
-        dot.imageScaling = .scaleProportionallyUpOrDown
-        dot.setAccessibilityElement(false)
-        addSubview(dot)
-        setAccessibilityIdentifier("menu-refresh-status")
-        updateIconTint()
-    }
-
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        guard area == nil else { return }
-        let tracking = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited], owner: self)
-        addTrackingArea(tracking)
-        area = tracking
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        hovered = true
-        updateIconTint()
-        needsDisplay = true
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        hovered = false
-        updateIconTint()
-        needsDisplay = true
-    }
-
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        iconLayer.updateContents(scale: window?.backingScaleFactor ?? 2)
-    }
-
-    override func layout() {
-        super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        iconLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        CATransaction.commit()
-        let size: CGFloat = statusKind == .warning ? 10 : 6
-        dot.frame = NSRect(x: bounds.width - 6 - size / 2, y: 8 - size / 2, width: size, height: size)
-    }
-
-    func configure(status: CollectionStatusPresentation, reduceMotion: Bool) {
-        if statusKind != status.kind {
-            statusKind = status.kind
-            if dot.window != nil, !reduceMotion { UI.fade(dot, duration: DashboardMotion.stateDuration) }
-            dot.image = statusKind == .warning ? UI.line(.alert, size: 10) : nil
-            dot.contentTintColor = status.dotColor
-            dot.layer?.cornerRadius = statusKind == .stopped ? 1 : 3
-            dot.layer?.backgroundColor = statusKind == .warning ? nil : status.dotColor.cgColor
-            dot.layer?.shadowColor = status.dotColor.cgColor
-            dot.layer?.shadowRadius = 3
-            dot.layer?.shadowOpacity = statusKind == .healthy ? 0.7 : 0
-            dot.layer?.shadowOffset = .zero
-            needsLayout = true
-        }
-        dot.isHidden = status.spinning || statusKind == .waiting
-        updateIconTint()
-        iconLayer.setSpinning(status.spinning, key: "tokenory.refresh.spin", reduceMotion: reduceMotion)
-        let tip = status.text == status.toolTip ? status.text : "\(status.text) · \(status.toolTip)"
-        toolTip = tip
-        setAccessibilityLabel(status.accessibilityLabel)
-        setAccessibilityValue(status.text)
-        needsDisplay = true
-    }
-
-    private func updateIconTint() {
-        switch statusKind {
-        case .healthy, .waiting:
-            iconLayer.setTint(NSColor.white.withAlphaComponent(hovered ? 1.0 : 0.86))
-        case .scanning:
-            iconLayer.setTint(MenuGlassTokens.progressInk)
-        case .warning:
-            iconLayer.setTint(MenuGlassTokens.amber)
-        case .stopped:
-            iconLayer.setTint(MenuGlassTokens.coral)
-        }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx: 0.25, dy: 0.25)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 11, yRadius: 11)
-        switch statusKind {
-        case .healthy, .waiting:
-            let fillAlpha: CGFloat = isHighlighted ? 0.18 : hovered ? 0.12 : 0.06
-            NSColor.white.withAlphaComponent(fillAlpha).setFill()
-            path.fill()
-            if hovered || isHighlighted {
-                NSColor.white.withAlphaComponent(0.16).setStroke()
-                path.lineWidth = 0.5
-                path.stroke()
-            }
-        case .scanning:
-            MenuGlassTokens.progressFill.setFill()
-            path.fill()
-        case .warning:
-            MenuGlassTokens.amber.withAlphaComponent(hovered ? 0.22 : 0.14).setFill()
-            path.fill()
-            MenuGlassTokens.amber.withAlphaComponent(0.42).setStroke()
-            path.lineWidth = 0.5
-            path.stroke()
-        case .stopped:
-            MenuGlassTokens.coral.withAlphaComponent(hovered ? 0.22 : 0.14).setFill()
-            path.fill()
-            MenuGlassTokens.coral.withAlphaComponent(0.42).setStroke()
-            path.lineWidth = 0.5
-            path.stroke()
-        }
-    }
-}
-
 @MainActor
 final class MenuBarView: TopView {
     private static let panelWidth: CGFloat = 400
@@ -989,6 +857,7 @@ final class MenuBarView: TopView {
     private static let topInset: CGFloat = 20
     private static let sectionGap: CGFloat = 18
     private static let actionRowHeight: CGFloat = 34
+    private static let actionGap: CGFloat = 6
     private static let bottomInset: CGFloat = 16
     private static let footerHeight: CGFloat = sectionGap + actionRowHeight + bottomInset
 
@@ -998,14 +867,18 @@ final class MenuBarView: TopView {
     private let warning = MenuAction(glyph: .alert, size: 13, style: .iconGhost)
     private let viewport = NSScrollView()
     private let readings = TopView(frame: .zero)
-    private let stats = MenuAction(style: .primaryCTA)
-    private let refreshButton = MenuRefreshButton()
-    private let hudButton = MenuAction(glyph: .hud, size: 15, style: .toggleIcon)
+    private let stats = MenuAction(style: .appIcon)
+    private let hudButton = MenuAction(glyph: .hud, size: 17, style: .toggleIcon)
     private let updateButton = MenuUpdateButton()
     private let settings = MenuAction(glyph: .settings, size: 15, style: .secondaryIcon)
     private let quit = MenuAction(glyph: .power, size: 15, style: .destructiveIcon)
     private var observationID = 0
     private var displayedReadings: DisplayedReadings?
+    private let quota = MenuAction(style: .quota)
+    private var quotaLanguage = ""
+    private var subscription: SubscriptionMenuItem?
+    private var subscriptionRevision = -1
+    private var subscriptionMinute = -1
     private var displayedConversations: [ConversationSummary] = []
     private var rows: [UsageConversation.ID: MenuConversationRow] = [:]
     private var visibleMeters: [MenuSpeedFiberView] = []
@@ -1013,6 +886,9 @@ final class MenuBarView: TopView {
     private var lastFrame: CFTimeInterval = 0
     private let tools = MenuToolStrip(width: MenuBarView.contentWidth)
     private let toolViewport = NSScrollView()
+    private let ledger: SubscriptionLedger
+    private var comparisons: [String: MenuToolQuota] = [:]
+    private var comparing: MenuToolQuota?
     private var maximumHeight: CGFloat = .greatestFiniteMagnitude
     private var presenting = false
     private var refreshTask: Task<Void, Never>?
@@ -1021,6 +897,7 @@ final class MenuBarView: TopView {
     private var retrying = false
     var dismiss: () -> Void = {}
     var openThread: (UsageConversation.ID) -> Void = { openConversation($0) }
+    var openQuota: (String, String?) -> Void = { openSubscriptions(provider: $0, lane: $1) }
     private var expandedWarning = false
     private var footerRecovery: NSView?
     private var footerNoticeKey: NoticeKey?
@@ -1032,14 +909,16 @@ final class MenuBarView: TopView {
     override var fittingSize: NSSize { frame.size }
     override var intrinsicContentSize: NSSize { frame.size }
 
-    init(store: UsageStore, hud: HUDPreferences = .shared, updater: UpdateChecker = .shared) {
+    init(store: UsageStore, hud: HUDPreferences = .shared, updater: UpdateChecker = .shared,
+         ledger: SubscriptionLedger? = nil) {
+        self.ledger = ledger ?? SubscriptionLedger(usage: store)
         self.store = store
         self.hud = hud
         self.updater = updater
         super.init(frame: NSRect(origin: .zero, size: Self.size(for: store.today, activeCount: store.conversations.live.count)))
         appearance = NSAppearance(named: .darkAqua)
         wantsLayer = true
-        for view in [viewport, warning, stats, refreshButton, hudButton, updateButton, settings, quit] as [NSView] {
+        for view in [viewport, warning, stats, quota, hudButton, updateButton, settings, quit] as [NSView] {
             addSubview(view)
         }
         viewport.drawsBackground = false
@@ -1055,12 +934,10 @@ final class MenuBarView: TopView {
         toolViewport.scrollerStyle = .overlay
         toolViewport.usesPredominantAxisScrolling = true
         toolViewport.documentView = tools
+        tools.didSelect = { [weak self] in self?.compareTool() }
+        self.ledger.changed = { [weak self] in self?.showToolComparison() }
 
         warning.contentTintColor = MenuGlassTokens.amber
-        refreshButton.invoke = { [store] in
-            guard !(store.connected && store.scanInProgress) else { return }
-            store.connected ? store.scan() : store.start()
-        }
         warning.invoke = { [weak self] in
             guard let self else { return }
             expandedWarning.toggle()
@@ -1073,7 +950,15 @@ final class MenuBarView: TopView {
         }
         updateButton.setAccessibilityIdentifier("menu-check-updates")
         stats.invoke = { [weak self] in self?.dismiss(); openDashboard() }
+        stats.setAccessibilityIdentifier("menu-open-tokenory")
         stats.keyEquivalent = "o"
+        quota.setAccessibilityIdentifier("subscription-menu")
+        quota.isHidden = true
+        quota.invoke = { [weak self] in
+            guard let self, let item = self.subscription else { return }
+            self.dismiss()
+            self.openQuota(item.provider, item.lane)
+        }
         settings.invoke = { [weak self] in self?.dismiss(); openSettings() }
         settings.keyEquivalent = ","
         quit.invoke = { NSApp.terminate(nil) }
@@ -1142,6 +1027,8 @@ final class MenuBarView: TopView {
     func beginPresentation(maximumHeight: CGFloat = .greatestFiniteMagnitude) {
         self.maximumHeight = max(210, maximumHeight)
         presenting = true
+        // The host schedules provider reads. Opening the menu only consumes its snapshot.
+        subscriptionRevision = -1
         store.conversations.setMenuVisible(true)
         fitContent()
         viewport.contentView.scroll(to: .zero)
@@ -1152,15 +1039,19 @@ final class MenuBarView: TopView {
         relativeTimeTask?.cancel()
         relativeTimeTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(5))
-                guard !Task.isCancelled else { break }
-                self?.renderStatusStrip()
+                let remaining = 60 - Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 60)
+                do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+                guard let self else { return }
+                if self.subscription != nil || !self.comparisons.isEmpty || !self.warning.isHidden { self.refresh() }
             }
         }
     }
 
     func endPresentation() {
         presenting = false
+        comparing = nil
+        ledger.pause()
+        tools.resetDisclosure()
         motionChanged()
         store.conversations.setMenuVisible(false)
         observationID += 1
@@ -1169,6 +1060,27 @@ final class MenuBarView: TopView {
         relativeTimeTask?.cancel()
         relativeTimeTask = nil
         expandedWarning = false
+    }
+
+    // The collapsed tool strip never asks the worker or provider for data.
+    // A deliberate disclosure reads only the spans behind the observed percentage.
+    private func compareTool() {
+        guard presenting, store.connected, let key = tools.selection,
+              let selected = comparisons[key] else {
+            comparing = nil
+            ledger.pause()
+            tools.showComparison(nil)
+            return
+        }
+        comparing = selected
+        let revision = max(store.today?.revision ?? 0, store.status?.revision ?? 0)
+        ledger.show(selected.query, revision: revision)
+        showToolComparison()
+    }
+
+    private func showToolComparison() {
+        let report = ledger.failed ? nil : ledger.report
+        tools.showComparison(comparing?.comparison(report))
     }
 
     @objc func refresh() {
@@ -1189,10 +1101,6 @@ final class MenuBarView: TopView {
     }
 
     private func renderStatusStrip() {
-        let status = CollectionStatusPresentation(
-            store: store, healthy: MenuGlassTokens.emerald, warning: MenuGlassTokens.amber, stopped: MenuGlassTokens.coral)
-        refreshButton.configure(status: status, reduceMotion: reduceMotion)
-
         let title = expandedWarning ? L("menu.hide_issue") : (store.today == nil ? nil : issue?.title)
         warning.isHidden = title == nil
         warning.contentTintColor = expandedWarning ? MenuGlassTokens.secondaryInk : MenuGlassTokens.amber
@@ -1238,6 +1146,29 @@ final class MenuBarView: TopView {
             }
             return diagnostic(issue, retrying: waiting)
         }
+        let subscriptions = store.subscriptions
+        let now = Date()
+        let minute = Int(now.timeIntervalSince1970 / 60)
+        let previous = subscription
+        let mode = subscriptions.menuMode
+        if mode == .hidden || store.today == nil {
+            subscription = nil
+            subscriptionRevision = -1
+            if !comparisons.isEmpty { comparisons.removeAll() }
+        } else if subscriptionRevision != subscriptions.menuRevision || subscriptionMinute != minute || quotaLanguage != Localization.identifier {
+            subscriptionRevision = subscriptions.menuRevision
+            subscriptionMinute = minute
+            let reading = SubscriptionMenuItem.make(store: subscriptions, now: now)
+            subscription = mode == .always || reading?.warning == true ? reading : nil
+            comparisons = MenuToolQuota.forTools(subscriptions, now: now)
+        }
+        tools.setQuotas(comparisons)
+        let available = store.connected ? tools.selection.flatMap { comparisons[$0] } : nil
+        if comparing != available { compareTool() }
+        if previous != subscription || quotaLanguage != Localization.identifier {
+            quotaLanguage = Localization.identifier
+            updateQuota()
+        }
         if store.today != nil || displayedReadings == nil || footerRecovery != nil || displayedConversations.count != store.conversations.live.count {
             fitContent(diagnosticHeight: notice?.frame.height ?? 0)
         }
@@ -1265,35 +1196,28 @@ final class MenuBarView: TopView {
         }
         updateReadings(notice: expandedWarning ? nil : notice, key: expandedWarning ? nil : noticeKey)
 
-        // Single-row compact bottom action bar: Open Tokenory + Refresh/Status + HUD + Check Updates + Settings + Quit
+        // Account changes and partial scans never move the utility controls.
         let actionRowY = footerY + Self.sectionGap
-        let iconSize: CGFloat = Self.actionRowHeight
-        let gap: CGFloat = 6
-        let primaryWidth = Self.contentWidth - iconSize * 5 - gap * 5
-
-        stats.title = L("menubar.open_app")
-        // The warning replaces the refresh control. Its recovery action already handles retry.
-        refreshButton.isHidden = problem != nil
-        let hideSlot = refreshButton.isHidden && warning.isHidden
-        stats.frame = NSRect(x: Self.horizontalInset, y: actionRowY,
-                             width: primaryWidth + (hideSlot ? iconSize + gap : 0), height: iconSize)
-        refreshButton.frame = NSRect(x: Self.horizontalInset + primaryWidth + gap, y: actionRowY, width: iconSize, height: iconSize)
+        let iconSize = Self.actionRowHeight
+        let gap = Self.actionGap
+        let utilitiesX = Self.horizontalInset + Self.contentWidth - 4 * iconSize - 3 * gap
+        quota.isHidden = expandedWarning || subscription == nil
+        stats.setAccessibilityLabel(L("menubar.open_app"))
+        stats.toolTip = L("menubar.open_app")
+        stats.frame = NSRect(x: Self.horizontalInset, y: actionRowY, width: iconSize, height: iconSize)
+        quota.frame = NSRect(x: stats.frame.maxX + gap, y: actionRowY, width: MenuQuotaFace.width, height: iconSize)
         for button in [stats, hudButton, updateButton, settings, quit] as [NSView] {
             button.isHidden = expandedWarning
         }
         warning.frame = expandedWarning
             ? NSRect(x: Self.horizontalInset + Self.contentWidth - 28, y: actionRowY - max(0, (notice?.frame.height ?? 0) - iconSize) / 2, width: 28, height: iconSize)
-            : refreshButton.frame
-        if expandedWarning {
-            warning.image = UI.line(.close, size: 13)
-        } else {
-            warning.image = UI.line(.alert, size: 13)
-        }
+            : NSRect(x: utilitiesX - gap - iconSize, y: actionRowY, width: iconSize, height: iconSize)
+        warning.image = UI.line(expandedWarning ? .close : .alert, size: expandedWarning ? 13 : 15)
 
-        hudButton.frame = NSRect(x: refreshButton.frame.maxX + gap, y: actionRowY, width: iconSize, height: iconSize)
+        hudButton.frame = NSRect(x: utilitiesX, y: actionRowY, width: iconSize, height: iconSize)
         hudButton.checked = hud.anyEnabled
-        hudButton.setAccessibilityLabel(L("hud.show"))
         hudButton.toolTip = L(hud.anyEnabled ? "hud.hide" : "hud.show")
+        hudButton.setAccessibilityLabel(hudButton.toolTip)
 
         updateButton.frame = NSRect(x: hudButton.frame.maxX + gap, y: actionRowY, width: iconSize, height: iconSize)
         syncUpdateButton(status: updater.inlineStatus, enabled: updater.canCheckInline)
@@ -1346,10 +1270,42 @@ final class MenuBarView: TopView {
         }
     }
 
+    /// Reuse the action faces for Settings without creating a live menu, observer or data source.
+    static func quotaExample(_ mode: SubscriptionMenuMode) -> NSView {
+        let sample = PrefSurface(NSColor(srgbRed: 0.077, green: 0.077, blue: 0.089, alpha: 1), radius: 16)
+        sample.appearance = .init(named: .darkAqua)
+        let reserved = mode == .hidden ? 0 : MenuQuotaFace.width + actionGap
+        let width = actionRowHeight + reserved + 14
+        sample.frame.size = .init(width: width, height: actionRowHeight + 14)
+        let primary = MenuAction(style: .appIcon)
+        primary.frame = NSRect(x: 7, y: 7, width: actionRowHeight, height: actionRowHeight)
+        sample.addSubview(primary)
+        if mode != .hidden {
+            let risk = mode == .risk
+            let item = SubscriptionMenuItem(provider: "codex", lane: nil, name: "Codex", value: risk ? "28%" : "68%",
+                                            note: "", remaining: risk ? 28 : 68, warning: risk)
+            let button = MenuAction(style: .quota)
+            button.frame = NSRect(x: primary.frame.maxX + actionGap, y: 7,
+                                  width: MenuQuotaFace.width, height: actionRowHeight)
+            button.addSubview(MenuQuotaFace(item: item))
+            sample.addSubview(button)
+        }
+        return sample
+    }
+
+    private func updateQuota() {
+        quota.subviews.forEach { $0.removeFromSuperview() }
+        quota.toolTip = subscription?.hint
+        quota.setAccessibilityLabel(subscription?.hint)
+        guard let item = subscription else { return }
+        quota.addSubview(MenuQuotaFace(item: item))
+    }
+
     private func updateReadings(notice: NSView?, key: NoticeKey?) {
         let current = store.today.map { DisplayedReadings($0, store.todaySpeed) }
         let conversations = store.conversations.live
-        if current != nil, current == displayedReadings, conversations == displayedConversations, key == displayedNotice { return }
+        if current != nil, current == displayedReadings, conversations == displayedConversations,
+           key == displayedNotice { return }
         displayedNotice = key
         let oldRows = displayedReadings?.language == current?.language ? rows : [:]
         rows.removeAll(keepingCapacity: true)
@@ -1463,7 +1419,15 @@ final class MenuBarView: TopView {
         if !store.connected || store.errorAction == .refresh, let warning = WorkspaceWarning.global(store) {
             return Issue(title: warning.title, detail: warning.detail, button: warning.action, action: warning.retry)
         }
-        guard let error = store.todayUsageError else { return nil }
+        guard let error = store.todayUsageError else {
+            guard store.connected, !store.scanInProgress, let scan = store.status?.lastScan,
+                  scan.sources.contains(where: { $0.status == "partial" }) else { return nil }
+            let age = MenuRelativeTime.finishedDate(for: scan).map { MenuRelativeTime.label(from: $0) }
+            let detail = [L("status.partial"), age].compactMap { $0 }.joined(separator: " · ")
+            return Issue(title: L("status.partial_short"), detail: detail, button: L("action.retry")) { [weak store] in
+                store?.scan()
+            }
+        }
         return Issue(title: L("usage.report_failed"), detail: error, button: L("action.retry")) { [weak self] in
             guard let self, !retrying else { return }
             retrying = true
@@ -1537,8 +1501,8 @@ final class MenuBarView: TopView {
 
 private final class MenuAction: ActionButton {
     enum Style {
-        case primaryCTA, recoveryCTA
-        case secondaryIcon
+        case appIcon, primaryCTA, recoveryCTA
+        case secondaryIcon, quota
         case toggleIcon
         case destructiveIcon
         case iconGhost
@@ -1559,7 +1523,7 @@ private final class MenuAction: ActionButton {
 
     init(glyph: DesktopLineGlyph? = nil, size: CGFloat = 16, style: Style) {
         self.style = style
-        let asset = glyph.flatMap { NativeImage.asset($0.assetName, size: size, template: true) }
+        let asset = style == .appIcon ? NSApp.applicationIconImage : glyph.flatMap { NativeImage.asset($0.assetName, size: size, template: true) }
         self.inactiveImage = asset
         self.activeImage = asset
         super.init("", action: {})
@@ -1606,9 +1570,9 @@ private final class MenuAction: ActionButton {
             contentTintColor = checked ? MenuGlassTokens.emerald : NSColor.white.withAlphaComponent(hovered ? 0.94 : 0.65)
         case .destructiveIcon:
             contentTintColor = hovered ? MenuGlassTokens.coral : NSColor.white.withAlphaComponent(0.84)
-        case .secondaryIcon:
+        case .secondaryIcon, .quota:
             contentTintColor = NSColor.white.withAlphaComponent(isEnabled ? (hovered ? 1.0 : 0.86) : 0.36)
-        case .iconGhost, .primaryCTA, .recoveryCTA:
+        case .appIcon, .iconGhost, .primaryCTA, .recoveryCTA:
             break
         }
         needsDisplay = true
@@ -1620,6 +1584,12 @@ private final class MenuAction: ActionButton {
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
 
         switch style {
+        case .appIcon:
+            // The system app icon includes its own rounded edges and optical inset.
+            let inset: CGFloat = isHighlighted ? 0 : hovered ? -3 : -2
+            image?.draw(in: bounds.insetBy(dx: inset, dy: inset), from: .zero,
+                        operation: .sourceOver, fraction: isHighlighted ? 0.78 : 1, respectFlipped: true, hints: nil)
+
         case .primaryCTA, .recoveryCTA:
             let alpha: CGFloat = isHighlighted ? 0.30 : hovered ? 0.24 : 0.16
             if style == .recoveryCTA {
@@ -1639,12 +1609,13 @@ private final class MenuAction: ActionButton {
             (title as NSString).draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2),
                                      withAttributes: attributes)
 
-        case .secondaryIcon:
+        case .secondaryIcon, .quota:
             let fillAlpha: CGFloat = !isEnabled ? 0.03 : isHighlighted ? 0.18 : hovered ? 0.12 : 0.06
             NSColor.white.withAlphaComponent(fillAlpha).setFill()
             path.fill()
-            if hovered || isHighlighted {
-                NSColor.white.withAlphaComponent(0.16).setStroke()
+            if style == .quota || hovered || isHighlighted {
+                let stroke: CGFloat = style == .quota ? (hovered || isHighlighted ? 0.20 : 0.12) : 0.16
+                NSColor.white.withAlphaComponent(stroke).setStroke()
                 path.lineWidth = 0.5
                 path.stroke()
             }

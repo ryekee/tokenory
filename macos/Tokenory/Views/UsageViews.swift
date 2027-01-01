@@ -1,5 +1,5 @@
-// [INPUT]: Ledger values, device breakdowns and range selections.
-// [OUTPUT]: Centered recovery and native actions in sidebar details, compact estimate prefixes, native device readouts and partitioned ranking bars.
+// [INPUT]: Ledger values, local tool choices, device breakdowns and range selections.
+// [OUTPUT]: Centered recovery and content-sized actions in sidebar details, compact estimate prefixes, native device readouts and partitioned ranking bars.
 // [POS]: AppKit presentation helpers shared by dashboard and status item.
 import AppKit
 
@@ -38,7 +38,15 @@ func clientName(_ value: String) -> String {
     clientNames[value] ?? value
 }
 
+let localToolOptions = clientNames.keys.sorted { clientName($0) < clientName($1) }
+
 extension UsageReport {
+    // A synced Mac may have a valid, empty snapshot for this date. It still
+    // belongs in the device inspector but adds no series to the visible chart.
+    var hasOverviewUsage: Bool {
+        summary.tokens > 0 || (summary.knownEstimatedCostUsd ?? 0) != 0 || summary.unpricedTokens > 0
+    }
+
     var overviewModelCount: Int {
         Set(models.lazy.filter { $0.summary.tokens > 0 }.map(\.key)).count
     }
@@ -120,6 +128,8 @@ final class OverviewDeviceReadout: NSView {
 }
 
 final class OverviewShareBar: TopView {
+    var standardColor = WorkspaceStyle.localUsage { didSet { needsDisplay = true } }
+    var showsTrack = true { didSet { needsDisplay = true } }
     let values: [Double]
     private var animatedValues: [Double]?
     func interpolate(from previous: [Double], progress: CGFloat) {
@@ -154,14 +164,17 @@ final class OverviewShareBar: TopView {
     }
     override func draw(_ dirtyRect: NSRect) {
         let colors = [
-            WorkspaceStyle.localUsage, WorkspaceStyle.fastUsage, WorkspaceStyle.otherDevices, WorkspaceStyle.fastUsage,
+            standardColor, WorkspaceStyle.fastUsage, WorkspaceStyle.otherDevices, WorkspaceStyle.fastUsage,
         ]
-        let path = NSBezierPath(
-            roundedRect: bounds.insetBy(dx: 0, dy: (bounds.height - thickness) / 2), xRadius: thickness / 2,
-            yRadius: thickness / 2)
-        path.addClip()
-        WorkspaceStyle.localUsage.withAlphaComponent(0.08).setFill()
-        bounds.fill()
+        var rail = bounds.insetBy(dx: 0, dy: (bounds.height - thickness) / 2)
+        if !showsTrack { rail.size.width *= min(1, (animatedValues ?? values).reduce(0, +)) }
+        guard rail.width > 0 else { return }
+        let radius = min(rail.width, thickness) / 2
+        NSBezierPath(roundedRect: rail, xRadius: radius, yRadius: radius).addClip()
+        if showsTrack {
+            WorkspaceStyle.localUsage.withAlphaComponent(0.08).setFill()
+            bounds.fill()
+        }
         for i in values.indices where (animatedValues ?? values)[i] > 0 {
             colors[i].setFill()
             rect(i).fill()
@@ -260,11 +273,8 @@ struct WorkspaceWarning {
         let icon = DesktopLineSymbol(.alert, size: 14)
         icon.contentTintColor = WorkspaceStyle.warning
         let heading = UI.label(title, 12.5, .medium, WorkspaceStyle.text, wrap: true)
-        let button = ActionButton(action, action: retry)
-        button.bezelStyle = .rounded
-        button.controlSize = .regular
+        let button = ActionButton.command(action, action: retry)
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 22).isActive = true
         let header = UI.row([icon.sized(14, 14), heading, UI.gap(), button], gap: 7)
         let text = UI.label(detail, 12, .regular, .secondaryLabelColor, wrap: true)
         text.isSelectable = true
@@ -292,15 +302,12 @@ final class WorkspaceRecoveryView: TopView {
         icon = DesktopSymbol(glyph, size: 48)
         heading = UI.label(issue.title, 20, .semibold, WorkspaceStyle.text, wrap: true)
         message = UI.label(issue.detail, 13, .regular, .secondaryLabelColor, wrap: true)
-        primary = ActionButton(issue.action, action: issue.retry)
-        secondary = issue.secondary.map { ActionButton($0.title, action: $0.perform) }
+        primary = ActionButton.command(issue.action, prominent: true, action: issue.retry)
+        secondary = issue.secondary.map { ActionButton.command($0.title, action: $0.perform) }
         super.init(frame: .zero)
         heading.alignment = .center
         message.alignment = .center
         message.isSelectable = true
-        primary.controlSize = .large
-        primary.bezelColor = WorkspaceStyle.selection
-        primary.sizeToFit()
         scroll.drawsBackground = false
         scroll.automaticallyAdjustsContentInsets = false
         scroll.hasVerticalScroller = true
@@ -309,9 +316,6 @@ final class WorkspaceRecoveryView: TopView {
         addSubview(scroll)
         for view in [icon, heading, message, primary] as [NSView] { content.addSubview(view) }
         if let secondary {
-            secondary.bezelStyle = .rounded
-            secondary.controlSize = .small
-            secondary.sizeToFit()
             content.addSubview(secondary)
         }
     }
@@ -334,9 +338,9 @@ final class WorkspaceRecoveryView: TopView {
             let height = label.sizeThatFits(.init(width: textWidth, height: .greatestFiniteMagnitude)).height
             place(label, .init(width: textWidth, height: ceil(height)), gap: label === heading ? 16 : 7)
         }
-        place(primary, primary.fittingSize, gap: 18)
+        place(primary, primary.intrinsicContentSize, gap: WorkspaceLayout.section)
         if let secondary {
-            place(secondary, .init(width: secondary.fittingSize.width + 16, height: 26), gap: 5)
+            place(secondary, secondary.intrinsicContentSize, gap: WorkspaceLayout.related)
         }
         let top = max(20, floor((bounds.height - y) * 0.42))
         for view in content.subviews { view.frame.origin.y += top }

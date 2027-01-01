@@ -1,5 +1,5 @@
-// [INPUT]: Observable ledger, device scope, menu selections with tool and session IDs, visibility and toolbar actions.
-// [OUTPUT]: Speed HUD opens the list or one conversation. Back to Today preserves the selected span. Sidebar collection status owns scan feedback. 32 pt mobile download sidebar entry, sidebar retry for retained conversations, centered page recovery, revision-safe first screen and language restoration, separate Conversations and Details sidebar entries, a unified native toolbar and a resizable sidebar.
+// [INPUT]: Observable ledger, device scope, menu selections, host-owned subscriptions, visibility and toolbar actions.
+// [OUTPUT]: Account readings expand in the existing overview document. Speed HUD opens the list or one conversation. Back to Today preserves the selected span. Sidebar collection status owns scan feedback. 32 pt mobile download sidebar entry, sidebar retry for retained conversations, centered page recovery, revision-safe first screen and language restoration, separate Conversations and Details sidebar entries, a unified native toolbar and a resizable sidebar with aligned navigation and account labels.
 // [POS]: Pause on hide and retain a bounded warm viewport. A hidden child can mount the supplied chart. Only navigation is handed back to the resident process.
 import AppKit
 import Observation
@@ -66,7 +66,7 @@ private final class DashboardTint: TopView {
 }
 
 /// Floating macOS 26+ Liquid Glass sidebar shell with 4-state fallback (clear/regular glass → sidebar material → solid).
-private final class FloatingSidebarShell: NSView {
+final class FloatingSidebarShell: NSView {
     static let radius: CGFloat = 18
     let content = TopView(frame: .zero)
     private let glassView: NSView?
@@ -140,6 +140,9 @@ private final class SidebarStatusTrigger: ActionButton {
     private let dot = NSView()
     private let refreshIcon = CenteredSpinIconLayer()
     private let label = UI.label("", 11, .medium, WorkspaceStyle.subtext)
+    private var fullText = ""
+    private var fullWidth: CGFloat = 0
+    private var compactText = ""
     private var spinning = false
     private var hovered = false
     private var area: NSTrackingArea?
@@ -158,6 +161,7 @@ private final class SidebarStatusTrigger: ActionButton {
         refreshIcon.setIcon(UI.line(.refresh, size: 14), size: 14, scale: NSScreen.main?.backingScaleFactor ?? 2)
         setAccessibilityIdentifier("sidebar-refresh-status")
         label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        label.setAccessibilityIdentifier("sidebar-status-text")
         label.setAccessibilityElement(false)
         addSubview(dot)
         addSubview(label)
@@ -196,9 +200,20 @@ private final class SidebarStatusTrigger: ActionButton {
         refreshIcon.setSpinning(false, key: "tokenory.refresh.spin", reduceMotion: true)
     }
 
-    func configure(text: String, dotColor: NSColor, spinning: Bool) {
-        if label.stringValue != text { label.stringValue = text }
-        self.spinning = spinning
+    func configure(_ status: CollectionStatusPresentation) {
+        if fullText != status.text {
+            fullText = status.text
+            label.stringValue = fullText
+            fullWidth = ceil(label.intrinsicContentSize.width)
+            compactText = switch status.kind {
+            case .waiting: L("status.compact_waiting")
+            case .scanning: L("status.compact_scanning")
+            case .stopped: L("status.compact_stopped")
+            case .warning, .healthy: fullText
+            }
+        }
+        let dotColor = status.dotColor
+        spinning = status.spinning
         dot.isHidden = spinning
         refreshIcon.isHidden = !spinning
         refreshIcon.setSpinning(spinning, key: "tokenory.refresh.spin",
@@ -228,6 +243,8 @@ private final class SidebarStatusTrigger: ActionButton {
             dot.frame = NSRect(x: 8, y: (h - 6) / 2, width: 6, height: 6)
             label.frame = NSRect(x: 20, y: (h - 15) / 2, width: max(0, bounds.width - 24), height: 15)
         }
+        let value = fullWidth > label.frame.width ? compactText : fullText
+        if value != label.stringValue { label.stringValue = value }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -238,7 +255,8 @@ private final class SidebarStatusTrigger: ActionButton {
     }
 }
 
-private final class TabButton: ActionButton {
+private class TabButton: ActionButton {
+    var titleCenter: CGFloat { isFlipped ? 19 : bounds.height - 19 }
     private let icon: DesktopSymbol
     var active = false {
         didSet {
@@ -248,14 +266,17 @@ private final class TabButton: ActionButton {
     }
     private var hover = false
     private var area: NSTrackingArea?
-    init(section: DashboardSection, action: @escaping () -> Void) {
-        icon = DesktopSymbol(section.icon, size: 18)
-        super.init(section.title, action: action)
+    convenience init(section: DashboardSection, action: @escaping () -> Void) {
+        self.init(section.title, glyph: section.icon, id: section.rawValue, action: action)
+    }
+    init(_ label: String, glyph: DesktopGlyph, id: String, action: @escaping () -> Void) {
+        icon = DesktopSymbol(glyph, size: 18)
+        super.init(label, action: action)
         hoverBackground = false
         isBordered = false
         addSubview(icon)
-        setAccessibilityLabel(section.title)
-        setAccessibilityIdentifier("sidebar-" + section.rawValue)
+        setAccessibilityLabel(label)
+        setAccessibilityIdentifier("sidebar-" + id)
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -277,7 +298,7 @@ private final class TabButton: ActionButton {
 
     override func layout() {
         super.layout()
-        icon.frame = NSRect(x: 12, y: (bounds.height - 18) / 2, width: 18, height: 18)
+        icon.frame = NSRect(x: 12, y: titleCenter - 9, width: 18, height: 18)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -286,15 +307,15 @@ private final class TabButton: ActionButton {
             NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10).fill()
         }
         let key = window?.isKeyWindow != false
-        let alpha: CGFloat = key ? 1 : 0.45
+        let alpha: CGFloat = key ? 1 : 0.78
         if icon.alphaValue != alpha { icon.alphaValue = alpha }
-        let textColor = (active ? WorkspaceStyle.selection : WorkspaceStyle.text).withAlphaComponent(alpha)
+        let textColor = (active ? WorkspaceStyle.selectedText : WorkspaceStyle.text).withAlphaComponent(alpha)
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: bounds.width < 136 ? 12 : 13, weight: active ? .semibold : .medium),
+            .font: WorkspaceStyle.rounded(bounds.width < 136 ? 12 : 13, active ? .semibold : .medium),
             .foregroundColor: textColor,
         ]
         let size = (title as NSString).size(withAttributes: attrs)
-        (title as NSString).draw(at: CGPoint(x: bounds.width < 136 ? 36 : 40, y: floor((bounds.height - size.height) / 2)), withAttributes: attrs)
+        (title as NSString).draw(at: CGPoint(x: WorkspaceLayout.sidebarLabelX(width: bounds.width), y: floor(titleCenter - size.height / 2)), withAttributes: attrs)
     }
 }
 
@@ -304,13 +325,19 @@ private final class AnnualRecapSidebarRow: TopView {
     private var hovering = false { didSet { needsDisplay = true } }
     private let iconView = NSImageView()
     private let caption: NSTextField
+    private let captionWidth: CGFloat
+    private let fullCaption: String
     private let dot = NSView()
     private let button = ActionButton("", action: {})
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
         let label = RecapFormat.text("年度回顾", "Annual Recap")
-        self.caption = UI.label(label, 12, .medium, .secondaryLabelColor)
+        let caption = UI.label(label, 12, .medium, .secondaryLabelColor)
+        caption.setAccessibilityIdentifier("sidebar-recap-text")
+        self.caption = caption
+        self.fullCaption = label
+        self.captionWidth = ceil(caption.intrinsicContentSize.width) + 4
         super.init(frame: .zero)
 
         button.isBordered = false
@@ -346,6 +373,7 @@ private final class AnnualRecapSidebarRow: TopView {
             guard let self else { return }
             AnnualRecapBadge.markViewed(defaults: self.defaults)
             self.dot.isHidden = true
+            self.needsLayout = true
             openAnnualRecap()
         }
     }
@@ -374,10 +402,13 @@ private final class AnnualRecapSidebarRow: TopView {
         super.layout()
         button.frame = bounds
         iconView.frame = NSRect(x: 9, y: bounds.midY - 7.5, width: 15, height: 15)
-        let x = iconView.frame.maxX + 7
-        let dotSpace: CGFloat = dot.isHidden ? 6 : 18
+        // Align the visible title with the mobile row, including the text field's 2 pt inset.
+        let x = iconView.frame.maxX + 3
+        let width = max(0, bounds.width - x - (dot.isHidden ? 6 : 18))
+        let text = width < captionWidth ? RecapFormat.text("年度回顾", "Recap") : fullCaption
+        if caption.stringValue != text { caption.stringValue = text }
         let height = ceil(caption.intrinsicContentSize.height)
-        caption.frame = NSRect(x: x, y: floor(bounds.midY - height / 2), width: max(0, bounds.width - x - dotSpace), height: height)
+        caption.frame = NSRect(x: x, y: floor(bounds.midY - height / 2), width: width, height: height)
         dot.frame = NSRect(x: bounds.width - 14, y: floor(bounds.midY - 3), width: 6, height: 6)
     }
 }
@@ -449,6 +480,12 @@ final class DashboardView: TopView, NSToolbarDelegate {
     private let handle = SidebarHandle()
     private var sidebarWidth: CGFloat = 204
     private var tabs = [DashboardSection: TabButton]()
+    private let subscriptions = SubscriptionSidebar(frame: .zero)
+    private var quota: SubscriptionsView?
+    private var quotaFallback: NSScrollView?
+    private var inspectedProvider: String?
+    var manageSubscriptions: (String?) -> Void = { (NSApp.delegate as? AppDelegate)?.showSubscriptionSettings(provider: $0) }
+    var quotaLedger: SubscriptionLedger?
     private let indicator = NativeCard()
     private let annualRecapRow: AnnualRecapSidebarRow
     private let mobileDownload: MobileDownloadRow?
@@ -532,7 +569,10 @@ final class DashboardView: TopView, NSToolbarDelegate {
         indicator.radius = 10
         sidebar.addSubview(indicator)
         for item in DashboardSection.allCases {
-            let button = TabButton(section: item) { [weak self] in self?.show(item) }
+            let button = TabButton(section: item) { [weak self] in
+                self?.closeQuota()
+                self?.show(item)
+            }
             button.active = item == section
             sidebar.addSubview(button)
             tabs[item] = button
@@ -563,6 +603,13 @@ final class DashboardView: TopView, NSToolbarDelegate {
             }
             self.warning.present(WorkspaceWarningDetails(actions), edge: .maxY)
         }
+        subscriptions.onManage = { [weak self] in self?.manageSubscriptions(nil) }
+        subscriptions.onSelect = { [weak self] id, lane in
+            guard let self else { return }
+            if self.inspectedProvider == id, self.quota?.isReading == true { self.closeQuota() }
+            else { self.openQuota(provider: id, lane: lane) }
+        }
+        sidebar.addSubview(subscriptions)
         sidebar.addSubview(annualRecapRow)
         if let mobileDownload { sidebar.addSubview(mobileDownload) }
         for v in [statusTrigger, settings, warning] as [NSView] { sidebar.addSubview(v) }
@@ -572,14 +619,18 @@ final class DashboardView: TopView, NSToolbarDelegate {
     }
     func changeLanguage() {
         guard let window else { return }
-        window.contentView = DashboardView(store: store, defaults: defaults, hiddenRetention: hiddenRetention,
-                                           restoring: processState())
+        let replacement = DashboardView(store: store, defaults: defaults, hiddenRetention: hiddenRetention,
+                                        restoring: processState())
+        let provider = inspectedProvider
+        window.contentView = replacement
+        if let provider { replacement.openQuota(provider: provider, lane: quota?.laneID) }
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard let window else {
             conversationPage?.pause()
+            quota?.setVisible(false)
             observing = false
             observation += 1
             remoteTask?.cancel()
@@ -621,6 +672,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
     }
 
     private func pauseDashboard() {
+        quota?.setVisible(false)
         statusTrigger.pause()
         setStatusTimer(active: false)
         if let report = retainedOverview { overview?.update(report: report, scope: scope, isActive: false) }
@@ -644,6 +696,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
 
     private func releaseHiddenPages() {
         guard !store.dashboardIsVisible, window?.attachedSheet == nil else { return }
+        quotaLedger?.discardReports()
         if let overview, savedOverview == nil { savedOverview = overview.restoration() }
         if let records {
             let current = records.restoration()
@@ -769,6 +822,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
 
     func show(_ value: DashboardSection) {
         guard section != value else { return }
+        if value != .overview { closeQuota() }
         let old = section
         section = value
         if fallbackView != nil { displayPage(nil) }
@@ -811,6 +865,8 @@ final class DashboardView: TopView, NSToolbarDelegate {
         }
         evictionTask?.cancel()
         evictionTask = nil
+        if let inspectedProvider, !store.subscriptions.selected.contains(inspectedProvider) { closeQuota() }
+        if quotaFallback != nil { quota?.setVisible(true) }
         let blocking = WorkspaceWarning.writer(store) ?? (
             !store.connected && store.report == nil && store.needsConnection
             ? WorkspaceWarning.global(store) : nil)
@@ -987,17 +1043,20 @@ final class DashboardView: TopView, NSToolbarDelegate {
         }
     }
     private func updateSidebarStatus() {
+        if store.dashboardIsVisible, !DashboardConnection.isChild {
+            subscriptions.update(from: store.subscriptions, now: .now)
+        }
         guard store.dashboardIsVisible, !statusTrigger.isHidden else {
             statusTrigger.pause()
-            setStatusTimer(active: false)
+            setStatusTimer(active: store.dashboardIsVisible && subscriptions.hasReading)
             return
         }
         let status = CollectionStatusPresentation(
             store: store, healthy: WorkspaceStyle.outputTokens, warning: WorkspaceStyle.fastUsage, stopped: WorkspaceStyle.costColor)
-        statusTrigger.configure(text: status.text, dotColor: status.dotColor, spinning: status.spinning)
+        statusTrigger.configure(status)
         statusTrigger.setAccessibilityLabel(status.accessibilityLabel)
         statusTrigger.toolTip = status.toolTip
-        setStatusTimer(active: status.showsRelativeTime)
+        setStatusTimer(active: status.showsRelativeTime || subscriptions.hasReading)
     }
 
     private func setProgress(_ value: Bool) {
@@ -1020,6 +1079,63 @@ final class DashboardView: TopView, NSToolbarDelegate {
             self?.refresh()
         }
     }
+    func openQuota(provider: String, lane: String? = nil) {
+        guard store.subscriptions.selected.contains(provider) else { manageSubscriptions(nil); return }
+        if section != .overview { show(.overview) }
+        inspectedProvider = provider
+        subscriptions.select(provider)
+        let ledger = quotaLedger ?? SubscriptionLedger(usage: store)
+        quotaLedger = ledger
+        let panel = quota ?? SubscriptionsView(usage: store, ledger: ledger)
+        quota = panel
+        panel.onClose = { [weak self] in self?.closeQuota() }
+        panel.onSettings = { [weak self] in self?.manageSubscriptions(self?.inspectedProvider) }
+        panel.onResize = { [weak self] in self?.overview?.quotaResized() }
+        panel.select(provider, lane: lane)
+        placeQuota(reveal: true)
+    }
+
+    private func closeQuota() {
+        guard let panel = quota else { return }
+        subscriptions.select(nil)
+        inspectedProvider = nil
+        panel.setVisible(false)
+        quota = nil
+        placeQuota()
+    }
+
+    // When a ledger has no usable report, the same account card is still
+    // available; restoring the overview moves it back into the chart's document.
+    private func placeQuota(reveal: Bool = false) {
+        if let overview, currentPage === overview {
+            quotaFallback?.documentView = nil
+            quotaFallback?.removeFromSuperview()
+            quotaFallback = nil
+            overview.presentQuota(quota, reveal: reveal)
+        } else if let quota {
+            overview?.presentQuota(nil)
+            let scroll = quotaFallback ?? NSScrollView()
+            quotaFallback = scroll
+            scroll.drawsBackground = false
+            scroll.automaticallyAdjustsContentInsets = false
+            scroll.hasVerticalScroller = true
+            scroll.autohidesScrollers = true
+            scroll.scrollerStyle = .overlay
+            scroll.frame = pageFrame(for: scroll)
+            if scroll.superview == nil { detail.addSubview(scroll) }
+            if scroll.documentView !== quota { scroll.documentView = quota }
+            if reveal { scroll.restorePosition(.zero) }
+            currentPage?.isHidden = true
+            quota.fit(width: scroll.contentSize.width)
+            quota.setVisible(store.dashboardIsVisible)
+        } else {
+            overview?.presentQuota(nil)
+            quotaFallback?.removeFromSuperview()
+            quotaFallback = nil
+            currentPage?.isHidden = false
+        }
+    }
+
     private func displayFallback(_ page: NSView) {
         displayPage(page)
         fallbackView = page
@@ -1042,6 +1158,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
             // A retained overview may have missed a resize. Resolve its width before update rebuilds the report.
             if page === overview { page.layoutSubtreeIfNeeded() }
         }
+        if quota != nil { placeQuota() }
         needsLayout = true
     }
     override func layout() {
@@ -1068,11 +1185,19 @@ final class DashboardView: TopView, NSToolbarDelegate {
         let mobileVisible = mobileDownload != nil && mobileDownload?.isHidden == false
         mobileDownload?.frame = NSRect(x: tabInset + 2, y: footerY - 36, width: shellWidth - 18, height: 32)
         let recapY = mobileVisible ? footerY - 70 : footerY - 36
+        let quotaY = navTop + CGFloat(tabs.count) * 42 + 14
+        subscriptions.frame = NSRect(x: tabInset, y: quotaY, width: shellWidth - tabInset * 2,
+                                     height: max(0, recapY - quotaY - 12))
         annualRecapRow.frame = NSRect(x: tabInset + 2, y: recapY, width: shellWidth - 18, height: 32)
         settings.frame = NSRect(x: shellWidth - 36, y: footerY + 1, width: 28, height: 28)
         statusTrigger.frame = NSRect(x: tabInset, y: footerY + 2, width: max(40, shellWidth - 48), height: 26)
         warning.frame = NSRect(x: tabInset + 2, y: footerY + 1, width: max(40, shellWidth - 48), height: 28)
 
+        if let fallback = quotaFallback, let quota {
+            let area = pageFrame(for: fallback)
+            fallback.frame = area
+            quota.fit(width: fallback.contentSize.width)
+        }
         if let currentPage { currentPage.frame = pageFrame(for: currentPage) }
     }
 
@@ -1083,6 +1208,7 @@ final class DashboardView: TopView, NSToolbarDelegate {
     private func pageFrame(for page: NSView) -> NSRect {
         let top = toolbarHeight
         let area = NSRect(x: sidebarWidth, y: top, width: max(0, bounds.width - sidebarWidth), height: max(0, bounds.height - top))
+        if page === quotaFallback { return area.insetBy(dx: 22, dy: 4) }
         if page === overview || page === turns || page is WorkspaceRecoveryView { return area }
         if page is NSProgressIndicator {
             return NSRect(x: area.midX - 8, y: area.midY - 8, width: 16, height: 16)

@@ -1,6 +1,7 @@
 // [INPUT]: Prepared timeline, selected turn and selected bucket.
-// [OUTPUT]: Native speed distribution plot and compact estimates with pointer, keyboard and VoiceOver inspection and pinning.
-// [POS]: AppKit exposes accessible chart marks. Fast titles share the turn list's icon and layout.
+// [OUTPUT]: Speed distributions with a rounded, fixed scale for this timeline, a focus band and accessible selection.
+// [POS]: Cache the static plot separately from pointer, keyboard, row and VoiceOver focus.
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
 import AppKit
 
 final class TurnSpeedChart: TopView {
@@ -45,7 +46,14 @@ final class TurnSpeedChart: TopView {
     private var pointer = NSPoint.zero
     private var visibleTip = false
     private var plot: CGRect { CGRect(x: 42, y: 8, width: max(1, bounds.width - 58), height: max(1, bounds.height - 36)) }
-    private var limit: Double { max(10, ceil((data.speedTimeline?.maxSpeed ?? 0) / 10) * 10) }
+    private let limit: Double
+    static func axisLimit(maximum: Double) -> Double {
+        guard maximum.isFinite, maximum > 10 else { return 10 }
+        // Four equal intervals. Use multiples of 5 (or 50, 500, …) for larger readings.
+        let step = maximum / 4
+        let increment = max(1, pow(10, floor(log10(step))) / 2)
+        return ceil(step / increment) * increment * 4
+    }
     private var base: NSImage?
     private var playing = false
     private var link: CADisplayLink?
@@ -60,6 +68,7 @@ final class TurnSpeedChart: TopView {
         onClearSelection: @escaping () -> Void
     ) {
         self.data = data
+        self.limit = Self.axisLimit(maximum: data.speedTimeline?.maxSpeed ?? 0)
         self.selected = selected
         self.selectedBucketStart = selectedBucketStart
         self.hasChartSelection = hasChartSelection
@@ -80,7 +89,7 @@ final class TurnSpeedChart: TopView {
         if selectionChanged, accessibleMarks != nil, window != nil {
             NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
         }
-        needsDisplay = true
+        if selectionChanged { needsDisplay = true }
     }
 
     override func accessibilityChildren() -> [Any]? {
@@ -172,7 +181,7 @@ final class TurnSpeedChart: TopView {
     }
 
     private func paint(_ text: String, x: CGFloat, y: CGFloat, trailing: Bool = false) {
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         let w = (text as NSString).size(withAttributes: [.font: font]).width
         let left = max(0, min(bounds.maxX - w, x - (trailing ? w : w / 2)))
         (text as NSString).draw(
@@ -193,8 +202,13 @@ final class TurnSpeedChart: TopView {
         for i in 0...4 {
             let speed = Double(i) * limit / 4
             let y = y(speed)
-            NSColor.separatorColor.withAlphaComponent(0.3).setFill()
-            NSRect(x: plot.minX, y: y, width: plot.width, height: 0.5).fill()
+            let line = NSBezierPath()
+            line.move(to: .init(x: plot.minX, y: y))
+            line.line(to: .init(x: plot.maxX, y: y))
+            line.lineWidth = 0.5
+            if i != 0 { line.setLineDash([3, 4], count: 2, phase: 0) }
+            WorkspaceStyle.subtext.withAlphaComponent(i == 0 ? 0.4 : 0.24).setStroke()
+            line.stroke()
             paint(speed.formatted(.number.precision(.fractionLength(0...1))), x: plot.minX - 7, y: y - 6, trailing: true)
         }
         let accent = WorkspaceStyle.localUsage
@@ -205,11 +219,14 @@ final class TurnSpeedChart: TopView {
                 let w = rect.width
                 let lo = y(stats.middle.lowerBound)
                 let hi = y(stats.middle.upperBound)
-                accent.withAlphaComponent(0.55).setFill()
+                accent.withAlphaComponent(0.72).setFill()
                 for (a, b) in [(lo, y(stats.whiskers.lowerBound)), (y(stats.whiskers.upperBound), hi)] {
-                    NSRect(x: cx - 0.4, y: a, width: 0.8, height: max(0, b - a)).fill()
+                    NSRect(x: cx - 0.5, y: a, width: 1, height: max(0, b - a)).fill()
                 }
-                accent.withAlphaComponent(0.38).setFill()
+                for end in [stats.whiskers.lowerBound, stats.whiskers.upperBound] {
+                    NSRect(x: cx - w * 0.22, y: y(end) - 0.5, width: w * 0.44, height: 1).fill()
+                }
+                accent.withAlphaComponent(0.44).setFill()
                 NSBezierPath(roundedRect: rect, xRadius: min(4, w / 2), yRadius: min(4, w / 2)).fill()
                 WorkspaceStyle.text.withAlphaComponent(0.88).setFill()
                 NSRect(x: cx - 0.34 * w, y: y(stats.median) - 0.75, width: 0.68 * w, height: 1.5).fill()
@@ -241,6 +258,13 @@ final class TurnSpeedChart: TopView {
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
         if reveal < 1 { CGRect(x: 0, y: 0, width: bounds.width * reveal, height: bounds.height).clip() }
+        let focus = preview?.time ?? selectedBucketStart ?? selected?.start
+        if let focus, let bucket = timeline.bucket(at: focus) {
+            let width = min(34, x(bucket.end) - x(bucket.start))
+            let strip = CGRect(x: x(bucket.center) - width / 2, y: plot.minY, width: width, height: plot.height)
+            WorkspaceStyle.sidebarSelectionFill.setFill()
+            NSBezierPath(roundedRect: strip, xRadius: min(6, width / 2), yRadius: 6).fill()
+        }
         base?.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         func mark(_ turn: AgentTurn) {
             let cx = x(timeline.plotTime(for: turn))
@@ -249,14 +273,14 @@ final class TurnSpeedChart: TopView {
             dot(cx, cy, radius: 5, hollow: true)
             dot(cx, cy, radius: 2, hollow: false)
         }
-        if let selected { mark(selected) }
-        if case .turn(let turn) = preview { mark(turn) }
         var start = selectedBucketStart
         if case .bucket(let time, _) = preview { start = time }
         if let start, let bucket = timeline.bucket(at: start), let stats = bucket.distribution {
             WorkspaceStyle.localUsage.withAlphaComponent(0.39).setFill()
             boxFrame(bucket, stats).fill()
         }
+        if let selected { mark(selected) }
+        if case .turn(let turn) = preview, turn.id != selected?.id { mark(turn) }
     }
     private func target(_ p: NSPoint) -> Target? {
         guard plot.contains(p), let timeline = data.speedTimeline, let d = timeline.domain else { return nil }
@@ -345,8 +369,8 @@ final class TurnSpeedChart: TopView {
             ]
         case .turn(let t):
             return [
-                clientName(t.client) + " · " + data.displayName(for: t),
-                TurnFormat.timestamp(t.start),
+                clientName(t.client) + " · " + data.readingTitle(for: t),
+                TurnFormat.timestamp(t.start, timeZone: timeline.calendar.timeZone),
                 L("turns.speed") + "  "
                     + LF("turns.speed_value", (t.durationEstimated ? "≈" : "") + TurnFormat.number(t.speed)),
                 L("turns.ttft") + "  "
